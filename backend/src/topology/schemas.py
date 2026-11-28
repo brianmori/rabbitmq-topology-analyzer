@@ -4,6 +4,8 @@ from datetime import datetime  # noqa: TC003 - Pydantic resolves this field at r
 from enum import StrEnum
 from typing import Literal
 
+from pydantic import Field
+
 from analyses.schemas import ClusterSummary  # noqa: TC001 - Pydantic resolves at runtime.
 from core.query import SnapshotRevisionQuery, StrictQuery
 from core.schemas import CamelModel
@@ -22,6 +24,32 @@ class TopologyQuery(StrictQuery):
 
 class TopologyExportQuery(TopologyQuery, SnapshotRevisionQuery):
     """Select the exact visible snapshot for a download."""
+
+
+type TraceDirection = Literal["downstream", "upstream", "both"]
+
+
+class TopologyTraceQuery(TopologyQuery, SnapshotRevisionQuery):
+    """Select a captured resource and direction on a specific snapshot."""
+
+    node_id: str
+    direction: TraceDirection
+    max_hops: int | None = Field(default=None, ge=1)
+
+
+class TopologyTraceResponse(CamelModel):
+    """Trace membership and boundaries using IDs from the complete graph."""
+
+    snapshot_revision: str
+    root_node_id: str
+    direction: TraceDirection
+    max_hops: int | None
+    node_ids: tuple[str, ...]
+    edge_ids: tuple[str, ...]
+    upstream_ends: tuple[str, ...]
+    downstream_ends: tuple[str, ...]
+    upstream_cutoffs: tuple[str, ...]
+    downstream_cutoffs: tuple[str, ...]
 
 
 class TopologyNodeKind(StrEnum):
@@ -146,6 +174,7 @@ class TopologyResponse(CamelModel):
     cluster: ClusterSummary
     nodes: tuple[TopologyNode, ...]
     edges: tuple[TopologyEdge, ...]
+    trace_supported: Literal[True] = True
 
 
 class TopologyExport(CamelModel):

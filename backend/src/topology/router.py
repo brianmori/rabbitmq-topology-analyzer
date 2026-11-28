@@ -14,8 +14,14 @@ from topology.schemas import (  # noqa: TC001 - FastAPI resolves at runtime.
     TopologyExportQuery,
     TopologyQuery,
     TopologyResponse,
+    TopologyTraceQuery,
+    TopologyTraceResponse,
 )
-from topology.sdk_bridge import serialize_topology, serialize_topology_export
+from topology.sdk_bridge import (
+    serialize_topology,
+    serialize_topology_export,
+    serialize_topology_trace,
+)
 
 if TYPE_CHECKING:
     from core.state import AnalysisSnapshot
@@ -51,6 +57,29 @@ def get_topology(
 ) -> TopologyResponse:
     """Return the complete safe graph for one accessible snapshot."""
     return serialize_topology(_resolve_topology(query, owner_context))
+
+
+@router.get("/topology/trace")
+@blocking_route
+def get_topology_trace(
+    query: Annotated[TopologyTraceQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    response: Response,
+) -> TopologyTraceResponse:
+    """Return the directed trace for one captured resource in an exact revision."""
+    snapshot = _resolve_topology(query, owner_context)
+    if snapshot.snapshot_revision != query.snapshot_revision:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="snapshot_revision_mismatch"
+        )
+    try:
+        trace = serialize_topology_trace(snapshot, query)
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="trace_resource_invalid"
+        ) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return trace
 
 
 @router.get("/topology/export")

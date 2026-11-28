@@ -13,7 +13,7 @@ def test_sdk_and_third_party_dependencies_use_hashed_registry_packages() -> None
     lock = tomllib.loads((BACKEND_ROOT / "uv.lock").read_text())
 
     assert "sources" not in project.get("tool", {}).get("uv", {})
-    assert "rabbitmq-management-sdk==0.5.0" in project["project"]["dependencies"]
+    assert "rabbitmq-management-sdk==0.7.0" in project["project"]["dependencies"]
     assert "httpx2>=2.16.0,<3" in project["project"]["dependencies"]
     assert not {"httpx", "httpcore"} & {package["name"] for package in lock["package"]}
     assert "hatchling==1.32.4" in project["dependency-groups"]["build"]
@@ -27,18 +27,18 @@ def test_sdk_and_third_party_dependencies_use_hashed_registry_packages() -> None
         assert artifacts
         assert all(re.fullmatch(r"sha256:[0-9a-f]{64}", item["hash"]) for item in artifacts)
         if package["name"] == "rabbitmq-management-sdk":
-            assert package["version"] == "0.5.0"
+            assert package["version"] == "0.7.0"
             assert package["sdist"]["hash"] == (
-                "sha256:f34b795f7a815ac235f597d6f7da06ffbb6bc9c9313108030b99b1bbdb82ad35"
+                "sha256:f9840e076f86a0c1280692385795ca2bb32ccaf05dbad4c408cdbc6bbc6600c2"
             )
             assert [wheel["hash"] for wheel in package["wheels"]] == [
-                "sha256:2afd5ba1f4773fddc35064fac0e0450848c70fe4392065a60a9b7405b68ab015",
+                "sha256:8e843c4a62cc64abf5629a7dc20e2b5ed5f111103744b7aa506fc74f9f58131a",
             ]
 
 
 def test_installed_sdk_matches_the_registry_pin_without_a_local_override() -> None:
     installed = distribution("rabbitmq-management-sdk")
-    assert installed.version == "0.5.0"
+    assert installed.version == "0.7.0"
     assert installed.read_text("direct_url.json") is None
     installed_package = Path(installed.locate_file("rabbitmq_management_sdk")).resolve()
     assert "site-packages" in installed_package.parts

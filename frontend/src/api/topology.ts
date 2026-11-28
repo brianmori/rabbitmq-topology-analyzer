@@ -22,6 +22,8 @@ import type {
   CycleRunResponse,
   SccRunResponse,
   TopologyResponse,
+  TopologyTraceResponse,
+  TraceDirection,
   UploadResponse,
 } from "../types/topology";
 
@@ -377,6 +379,27 @@ export async function fetchTopology(
     throw await apiError(response, "topology_unavailable");
   }
   return response.json() as Promise<TopologyResponse>;
+}
+
+/** Fetches trace membership for the exact topology already in the browser. */
+export async function fetchTopologyTrace(
+  snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
+  rootNodeId: string,
+  direction: TraceDirection,
+  maxHops: number | null,
+  signal: AbortSignal,
+): Promise<TopologyTraceResponse> {
+  const query = new URLSearchParams({
+    source: snapshot.source,
+    analysis_id: snapshot.analysisId,
+    snapshot_revision: snapshot.snapshotRevision,
+    node_id: rootNodeId,
+    direction,
+  });
+  if (maxHops !== null) query.set("max_hops", String(maxHops));
+  const response = await apiFetch(`/api/topology/trace?${query}`, { signal }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "topology_trace_unavailable");
+  return response.json() as Promise<TopologyTraceResponse>;
 }
 
 /** Fetches a versioned topology file for the exact graph the user is viewing. */

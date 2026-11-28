@@ -7,9 +7,14 @@ interface DetailsPanelProps {
   selection: GraphSelection;
   nodes: ReadonlyArray<TopologyNode>;
   edges: ReadonlyArray<TopologyEdge>;
+  traceBoundary?: string;
+  showOtherInputs?: boolean;
+  onShowOtherInputsChange?: (show: boolean) => void;
 }
 
-export function DetailsPanel({ selection, nodes, edges }: DetailsPanelProps) {
+export function DetailsPanel({
+  selection, nodes, edges, traceBoundary, showOtherInputs, onShowOtherInputsChange,
+}: DetailsPanelProps) {
   const selectedNode =
     selection?.kind === "node" ? nodes.find((node) => node.id === selection.id) : undefined;
   const selectedEdge =
@@ -24,6 +29,17 @@ export function DetailsPanel({ selection, nodes, edges }: DetailsPanelProps) {
   return (
     <section className="details-panel" aria-labelledby="details-heading">
       <h3 id="details-heading">{heading}</h3>
+      {traceBoundary && <p className="muted">{traceBoundary}</p>}
+      {showOtherInputs !== undefined && (
+        <label className="trace-inputs">
+          <input
+            type="checkbox"
+            checked={showOtherInputs}
+            onChange={(event) => onShowOtherInputsChange?.(event.currentTarget.checked)}
+          />
+          Show other inputs
+        </label>
+      )}
       {selectedEdge && (
         <p className="relationship-summary">{safeEdgeSummary(selectedEdge, nodes)}</p>
       )}

@@ -33,6 +33,7 @@ _CODE_MESSAGES: Mapping[str, str] = {
     "session_analysis_limit_reached": "This browser session reached its retained-capture limit.",
     "session_store_capacity_reached": "The service reached its retained-capture capacity.",
     "snapshot_revision_mismatch": "The selected snapshot revision is no longer current.",
+    "trace_resource_invalid": "Select a captured resource in the current topology.",
     "upload_request_cancelled": "Capture processing was cancelled.",
 }
 

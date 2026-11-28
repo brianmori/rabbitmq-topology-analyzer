@@ -72,6 +72,140 @@ test("loads the catalogue and runs real analyses over plain HTTP on a private ho
   await expect(page.getByRole("status", { name: "Structural-cycle operation status" })).toContainText("1 structural cycle found.");
 });
 
+test("traces the captured shovel path and reveals its other inputs one hop at a time", async ({ page }) => {
+  const graphResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology"));
+  await page.goto("/");
+  const initial: TopologyResponse = await (await graphResponse).json();
+  expect(initial.traceSupported).toBe(true);
+
+  const queue = (name: string, vhost: string) => ({
+    name, vhost, durable: true, auto_delete: false, arguments: { "x-queue-type": "classic" },
+  });
+  const exchange = (name: string) => ({
+    name, vhost: "destination", type: "fanout", durable: true, auto_delete: false,
+    internal: false, arguments: {},
+  });
+  const shovel = (name: string, source: string) => ({
+    name, vhost: "origin", component: "shovel",
+    value: { "src-uri": "amqp:///origin", "src-queue": source,
+      "dest-uri": "amqp:///destination", "dest-exchange": "fanout" },
+  });
+  const binding = (source: string, destination: string) => ({
+    source, destination, vhost: "destination", destination_type: "queue", routing_key: "", arguments: {},
+  });
+  const definitions = {
+    vhosts: [{ name: "origin" }, { name: "destination" }],
+    policies: [],
+    queues: [queue("Queue A", "origin"), queue("Queue B", "origin"),
+      queue("Destination one", "destination"), queue("Destination two", "destination")],
+    exchanges: [exchange("fanout"), exchange("other exchange")],
+    parameters: [shovel("primary shovel", "Queue A"), shovel("other shovel", "Queue B")],
+    bindings: [binding("fanout", "Destination one"), binding("fanout", "Destination two"),
+      binding("other exchange", "Destination one")],
+  };
+  await page.getByRole("button", { name: "Upload capture" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await dialog.getByLabel("Analysis ID").fill("e2e-trace");
+  await dialog.getByLabel("Definitions export").setInputFiles({
+    name: "trace.definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(definitions)),
+  });
+  await dialog.getByRole("button", { name: "Upload capture" }).click();
+  await expect(dialog.getByText("Uploaded e2e-trace.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await layoutReady(page);
+
+  const canvas = page.locator(".topology-canvas");
+  const resource = (label: string) => canvas.getByRole("button", { name: `Inspect ${label}` });
+  const root = resource("queue Queue A, vhost origin");
+  const fanout = resource("exchange fanout, vhost destination");
+  const otherShovel = resource("shovel other shovel, vhost origin");
+  const otherExchange = resource("exchange other exchange, vhost destination");
+  const otherQueue = resource("queue Queue B, vhost origin");
+  const destination = resource("queue Destination one, vhost destination");
+  const destinationVhost = page.getByRole("checkbox", { name: "destination", exact: true });
+  await root.click();
+  await expect(otherExchange).toBeVisible();
+  await destinationVhost.uncheck();
+  await expect(destination).toHaveCount(0);
+  const controls = page.getByRole("form", { name: "Trace controls" });
+  const depth = controls.getByRole("spinbutton", { name: "Depth (hops)" });
+  const apply = controls.getByRole("button", { name: "Apply trace" });
+  const otherInputs = page.getByRole("checkbox", { name: "Show other inputs" });
+  const presentation = page.getByRole("region", { name: "Graph presentation" });
+  const results = page.getByRole("region", { name: "Trace results" });
+  const boundaryList = results.getByText("Path ends and depth cutoffs", { exact: true });
+  await depth.fill("1");
+  await apply.click();
+  await expect(resource("shovel primary shovel, vhost origin")).toContainText("More downstream");
+  await expect(fanout).toHaveCount(0);
+  await expect(results.getByRole("status")).toContainText("2 resources");
+  await expect(results.getByRole("status")).toContainText("1 depth cutoff");
+  await boundaryList.press("Enter");
+  await expect(results.getByRole("heading", { name: "Downstream depth cutoffs" })).toBeVisible();
+  await expect(results.getByRole("button", { name: /primary shovel.*origin/i })).toBeVisible();
+
+  await depth.fill("3");
+  await apply.click();
+  await expect(destination).toContainText("Downstream end");
+  await expect(presentation).toContainText("vhost scope");
+  await expect(results.getByRole("status")).toContainText("5 resources");
+  await expect(results.getByRole("status")).toContainText("2 path ends");
+  await expect(results.getByRole("heading", { name: "Downstream depth cutoffs" })).toHaveCount(0);
+  await expect(results.getByRole("heading", { name: "Downstream path ends" })).toBeVisible();
+  const layoutGeneration = await completedLayoutGeneration(page);
+  await results.getByRole("button", { name: /Destination one.*destination/ }).press("Enter");
+  const inspection = page.getByRole("tabpanel", { name: "Inspection" });
+  await expect(inspection.getByText("Destination one", { exact: true })).toBeVisible();
+  await expect(inspection.getByText("Downstream end", { exact: true })).toBeVisible();
+  await expect.poll(() => destination.evaluate(horizontalGraphCenterOffset)).toBeLessThan(3);
+  expect(await completedLayoutGeneration(page)).toBe(layoutGeneration);
+  await canvas.getByRole("button", { name: "Fit view" }).click();
+  await expect(resource("queue Destination two, vhost destination")).toBeVisible();
+  await expect(otherShovel).toHaveCount(0);
+  await expect(otherExchange).toHaveCount(0);
+  await fanout.click();
+  await otherInputs.check();
+  await expect(otherShovel).toBeVisible();
+  await expect(otherQueue).toHaveCount(0);
+  await otherShovel.click();
+  await otherInputs.check();
+  await expect(otherQueue).toBeVisible();
+
+  await depth.fill("4");
+  await apply.click();
+  await expect(presentation).toContainText("4 hops");
+  await expect(results.getByRole("status")).toContainText("4 hops.");
+  await expect(otherShovel).toBeVisible();
+  await expect(otherQueue).toBeVisible();
+  await expect(otherInputs).toBeChecked();
+  await fanout.click();
+  await otherInputs.uncheck();
+  await expect(otherShovel).toHaveCount(0);
+  await expect(otherQueue).toHaveCount(0);
+
+  await destination.click();
+  await otherInputs.check();
+  await expect(otherExchange).toBeVisible();
+  await expect(controls.getByText("Trace from Queue A (origin)")).toBeVisible();
+  await controls.getByRole("combobox", { name: "Direction" }).selectOption("upstream");
+  await controls.getByRole("checkbox", { name: "All hops" }).check();
+  await apply.click();
+  await expect(root).toContainText("Upstream end");
+  await expect(fanout).toHaveCount(0);
+
+  await controls.getByRole("combobox", { name: "Direction" }).selectOption("both");
+  await apply.click();
+  await expect(root).toContainText("Upstream end");
+  await expect(destination).toContainText("Downstream end");
+  await expect(otherShovel).toHaveCount(0);
+
+  await controls.getByRole("button", { name: "Clear trace" }).click();
+  await expect(results).toHaveCount(0);
+  await expect(otherShovel).toBeVisible();
+  await expect(destination).toHaveCount(0);
+  await expect(destinationVhost).not.toBeChecked();
+});
+
 test("downloads the full SDK topology even when graph filters hide every resource", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 650 });
   const graphResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology"));

@@ -131,6 +131,22 @@ export interface TopologyResponse {
   cluster: ClusterSummary;
   nodes: ReadonlyArray<TopologyNode>;
   edges: ReadonlyArray<TopologyEdge>;
+  traceSupported?: boolean;
+}
+
+export type TraceDirection = "downstream" | "upstream" | "both";
+
+export interface TopologyTraceResponse {
+  snapshotRevision: string;
+  rootNodeId: string;
+  direction: TraceDirection;
+  maxHops: number | null;
+  nodeIds: ReadonlyArray<string>;
+  edgeIds: ReadonlyArray<string>;
+  upstreamEnds: ReadonlyArray<string>;
+  downstreamEnds: ReadonlyArray<string>;
+  upstreamCutoffs: ReadonlyArray<string>;
+  downstreamCutoffs: ReadonlyArray<string>;
 }
 
 export type RunStatus =
