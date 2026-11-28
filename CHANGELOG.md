@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Check whether a publication to a captured exchange reaches, avoids, or is
+  limited to selected queues. View the SDK verdict, established and conditional
+  destinations, and any unresolved routing evidence in the results drawer.
+  Routing checks run offline.
 - Trace captured paths upstream, downstream, or in both directions from a
   resource. Set a hop limit and inspect additional incoming relationships on
   individual resources. Jump to path ends and depth cutoffs from a text list.

@@ -1,4 +1,4 @@
-/* Results drawer, safe details, SCC components, and cycle exploration. */
+/* Results drawer, safe details, and operation results. */
 
 .results-drawer {
   margin: 0 0 1rem;
@@ -76,11 +76,56 @@
 
 .details-panel h3,
 .scc-results h3,
-.cycle-results h3 {
+.cycle-results h3,
+.routing-panel h3 {
   margin-bottom: 0.6rem;
   color: var(--brand);
   font-size: 0.84rem;
 }
+
+.routing-form,
+.routing-evidence {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.routing-queue-picker {
+  min-width: 0;
+  padding: 0.4rem 0.65rem 0.6rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+}
+
+.routing-queue-picker legend,
+.routing-evidence h4 {
+  color: var(--brand);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.routing-queue-options,
+.routing-destinations {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 0.4rem 0.8rem;
+}
+
+.routing-queue-options {
+  max-height: 10rem;
+  overflow: auto;
+  padding: 0.25rem;
+}
+
+.routing-queue-options label,
+.routing-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+}
+
+.routing-actions { flex-wrap: wrap; }
+.routing-evidence { overflow-wrap: anywhere; }
+.routing-evidence ul { margin: 0.25rem 0 0; padding-inline-start: 1.2rem; }
 
 .details-list {
   display: grid;
@@ -127,13 +172,15 @@
   min-width: 0;
 }
 
-.cycle-filter-grid {
+.cycle-filter-grid,
+.routing-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
   gap: 0.5rem;
 }
 
-.cycle-filter-grid label {
+.cycle-filter-grid label,
+.routing-fields label {
   display: grid;
   gap: 0.2rem;
   color: #43565e;
@@ -142,7 +189,9 @@
 }
 
 .cycle-filter-grid select,
-.cycle-filter-grid input {
+.cycle-filter-grid input,
+.routing-fields select,
+.routing-fields input {
   min-width: 0;
   min-height: 34px;
   padding: 0.35rem 0.45rem;

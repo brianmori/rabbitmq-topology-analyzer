@@ -5,6 +5,7 @@ import App from "./App";
 import type { GraphSelection } from "./components/DetailsPanel";
 import type { VisibleTopology } from "./graph/presentation";
 import { ACTIVE_CYCLE_RUN_STORAGE_KEY } from "./operations/cycles";
+import { readStoredRoutingRecovery } from "./operations/routing";
 import { ACTIVE_SCC_RUN_STORAGE_KEY } from "./operations/scc";
 import {
   accessFixture,
@@ -155,6 +156,30 @@ async function expectRevised(workspace: ReturnType<typeof installWorkspace>) {
 }
 
 describe("operation revision changes in a ready App", () => {
+  it.each(["start", "poll", "cancel"] as const)("reconciles a routing mismatch during %s", async (phase) => {
+    const user = userEvent.setup();
+    const workspace = installWorkspace();
+    const path = "/api/routing-runs";
+    const running = { ...runningSccRunFixture, operation: "routing_expectation", result: null };
+    const statusUrl = `${path}/${running.runId}?snapshot_revision=${encodeURIComponent(revision)}`;
+    workspace.routes[path] = { status: 202, body: running };
+    workspace.routes[statusUrl] = { body: running };
+    workspace.failOnce(phase === "start" ? path : statusUrl,
+      phase === "start" ? "POST" : phase === "cancel" ? "DELETE" : "GET");
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Check a routing expectation" }));
+    await user.selectOptions(screen.getByLabelText("Origin exchange"), "n1.orders-exchange");
+    await user.click(screen.getByRole("checkbox", { name: /Orders.Process · vhost/ }));
+    await user.click(screen.getByRole("button", { name: "Run routing check" }));
+    if (phase === "cancel") {
+      await user.click(await screen.findByRole("button", { name: "Cancel routing check" }));
+    }
+    await expectRevised(workspace);
+    expect(readStoredRoutingRecovery()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel routing check" })).not.toBeInTheDocument();
+  });
+
   it.each(operations.flatMap((operation) =>
     (["static", "session"] as const).map((source) => ({ operation, source }))))(
     "reloads the same $source identity after a stale $operation start and discards old layers",

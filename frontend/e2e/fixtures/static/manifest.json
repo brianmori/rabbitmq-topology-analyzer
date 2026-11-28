@@ -9,6 +9,16 @@
           "definitionsPath": "cycle.definitions.json"
         }
       ]
+    },
+    {
+      "analysisId": "routing-fanout",
+      "label": "Routing fanout",
+      "clusters": [{"definitionsPath": "routing-fanout.definitions.json"}]
+    },
+    {
+      "analysisId": "routing-policy",
+      "label": "Routing with missing policy evidence",
+      "clusters": [{"definitionsPath": "routing-policy.definitions.json"}]
     }
   ]
 }

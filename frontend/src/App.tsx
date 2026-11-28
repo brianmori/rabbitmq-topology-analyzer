@@ -15,16 +15,9 @@ import {
 import { CaptureManager } from "./components/CaptureManager";
 import { TopologyExplorer } from "./components/TopologyExplorer";
 import { TopologyExportButton } from "./components/TopologyExportButton";
-import {
-  ACTIVE_SCC_RUN_STORAGE_KEY,
-  clearSccRecovery,
-  readStoredSccRecovery,
-} from "./operations/scc";
-import {
-  ACTIVE_CYCLE_RUN_STORAGE_KEY,
-  clearCycleRecovery,
-  readStoredCycleRecovery,
-} from "./operations/cycles";
+import { clearSccRecovery, readStoredSccRecovery } from "./operations/scc";
+import { clearCycleRecovery, readStoredCycleRecovery } from "./operations/cycles";
+import { clearRoutingRecovery, readStoredRoutingRecovery } from "./operations/routing";
 import type {
   AccessResponse,
   AnalysisCatalogueResponse,
@@ -106,26 +99,26 @@ function matchingRecoveryAnalysis(
 }
 
 function selectStartupAnalysis(catalogue: AnalysisCatalogueResponse): StartupSelection {
-  const sccRecovery = readStoredSccRecovery();
-  if (sccRecovery) {
-    const analysis = matchingRecoveryAnalysis(catalogue, sccRecovery);
-    if (analysis) {
-      clearCycleRecovery();
-      return { analysis, recovering: true };
-    }
-    clearSccRecovery();
+  let selected: AnalysisSummary | null = null;
+  for (const [read, clear] of [
+    [readStoredSccRecovery, clearSccRecovery],
+    [readStoredCycleRecovery, clearCycleRecovery],
+    [readStoredRoutingRecovery, clearRoutingRecovery],
+  ] as const) {
+    const recovery = read();
+    if (!recovery) continue;
+    const analysis: AnalysisSummary | null = selected ? null : matchingRecoveryAnalysis(catalogue, recovery);
+    if (analysis) selected = analysis;
+    else clear();
   }
 
-  const cycleRecovery = readStoredCycleRecovery();
-  if (cycleRecovery) {
-    const analysis = matchingRecoveryAnalysis(catalogue, cycleRecovery);
-    if (analysis) {
-      return { analysis, recovering: true };
-    }
-    clearCycleRecovery();
-  }
+  return { analysis: selected ?? allAnalyses(catalogue)[0] ?? null, recovering: selected !== null };
+}
 
-  return { analysis: allAnalyses(catalogue)[0] ?? null, recovering: false };
+function clearOperationRecovery() {
+  clearSccRecovery();
+  clearCycleRecovery();
+  clearRoutingRecovery();
 }
 
 interface AuthenticationShellProps {
@@ -218,8 +211,9 @@ function App() {
   const [captureManagerOpen, setCaptureManagerOpen] = useState(false);
   const [operationActive, setOperationActive] = useState(
     () =>
-      sessionStorage.getItem(ACTIVE_SCC_RUN_STORAGE_KEY) !== null ||
-      sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY) !== null,
+      readStoredSccRecovery() !== null ||
+      readStoredCycleRecovery() !== null ||
+      readStoredRoutingRecovery() !== null,
   );
   const topologyRequestGeneration = useRef(0);
   const authenticationGeneration = useRef(0);
@@ -240,8 +234,7 @@ function App() {
 
   const clearSnapshotOperationState = useCallback(() => {
     workspaceGeneration.current += 1;
-    sessionStorage.removeItem(ACTIVE_SCC_RUN_STORAGE_KEY);
-    sessionStorage.removeItem(ACTIVE_CYCLE_RUN_STORAGE_KEY);
+    clearOperationRecovery();
     setOperationActive(false);
   }, []);
 
@@ -249,8 +242,6 @@ function App() {
     authenticationGeneration.current += 1;
     topologyRequestGeneration.current += 1;
     clearSnapshotOperationState();
-    clearSccRecovery();
-    clearCycleRecovery();
     setAccess(null);
     setCatalogue(null);
     setSelectedAnalysis(null);
@@ -294,8 +285,7 @@ function App() {
           return false;
         }
         if (error instanceof ApiError && error.status === 404) {
-          clearSccRecovery();
-          clearCycleRecovery();
+          clearOperationRecovery();
           setOperationActive(false);
           missingSnapshots.push(analysis);
           try {
@@ -407,8 +397,7 @@ function App() {
 
         setAccess(nextAccess);
         if (!nextAccess.capabilities.viewTopology) {
-          clearSccRecovery();
-          clearCycleRecovery();
+          clearOperationRecovery();
           setOperationActive(false);
           setCatalogue({ static: [], session: [] });
           setAuthRetryPending(false);
@@ -417,13 +406,13 @@ function App() {
         const nextCatalogue = await fetchAnalyses();
         if (!active || authentication !== authenticationGeneration.current) return;
         setCatalogue(nextCatalogue);
+        if (!nextAccess.capabilities.runGraphOperations) clearOperationRecovery();
         const startupSelection = selectStartupAnalysis(nextCatalogue);
         setOperationActive(startupSelection.recovering);
         if (startupSelection.analysis) {
           void loadAnalysis(startupSelection.analysis).then((loaded) => {
             if (active && !loaded && startupSelection.recovering) {
-              clearSccRecovery();
-              clearCycleRecovery();
+              clearOperationRecovery();
               setOperationActive(false);
             }
           });

@@ -16,6 +16,8 @@ interface ExplorerSidebarProps {
   cycleStatusText: string;
   onShowComponents: () => void;
   onShowCycles: () => void;
+  onShowRouting: () => void;
+  onCancelRouting?: () => void;
   onReturnToGraph: () => void;
   sccRunStatus: RunStatus | null;
   sccCanCancel: boolean;
@@ -62,6 +64,8 @@ export function ExplorerSidebar({
   cycleStatusText,
   onShowComponents,
   onShowCycles,
+  onShowRouting,
+  onCancelRouting,
   onReturnToGraph,
   sccRunStatus,
   sccCanCancel,
@@ -216,7 +220,7 @@ export function ExplorerSidebar({
       <section className="sidebar-section" aria-labelledby="operations-heading">
         <h2 id="operations-heading">Operations</h2>
         <p className="field-hint">
-          Both operations analyze the entire capture. Exploration filters only change the drawing.
+          Operations analyze the entire capture. Exploration filters only change the drawing.
         </p>
         {access.capabilities.runGraphOperations ? (
           <div className="operation-controls">
@@ -309,6 +313,10 @@ export function ExplorerSidebar({
               <button type="button" className="secondary-button" onClick={onRetryCycle}>
                 Retry analysis recovery
               </button>
+            )}
+            <button type="button" onClick={onShowRouting}>Check a routing expectation</button>
+            {onCancelRouting && (
+              <button type="button" className="secondary-button" onClick={onCancelRouting}>Cancel routing check</button>
             )}
           </div>
         ) : (

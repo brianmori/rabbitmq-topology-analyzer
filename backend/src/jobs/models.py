@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from core.state import AnalysisSource
 
 _UUID_VERSION = 4
+type JobParameter = str | int | bool | tuple[str, ...] | None
 
 
 class OperationKind(StrEnum):
@@ -23,6 +24,7 @@ class OperationKind(StrEnum):
 
     CYCLIC_SCC = "cyclic_scc"
     STRUCTURAL_CYCLES = "structural_cycles"
+    ROUTING_EXPECTATION = "routing_expectation"
 
 
 class RunStatus(StrEnum):
@@ -57,7 +59,7 @@ class ResultEnvelopeContext:
     source: AnalysisSource
     analysis_id: str
     snapshot_revision: str
-    parameters: Mapping[str, str | int | bool | None]
+    parameters: Mapping[str, JobParameter]
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +99,7 @@ class JobStart:
     analysis_id: str
     snapshot_revision: str
     topology: ClusterTopology
-    parameters: dict[str, str | int | bool | None]
+    parameters: Mapping[str, JobParameter]
     worker: WorkerFunction
 
 
@@ -149,7 +151,7 @@ def canonical_start_payload(
     source: AnalysisSource,
     analysis_id: str,
     snapshot_revision: str,
-    parameters: Mapping[str, str | int | bool | None],
+    parameters: Mapping[str, JobParameter],
 ) -> bytes:
     """Serialize the exact idempotency comparison payload deterministically."""
     return json.dumps(

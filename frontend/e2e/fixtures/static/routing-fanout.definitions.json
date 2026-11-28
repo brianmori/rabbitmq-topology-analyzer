@@ -1,0 +1,27 @@
+{
+  "users": [],
+  "vhosts": [{"name": "/"}, {"name": "other"}],
+  "permissions": [],
+  "topic_permissions": [],
+  "global_parameters": [{"name": "internal_cluster_id", "value": "routing-fixture"}],
+  "parameters": [],
+  "policies": [],
+  "queues": [
+    {"name": "A", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}},
+    {"name": "B", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}},
+    {"name": "A", "vhost": "other", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}}
+  ],
+  "exchanges": [
+    {"name": "publish", "vhost": "/", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "publish", "vhost": "other", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "direct-keys", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "internal-origin", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": true, "arguments": {}}
+  ],
+  "bindings": [
+    {"source": "publish", "vhost": "/", "destination": "A", "destination_type": "queue", "routing_key": "", "arguments": {"fixture_secret": "must-not-leak"}},
+    {"source": "publish", "vhost": "/", "destination": "B", "destination_type": "queue", "routing_key": "", "arguments": {}},
+    {"source": "publish", "vhost": "other", "destination": "A", "destination_type": "queue", "routing_key": "", "arguments": {}},
+    {"source": "direct-keys", "vhost": "/", "destination": "A", "destination_type": "queue", "routing_key": "", "arguments": {}},
+    {"source": "direct-keys", "vhost": "/", "destination": "B", "destination_type": "queue", "routing_key": "b", "arguments": {}}
+  ]
+}

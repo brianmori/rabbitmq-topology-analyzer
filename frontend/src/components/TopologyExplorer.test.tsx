@@ -1338,7 +1338,7 @@ describe("TopologyExplorer", () => {
     const mode = screen.getByRole("region", { name: "Graph presentation" });
     expect(mode).toHaveTextContent("Component focus: Cyclic component 1");
     expect(mode).toHaveTextContent("overrides vhost scope: 2 resources hidden by exploration settings");
-    expect(screen.getByText(/Both operations analyze the entire capture/)).toBeVisible();
+    expect(screen.getByText(/Operations analyze the entire capture/)).toBeVisible();
     await user.click(within(mode).getByRole("button", { name: "Clear component filter" }));
     expect(mode).toHaveTextContent("Exploration view");
     expect(screen.getByText(/No vhosts selected/)).toBeVisible();

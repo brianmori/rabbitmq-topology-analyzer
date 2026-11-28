@@ -94,7 +94,7 @@ def encode_cycle_result(
             source=context.source,
             analysis_id=context.analysis_id,
             snapshot_revision=context.snapshot_revision,
-            parameters=dict(context.parameters),
+            parameters=dict(_cycle_parameters(result)),
             result=result,
         )
         .model_dump_json(by_alias=True)

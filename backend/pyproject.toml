@@ -60,7 +60,7 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["access", "analyses", "auth", "core", "cycles", "definitions", "jobs", "scc", "topology"]
+known-first-party = ["access", "analyses", "auth", "core", "cycles", "definitions", "jobs", "routing", "scc", "topology"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -95,6 +95,7 @@ only-include = [
     "src/cycles",
     "src/definitions",
     "src/jobs",
+    "src/routing",
     "src/scc",
     "src/topology",
     "static",
