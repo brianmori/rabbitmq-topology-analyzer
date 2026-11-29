@@ -179,19 +179,21 @@ def serialize_topology_trace(
         decoded.node_id, direction=query.direction, max_hops=query.max_hops
     )
     wire_ids = TopologyWireIds.from_topology(topology)
+
+    def trace_node_wire_id(node: NodeId) -> str:
+        return node_wire_id(node, is_missing=node not in known_nodes)
+
     return TopologyTraceResponse(
         snapshot_revision=snapshot.snapshot_revision,
         root_node_id=query.node_id,
         direction=query.direction,
         max_hops=query.max_hops,
-        node_ids=tuple(
-            node_wire_id(node, is_missing=node not in known_nodes) for node in trace.node_ids
-        ),
+        node_ids=tuple(map(trace_node_wire_id, trace.node_ids)),
         edge_ids=tuple(wire_ids.edge_id(edge) for edge in trace.edges),
-        upstream_ends=tuple(map(node_wire_id, trace.upstream_ends)),
-        downstream_ends=tuple(map(node_wire_id, trace.downstream_ends)),
-        upstream_cutoffs=tuple(map(node_wire_id, trace.upstream_cutoffs)),
-        downstream_cutoffs=tuple(map(node_wire_id, trace.downstream_cutoffs)),
+        upstream_ends=tuple(map(trace_node_wire_id, trace.upstream_ends)),
+        downstream_ends=tuple(map(trace_node_wire_id, trace.downstream_ends)),
+        upstream_cutoffs=tuple(map(trace_node_wire_id, trace.upstream_cutoffs)),
+        downstream_cutoffs=tuple(map(trace_node_wire_id, trace.downstream_cutoffs)),
     )
 
 

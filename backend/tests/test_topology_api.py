@@ -350,6 +350,13 @@ def test_topology_trace_uses_exact_snapshot_and_graph_ids(tmp_path: Path) -> Non
         edge["source"],
         *(candidate["target"] for candidate in direct_edges),
     }
+    missing_target = next(
+        node for node in graph["nodes"] if node["data"]["name"] == "missing-target"
+    )
+    assert decode_node_wire_id(missing_target["id"]).is_missing
+    assert missing_target["id"] in trace["nodeIds"]
+    assert trace["downstreamEnds"] == []
+    assert trace["downstreamCutoffs"] == [edge["target"]]
 
 
 def test_topology_export_downloads_the_complete_safe_sdk_graph(tmp_path: Path) -> None:
