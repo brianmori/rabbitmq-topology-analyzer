@@ -1,6 +1,16 @@
 import type { RoutingExpectation, RoutingSelection, RoutingUncertainty, TopologyResponse } from "../types/topology";
 
 const ROUTING_RECOVERY_KEY = "rabbitmq-topology-active-routing-run";
+const UNNAMED_DEFAULT_EXCHANGE_LABEL = "(unnamed default exchange)";
+
+export function routingExchangeLabel(name: string): string {
+  if (name === "") return UNNAMED_DEFAULT_EXCHANGE_LABEL;
+  // Use quotes for a literal label collision, and escape names that start with a quote.
+  const normalized = name.trim().replace(/\s+/g, " ").toLowerCase();
+  return normalized === UNNAMED_DEFAULT_EXCHANGE_LABEL || normalized.startsWith('"')
+    ? JSON.stringify(name)
+    : name;
+}
 
 export const ROUTING_EXPECTATIONS: Record<RoutingExpectation, string> = {
   reaches_all: "Reaches every selected queue",

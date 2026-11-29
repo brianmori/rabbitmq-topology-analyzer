@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   basicOrigin,
   basicPassword,
@@ -118,6 +118,12 @@ async function openRoutingCapture(page: Page, capture: string) {
   return panel;
 }
 
+async function chooseRoutingOrigin(panel: Locator, vhost: string, query: string, name: string) {
+  await panel.getByLabel("Origin virtual host").selectOption({ label: vhost });
+  await panel.getByRole("combobox", { name: "Origin exchange" }).fill(query);
+  await panel.getByRole("option", { name, exact: true }).click();
+}
+
 test("a Basic viewer checks routing expectations against the complete captured configuration", async ({ browser }, testInfo) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {
@@ -125,15 +131,41 @@ test("a Basic viewer checks routing expectations against the complete captured c
     await page.goto(basicOrigin);
     await readyGraph(page);
     const fanout = await openRoutingCapture(page, "routing-fanout");
+    await page.getByRole("checkbox", { name: "other", exact: true }).uncheck();
     await page.getByRole("group", { name: "Resource visibility" }).getByRole("checkbox", { name: "Queues" }).uncheck();
     await expect(page.getByRole("button", { name: "Inspect queue A, vhost /", exact: true })).toHaveCount(0);
-    await fanout.getByLabel("Origin exchange").selectOption({ label: "publish · vhost /" });
-    await expect(fanout.getByRole("option", { name: "publish · vhost other", exact: true })).toBeAttached();
     await expect(fanout.getByRole("checkbox", { name: "A · vhost other", exact: true })).toBeVisible();
     const queueA = fanout.getByRole("checkbox", { name: "A · vhost /", exact: true });
     await queueA.check();
     const run = fanout.getByRole("button", { name: "Run routing check" });
     const destinations = fanout.getByRole("region", { name: "Established destinations" });
+    const originHost = fanout.getByLabel("Origin virtual host");
+    const origin = fanout.getByRole("combobox", { name: "Origin exchange" });
+
+    await test.step("Find an exchange by virtual host and partial name", async () => {
+      await expect(origin).toBeDisabled();
+      await originHost.selectOption({ label: "other" });
+      await expect(origin).toBeEnabled();
+      await expect(fanout.getByRole("listbox")).toHaveCount(0);
+      await origin.fill("KEYS");
+      await expect(fanout.getByText("No matching exchanges.")).toBeVisible();
+      await origin.fill("BLIS");
+      await expect(fanout.getByRole("listbox").getByRole("option")).toHaveText(["publish"]);
+      await origin.press("Escape");
+      await expect(origin).toHaveAttribute("aria-expanded", "false");
+      await origin.press("ArrowDown");
+      await expect(fanout.getByRole("option", { name: "publish", selected: true })).toBeVisible();
+      await origin.press("Enter");
+      await expect(origin).toHaveValue("publish");
+      await expect(run).toBeEnabled();
+
+      await originHost.selectOption({ label: "/" });
+      await expect(origin).toHaveValue("");
+      await expect(run).toBeDisabled();
+      await expect(queueA).toBeChecked();
+      await origin.fill("PUBL");
+      await fanout.getByRole("option", { name: "publish", exact: true }).click();
+    });
 
     await test.step("Reaching A is satisfied with A and B established", async () => {
       await run.click();
@@ -154,9 +186,21 @@ test("a Basic viewer checks routing expectations against the complete captured c
 
     await test.step("Missing alternate-route policy makes the zero-destination expectation undetermined", async () => {
       const policy = await openRoutingCapture(page, "routing-policy");
-      await policy.getByLabel("Origin exchange").selectOption({ label: "publish · vhost /" });
+      await chooseRoutingOrigin(policy, "/", "publ", "publish");
       await policy.getByLabel("Routing key context").selectOption("concrete");
-      await policy.getByRole("textbox", { name: "Routing key" }).fill("unbound");
+      const routingKey = policy.getByRole("textbox", { name: "Routing key", exact: true });
+      const fieldBounds = await Promise.all([
+        policy.getByLabel("Origin virtual host"),
+        policy.getByRole("combobox", { name: "Origin exchange" }),
+        policy.getByLabel("Routing key context"),
+        routingKey,
+        policy.getByRole("combobox", { name: "Expectation", exact: true }),
+      ].map((field) => field.evaluate((element) => {
+        const { top, height } = element.getBoundingClientRect();
+        return { top, height };
+      })));
+      for (const bounds of fieldBounds) expect(bounds).toEqual(fieldBounds[0]);
+      await routingKey.fill("unbound");
       await policy.getByRole("combobox", { name: "Expectation", exact: true }).selectOption("exactly");
       await policy.getByRole("button", { name: "Run routing check" }).click();
       const verdict = policy.getByRole("region", { name: "Verdict: undetermined" });
@@ -173,6 +217,49 @@ test("a Basic viewer checks routing expectations against the complete captured c
   }
 });
 
+test("routing distinguishes the unnamed exchange and selects only highlighted keyboard matches", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    const panel = await openRoutingCapture(page, "routing-fanout");
+    await panel.getByLabel("Origin virtual host").selectOption({ label: "/" });
+    await panel.getByRole("checkbox", { name: "A · vhost /", exact: true }).check();
+    await panel.getByLabel("Routing key context").selectOption("concrete");
+    await panel.getByRole("textbox", { name: "Routing key", exact: true }).fill("A");
+
+    const origin = panel.getByRole("combobox", { name: "Origin exchange" });
+    const suggestions = panel.getByRole("listbox");
+    const run = panel.getByRole("button", { name: "Run routing check" });
+    await origin.fill("default exchange");
+    await expect(suggestions.getByRole("option", { selected: true })).toHaveCount(0);
+    await origin.press("Enter");
+    await expect(origin).toHaveValue("default exchange");
+    await expect(suggestions.getByRole("option")).toHaveText(["(unnamed default exchange)", "(default exchange)"]);
+    await expect(run).toBeDisabled();
+
+    await origin.press("ArrowDown");
+    await expect(suggestions.getByRole("option", { name: "(unnamed default exchange)", selected: true })).toBeVisible();
+    await origin.press("Enter");
+    await run.click();
+    const unnamedVerdict = panel.getByRole("region", { name: "Verdict: satisfied" });
+    await expect(unnamedVerdict).toContainText("(unnamed default exchange) · vhost /");
+    await expect(unnamedVerdict.getByRole("region", { name: "Established destinations" }).getByRole("listitem"))
+      .toHaveText(["A · vhost /"]);
+
+    await origin.fill("default exchange");
+    await suggestions.getByRole("option", { name: "(default exchange)", exact: true }).click();
+    await run.click();
+    const namedVerdict = panel.getByRole("region", { name: "Verdict: violated" });
+    await expect(namedVerdict).toContainText("(default exchange) · vhost /");
+    await expect(namedVerdict.getByRole("region", { name: "Established destinations" }).getByRole("listitem"))
+      .toHaveText(["B · vhost /"]);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a routing check restores its exact capture on reload and preserves empty key semantics", async ({ browser }) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {
@@ -180,7 +267,7 @@ test("a routing check restores its exact capture on reload and preserves empty k
     await page.goto(basicOrigin);
     await readyGraph(page);
     const panel = await openRoutingCapture(page, "routing-fanout");
-    await panel.getByLabel("Origin exchange").selectOption({ label: "direct-keys · vhost /" });
+    await chooseRoutingOrigin(panel, "/", "keys", "direct-keys");
     const run = panel.getByRole("button", { name: "Run routing check" });
     await expect(run).toBeDisabled();
     await panel.getByRole("checkbox", { name: "A · vhost /", exact: true }).check();
@@ -217,6 +304,8 @@ test("a routing check restores its exact capture on reload and preserves empty k
     releasePoll();
     await sameRun;
     await expect(page.getByRole("combobox", { name: "Capture" })).toHaveValue("static:routing-fanout");
+    await expect(panel.getByLabel("Origin virtual host")).toHaveValue("vhost:/");
+    await expect(panel.getByRole("combobox", { name: "Origin exchange" })).toHaveValue("direct-keys");
     const verdict = panel.getByRole("region", { name: "Verdict: satisfied" });
     await expect(verdict).toContainText("Empty key");
     await expect(verdict.getByRole("region", { name: "Established destinations" }).getByRole("listitem"))

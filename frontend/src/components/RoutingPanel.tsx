@@ -1,4 +1,10 @@
-import { ROUTING_EXPECTATIONS, ROUTING_OPEN_BRANCH_MESSAGE, ROUTING_UNCERTAINTY_LABELS } from "../operations/routing";
+import { useMemo } from "react";
+import {
+  ROUTING_EXPECTATIONS,
+  ROUTING_OPEN_BRANCH_MESSAGE,
+  ROUTING_UNCERTAINTY_LABELS,
+  routingExchangeLabel,
+} from "../operations/routing";
 import type { useRoutingRun } from "../operations/useRoutingRun";
 import type {
   RoutingExpectation,
@@ -7,6 +13,7 @@ import type {
   RoutingSelection,
   TopologyResponse,
 } from "../types/topology";
+import { RoutingOriginPicker } from "./RoutingOriginPicker";
 
 const ORIGIN_STATUS_LABELS: Record<RoutingResult["originStatus"], string> = {
   evaluated: "Evaluated",
@@ -15,7 +22,7 @@ const ORIGIN_STATUS_LABELS: Record<RoutingResult["originStatus"], string> = {
 };
 
 function resourceLabel(resource: Pick<RoutingResource, "name" | "vhost" | "kind">): string {
-  const name = resource.kind === "exchange" && resource.name === "" ? "(default exchange)" : resource.name;
+  const name = resource.kind === "exchange" ? routingExchangeLabel(resource.name) : resource.name;
   return `${name} · vhost ${resource.vhost}`;
 }
 
@@ -83,15 +90,16 @@ interface RoutingPanelProps {
 }
 
 export function RoutingPanel({ nodes, selection, onSelectionChange, run, computeRunActive }: RoutingPanelProps) {
-  const exchanges = nodes.filter(({ data }) => data.kind === "exchange" && !data.isMissing);
-  const queues = nodes.filter(({ data }) => data.kind === "queue" && !data.isMissing);
+  const exchanges = useMemo(() => nodes.filter(({ data }) => data.kind === "exchange" && !data.isMissing), [nodes]);
+  const queues = useMemo(() => nodes.filter(({ data }) => data.kind === "queue" && !data.isMissing), [nodes]);
+  const origin = exchanges.find(({ id }) => id === selection.originNodeId);
   const selectedQueues = new Set(selection.queueNodeIds);
   const queuesRequired = selection.expectation === "reaches_all" || selection.expectation === "reaches_any";
   const queueHint = queuesRequired ? "Select at least one queue."
     : selection.expectation === "avoids" ? "An empty set excludes no queues."
       : selection.expectation === "only_within" ? "Any subset is allowed, including zero destinations."
         : "Every selected queue must be reached. An empty set requires zero destinations.";
-  const canStart = !computeRunActive && selection.originNodeId !== "" && (!queuesRequired || selectedQueues.size > 0);
+  const canStart = !computeRunActive && origin !== undefined && (!queuesRequired || selectedQueues.size > 0);
 
   return (
     <section className="routing-panel" aria-labelledby="routing-heading">
@@ -102,15 +110,12 @@ export function RoutingPanel({ nodes, selection, onSelectionChange, run, compute
         if (canStart) run.start(selection);
       }}>
         <div className="routing-fields">
-          <label>
-            Origin exchange
-            <select value={selection.originNodeId} onChange={(event) =>
-              onSelectionChange({ ...selection, originNodeId: event.target.value })}>
-              <option value="" disabled>Choose an exchange</option>
-              {exchanges.map(({ id, data }) => <option key={id} value={id}>{resourceLabel(data)}</option>)}
-            </select>
-          </label>
-          <label>
+          <RoutingOriginPicker
+            exchanges={exchanges}
+            selected={origin}
+            onSelect={(originNodeId) => onSelectionChange({ ...selection, originNodeId })}
+          />
+          <label className="routing-field">
             Routing key context
             <select value={selection.routingKey === null ? "unspecified" : "concrete"} onChange={(event) =>
               onSelectionChange({ ...selection, routingKey: event.target.value === "concrete" ? "" : null })}>
@@ -118,7 +123,15 @@ export function RoutingPanel({ nodes, selection, onSelectionChange, run, compute
               <option value="concrete">Use a concrete key</option>
             </select>
           </label>
-          <label>
+          {selection.routingKey !== null && (
+            <div className="routing-field">
+              <label htmlFor="routing-key">Routing key</label>
+              <input id="routing-key" type="text" value={selection.routingKey} aria-describedby="routing-key-hint" onChange={(event) =>
+                onSelectionChange({ ...selection, routingKey: event.target.value })} />
+              <p id="routing-key-hint" className="routing-field-hint">Leave blank to use the empty key.</p>
+            </div>
+          )}
+          <label className="routing-field">
             Expectation
             <select value={selection.expectation} onChange={(event) =>
               onSelectionChange({ ...selection, expectation: event.target.value as RoutingExpectation })}>
@@ -127,14 +140,6 @@ export function RoutingPanel({ nodes, selection, onSelectionChange, run, compute
               ))}
             </select>
           </label>
-          {selection.routingKey !== null && (
-            <label>
-              Routing key
-              <input type="text" value={selection.routingKey} aria-describedby="routing-key-hint" onChange={(event) =>
-                onSelectionChange({ ...selection, routingKey: event.target.value })} />
-              <span id="routing-key-hint" className="field-hint">Leave blank to use the empty key.</span>
-            </label>
-          )}
         </div>
         <fieldset className="routing-queue-picker" aria-describedby="routing-queue-hint">
           <legend>Expected queues ({selectedQueues.size} selected)</legend>
