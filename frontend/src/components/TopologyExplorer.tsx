@@ -51,6 +51,7 @@ import type {
   CycleRunResponse,
   CycleSort,
   SccRunResponse,
+  TopologyNode,
   TopologyNodeKind,
   TopologyResponse,
   TopologyTraceResponse,
@@ -63,6 +64,7 @@ import { SccResults } from "./SccResults";
 import { TraceControls } from "./TraceControls";
 import { TraceMembership } from "./TraceMembership";
 import { TraceSummary } from "./TraceSummary";
+import { relationshipEndpointDescription } from "./details";
 
 const RUN_POLL_INTERVAL_MS = 600;
 const DRAWER_TABS = ["Inspection", "Components", "Cycles"] as const;
@@ -174,7 +176,7 @@ export function TopologyExplorer({
   const [selection, setSelection] = useState<GraphSelection>(null);
   const [trace, setTrace] = useState<TopologyTraceResponse | null>(null);
   const [tracePendingRoot, setTracePendingRoot] = useState<string | null>(null);
-  const [traceError, setTraceError] = useState<string | null>(null);
+  const [traceError, setTraceError] = useState<{ root: TopologyNode; message: string } | null>(null);
   const [expandedInputs, setExpandedInputs] = useState<ReadonlySet<string>>(new Set());
   const traceRequest = useRef<AbortController | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -343,7 +345,9 @@ export function TopologyExplorer({
     },
     [isRequestCurrent],
   );
+  const tracePending = tracePendingRoot !== null;
   const computeRunActive =
+    tracePending ||
     pendingSccRecovery !== null ||
     pendingCycleRecovery !== null ||
     startingScc ||
@@ -439,10 +443,12 @@ export function TopologyExplorer({
     setDrawerTab((current) => current === "Trace" ? "Inspection" : current);
   }, []);
 
-  async function applyTrace(rootNodeId: string, direction: TraceDirection, maxHops: number | null) {
+  async function applyTrace(root: TopologyNode, direction: TraceDirection, maxHops: number | null) {
     const lifetime = requestLifetime.current;
-    if (!isRequestCurrent(lifetime) || !topology.traceSupported) return;
-    traceRequest.current?.abort();
+    if (computeRunActive || traceRequest.current || !isRequestCurrent(lifetime) || !topology.traceSupported) {
+      return;
+    }
+    const rootNodeId = root.id;
     const controller = new AbortController();
     traceRequest.current = controller;
     operationRequests.current.add(controller);
@@ -458,7 +464,10 @@ export function TopologyExplorer({
         result.snapshotRevision !== topology.snapshotRevision || result.rootNodeId !== rootNodeId ||
         result.direction !== direction || result.maxHops !== maxHops
       ) {
-        setTraceError("The trace response did not match the requested resource and depth.");
+        setTraceError({
+          root,
+          message: "The trace response did not match the requested resource and depth.",
+        });
         return;
       }
       if (trace?.rootNodeId !== rootNodeId || trace.direction !== direction) {
@@ -469,7 +478,7 @@ export function TopologyExplorer({
       setTrace(result);
     } catch (error) {
       if (!controller.signal.aborted && isRequestCurrent(lifetime)) {
-        setTraceError(requestErrorMessage(error, "The topology trace could not be loaded."));
+        setTraceError({ root, message: requestErrorMessage(error, "Try again.") });
       }
     } finally {
       operationRequests.current.delete(controller);
@@ -487,24 +496,26 @@ export function TopologyExplorer({
   const sccComponents = useMemo(() => completedSccRun?.result?.components ?? [], [completedSccRun]);
   const sccFocusActive = selectedComponentIndexes.size > 0;
   const cycleFocusActive = selectedCycleDetail !== null;
+  const traceTopology = useMemo(
+    () => trace && deriveTraceVisibleTopology(topology, trace, expandedInputs),
+    [expandedInputs, topology, trace],
+  );
   const visibleTopology = useMemo(
     () =>
-      trace
-        ? deriveTraceVisibleTopology(topology, trace, expandedInputs)
-        : selectedCycleDetail
-          ? deriveCycleVisibleTopology(topology, selectedCycleDetail)
-          : sccFocusActive
-            ? deriveSccVisibleTopology(topology, sccComponents, selectedComponentIndexes)
-            : explorationTopology,
+      traceTopology ??
+      (selectedCycleDetail
+        ? deriveCycleVisibleTopology(topology, selectedCycleDetail)
+        : sccFocusActive
+          ? deriveSccVisibleTopology(topology, sccComponents, selectedComponentIndexes)
+          : explorationTopology),
     [
       explorationTopology,
-      expandedInputs,
       sccComponents,
       sccFocusActive,
       selectedComponentIndexes,
       selectedCycleDetail,
       topology,
-      trace,
+      traceTopology,
     ],
   );
   const selectionStillVisible =
@@ -582,7 +593,7 @@ export function TopologyExplorer({
     : undefined;
   const selectedInputsExpanded = Boolean(selectedNode && expandedInputs.has(selectedNode.id));
   const canExpandSelectedInputs = Boolean(
-    trace && selectedNode && !selectedNode.data.isMissing &&
+    trace && selectedNode &&
       (selectedInputsExpanded || topology.edges.some(
         (edge) => edge.target === selectedNode.id && !traceEdgeIds.has(edge.id),
       )),
@@ -1456,14 +1467,23 @@ export function TopologyExplorer({
             <TraceControls
               root={traceRoot}
               trace={trace}
-              pending={tracePendingRoot !== null}
-              error={traceError}
-              onApply={(id, direction, depth) => void applyTrace(id, direction, depth)}
+              pending={tracePending}
+              disabled={computeRunActive}
+              onApply={(direction, depth) => void applyTrace(traceRoot, direction, depth)}
               onClear={() => {
                 clearTrace();
                 focusGraph();
               }}
             />
+          )}
+          {topology.traceSupported && (
+            <div aria-live="assertive" aria-atomic="true">
+              {traceError && (
+                <p className="result-warning trace-error">
+                  Trace from {relationshipEndpointDescription(traceError.root)} failed. {traceError.message}
+                </p>
+              )}
+            </div>
           )}
           <TraceSummary
             trace={trace}

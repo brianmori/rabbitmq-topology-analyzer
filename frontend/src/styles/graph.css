@@ -55,6 +55,12 @@
   margin-block: 0.5rem;
 }
 
+.trace-controls > strong {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
 .trace-controls label,
 .trace-inputs {
   display: inline-flex;
@@ -63,7 +69,8 @@
 }
 
 .trace-controls input[type="number"] { inline-size: 5.5rem; }
-.trace-controls p { flex-basis: 100%; margin: 0; }
+
+.trace-error { overflow-wrap: anywhere; }
 
 .trace-results {
   margin-block: 0.5rem;

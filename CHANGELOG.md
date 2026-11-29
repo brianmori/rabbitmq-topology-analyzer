@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Use the published RabbitMQ Management SDK 0.7.0 for topology analysis.
 
+### Fixed
+
+- Show other inputs for missing trace endpoints and keep trace failures tied to
+  the submitted resource when selection changes. Long names wrap in trace controls.
+- Keep the trace viewport steady when exploration filters leave its drawing
+  intact. Trace and background analysis requests run one at a time in the
+  workbench, and trace errors are announced when they occur.
+
 ## [0.1.0] - 2026-11-23
 
 The first release of **RabbitMQ Topology Analyzer** lets you visualize and

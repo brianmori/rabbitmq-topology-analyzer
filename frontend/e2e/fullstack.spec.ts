@@ -248,6 +248,88 @@ test("lists every resource and relationship in a closed trace", async ({ page })
     .toContainText("dead letter");
 });
 
+test("preserves a trace viewport when exploration filters keep the same drawing", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Inspect exchange loop-x, vhost /" }).click();
+  await page.getByRole("button", { name: "Apply trace" }).click();
+  const results = page.getByRole("region", { name: "Trace results" });
+  await expect(results).toContainText("2 resources, 2 relationships");
+
+  const canvas = page.locator(".topology-canvas");
+  const viewport = canvas.locator(".react-flow__viewport");
+  const transform = () => viewport.evaluate((element) => element.style.transform);
+  const generation = await completedLayoutGeneration(page);
+  const fitted = await transform();
+  await canvas.getByRole("button", { name: "Zoom in" }).click();
+  await expect.poll(transform).not.toBe(fitted);
+  const zoomed = await transform();
+
+  await page.getByRole("checkbox", { name: "Queues ▤" }).uncheck();
+  await expect(page.getByRole("region", { name: "Graph presentation" }))
+    .toContainText("resource visibility");
+  await expect(canvas.getByRole("button", { name: "Inspect queue loop-q, vhost /" })).toBeVisible();
+  expect(await completedLayoutGeneration(page)).toBe(generation);
+  expect(await transform()).toBe(zoomed);
+});
+
+test("wraps a long trace heading and reveals other inputs on a missing endpoint", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  const name = "W".repeat(250);
+  const vhost = "M".repeat(250);
+  const definitions = {
+    vhosts: [{ name: vhost }],
+    queues: [{
+      name: "orders-q", vhost, durable: true, auto_delete: false,
+      arguments: { "x-queue-type": "classic", "x-dead-letter-exchange": "missing-target" },
+    }],
+    exchanges: [{
+      name, vhost, type: "topic", durable: true, auto_delete: false, internal: false,
+      arguments: { "alternate-exchange": "missing-target" },
+    }],
+    bindings: [],
+    parameters: [],
+    policies: [],
+  };
+  await page.getByRole("button", { name: "Upload capture" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await dialog.getByLabel("Analysis ID").fill("e2e-missing-trace");
+  await dialog.getByLabel("Definitions export").setInputFiles({
+    name: "missing-trace.definitions.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(definitions)),
+  });
+  await dialog.getByRole("button", { name: "Upload capture" }).click();
+  await expect(dialog.getByText("Uploaded e2e-missing-trace.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await layoutReady(page);
+
+  const canvas = page.locator(".topology-canvas");
+  const missing = canvas.getByRole("button", {
+    name: `Inspect missing exchange missing-target, vhost ${vhost}`,
+  });
+  const deadLetter = canvas.getByRole("button", { name: /^Inspect dead letter relationship/ });
+  const controls = page.getByRole("form", { name: "Trace controls" });
+  await missing.click();
+  await expect(controls).toHaveCount(0);
+  await canvas.getByRole("button", { name: `Inspect exchange ${name}, vhost ${vhost}` }).click();
+  const heading = controls.getByText(`Trace from ${name} (${vhost})`);
+  await expect(heading).toBeVisible();
+  expect(await controls.evaluate((form) => form.scrollWidth - form.clientWidth)).toBe(0);
+
+  await controls.getByRole("spinbutton", { name: "Depth (hops)" }).fill("1");
+  await controls.getByRole("button", { name: "Apply trace" }).click();
+  await expect(page.getByRole("region", { name: "Trace results" })).toContainText("2 resources");
+  await expect(deadLetter).toHaveCount(0);
+  await layoutReady(page);
+  await missing.click();
+  const otherInputs = page.getByRole("checkbox", { name: "Show other inputs" });
+  await otherInputs.check();
+  await expect(deadLetter).toBeVisible();
+  await otherInputs.uncheck();
+  await expect(deadLetter).toHaveCount(0);
+});
+
 test("downloads the full SDK topology even when graph filters hide every resource", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 650 });
   const graphResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology"));
