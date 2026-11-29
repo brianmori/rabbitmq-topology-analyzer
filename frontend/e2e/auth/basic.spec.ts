@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import {
   basicOrigin,
   basicPassword,
@@ -69,7 +69,8 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
         ).toBe(403);
         await expect(page.getByRole("button", { name: "Run cyclic components" })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Run structural cycles" })).toHaveCount(0);
-        for (const operation of ["scc-runs", "cycle-runs"]) {
+        await expect(page.getByRole("button", { name: "Check a routing expectation" })).toHaveCount(0);
+        for (const operation of ["scc-runs", "cycle-runs", "routing-runs"]) {
           const denied = await context.request.post(`${basicOrigin}/api/${operation}`, {
             headers: { "X-Session-Token": randomUUID(), "Idempotency-Key": randomUUID() },
             data: {
@@ -108,6 +109,123 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
     }
   });
 }
+
+async function openRoutingCapture(page: Page, capture: string) {
+  await page.getByRole("combobox", { name: "Capture" }).selectOption(`static:${capture}`);
+  await page.getByRole("button", { name: "Check a routing expectation" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Routing expectation" });
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+test("a Basic viewer checks routing expectations against the complete captured configuration", async ({ browser }, testInfo) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    const fanout = await openRoutingCapture(page, "routing-fanout");
+    await page.getByRole("group", { name: "Resource visibility" }).getByRole("checkbox", { name: "Queues" }).uncheck();
+    await expect(page.getByRole("button", { name: "Inspect queue A, vhost /", exact: true })).toHaveCount(0);
+    await fanout.getByLabel("Origin exchange").selectOption({ label: "publish · vhost /" });
+    await expect(fanout.getByRole("option", { name: "publish · vhost other", exact: true })).toBeAttached();
+    await expect(fanout.getByRole("checkbox", { name: "A · vhost other", exact: true })).toBeVisible();
+    const queueA = fanout.getByRole("checkbox", { name: "A · vhost /", exact: true });
+    await queueA.check();
+    const run = fanout.getByRole("button", { name: "Run routing check" });
+    const destinations = fanout.getByRole("region", { name: "Established destinations" });
+
+    await test.step("Reaching A is satisfied with A and B established", async () => {
+      await run.click();
+      const verdict = fanout.getByRole("region", { name: "Verdict: satisfied" });
+      await expect(verdict).toContainText("Reaches every selected queue");
+      await expect(destinations.getByRole("listitem")).toHaveText(["A · vhost /", "B · vhost /"]);
+      await verdict.screenshot({ path: testInfo.outputPath("satisfied.png") });
+    });
+
+    await test.step("Reaching exactly A is violated with A and B established", async () => {
+      await fanout.getByRole("combobox", { name: "Expectation", exact: true }).selectOption("exactly");
+      await run.click();
+      const verdict = fanout.getByRole("region", { name: "Verdict: violated" });
+      await expect(verdict).toContainText("Reaches exactly this set");
+      await expect(destinations.getByRole("listitem")).toHaveText(["A · vhost /", "B · vhost /"]);
+      await verdict.screenshot({ path: testInfo.outputPath("violated.png") });
+    });
+
+    await test.step("Missing alternate-route policy makes the zero-destination expectation undetermined", async () => {
+      const policy = await openRoutingCapture(page, "routing-policy");
+      await policy.getByLabel("Origin exchange").selectOption({ label: "publish · vhost /" });
+      await policy.getByLabel("Routing key context").selectOption("concrete");
+      await policy.getByRole("textbox", { name: "Routing key" }).fill("unbound");
+      await policy.getByRole("combobox", { name: "Expectation", exact: true }).selectOption("exactly");
+      await policy.getByRole("button", { name: "Run routing check" }).click();
+      const verdict = policy.getByRole("region", { name: "Verdict: undetermined" });
+      await expect(verdict).toContainText("The capture lacks policy evidence for an alternate route.");
+      await expect(verdict).toContainText("More destinations may be possible");
+      await expect(page.getByRole("status", { name: "Routing operation status" })).toHaveText(
+        "Routing check complete. Verdict undetermined. More destinations may be possible because a routing branch is unresolved.",
+      );
+      await expect(policy.getByText(/Predictions from captured configuration/)).toBeVisible();
+      await verdict.screenshot({ path: testInfo.outputPath("undetermined.png") });
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test("a routing check restores its exact capture on reload and preserves empty key semantics", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    const panel = await openRoutingCapture(page, "routing-fanout");
+    await panel.getByLabel("Origin exchange").selectOption({ label: "direct-keys · vhost /" });
+    const run = panel.getByRole("button", { name: "Run routing check" });
+    await expect(run).toBeDisabled();
+    await panel.getByRole("checkbox", { name: "A · vhost /", exact: true }).check();
+    await run.click();
+    const uncertain = panel.getByRole("region", { name: "Verdict: undetermined" });
+    await expect(uncertain).toContainText("Unspecified");
+    await expect(uncertain.getByRole("region", { name: "Conditional destinations" }).getByRole("listitem"))
+      .toHaveText(["A · vhost /", "B · vhost /"]);
+    await expect(page.getByRole("status", { name: "Routing operation status" })).toHaveText(
+      "Routing check complete. Verdict undetermined. The routing key was unspecified or a binding key was unavailable.",
+    );
+
+    await panel.getByLabel("Routing key context").selectOption("concrete");
+    await expect(panel.getByRole("textbox", { name: "Routing key" })).toHaveValue("");
+    let starts = 0;
+    await page.route("**/api/routing-runs", async (route) => {
+      starts += 1;
+      await route.continue();
+    });
+    // Hold the first scheduled poll until reload, so the real completed run
+    // stays recoverable and the next document must poll the same run ID.
+    let releasePoll: () => void = () => {};
+    const heldPoll = new Promise<void>((resolve) => { releasePoll = resolve; });
+    await page.route("**/api/routing-runs/*?*", async (route) => {
+      await heldPoll;
+      await route.continue().catch(() => {});
+    }, { times: 1 });
+    await run.click();
+    const poll = await page.waitForRequest((request) =>
+      request.method() === "GET" && new URL(request.url()).pathname.startsWith("/api/routing-runs/"),
+    );
+    const sameRun = page.waitForResponse((response) => response.url() === poll.url() && response.ok());
+    await page.reload();
+    releasePoll();
+    await sameRun;
+    await expect(page.getByRole("combobox", { name: "Capture" })).toHaveValue("static:routing-fanout");
+    const verdict = panel.getByRole("region", { name: "Verdict: satisfied" });
+    await expect(verdict).toContainText("Empty key");
+    await expect(verdict.getByRole("region", { name: "Established destinations" }).getByRole("listitem"))
+      .toHaveText(["A · vhost /"]);
+    expect(starts).toBe(1);
+  } finally {
+    await context.close();
+  }
+});
 
 test("keeps bootstrap and health anonymous-safe, rejects credentials before upload parsing, and retries a cancelled native challenge", async ({
   browser,

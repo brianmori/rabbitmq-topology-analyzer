@@ -44,12 +44,15 @@ import {
   operationRecoveryInvalid,
   retryOperationRequest,
 } from "../operations/retry";
+import { clearRoutingRecovery, readRoutingRecovery } from "../operations/routing";
+import { useRoutingRun } from "../operations/useRoutingRun";
 import type {
   AccessResponse,
   CycleDetail,
   CyclePage,
   CycleRunResponse,
   CycleSort,
+  RoutingSelection,
   SccRunResponse,
   TopologyNode,
   TopologyNodeKind,
@@ -60,6 +63,7 @@ import type {
 import { DetailsPanel, type GraphSelection } from "./DetailsPanel";
 import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
+import { RoutingPanel } from "./RoutingPanel";
 import { SccResults } from "./SccResults";
 import { TraceControls } from "./TraceControls";
 import { TraceMembership } from "./TraceMembership";
@@ -67,9 +71,8 @@ import { TraceSummary } from "./TraceSummary";
 import { relationshipEndpointDescription } from "./details";
 
 const RUN_POLL_INTERVAL_MS = 600;
-const DRAWER_TABS = ["Inspection", "Components", "Cycles"] as const;
-const TRACE_DRAWER_TABS = [...DRAWER_TABS, "Trace"] as const;
-type DrawerTab = (typeof TRACE_DRAWER_TABS)[number];
+const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation"] as const;
+type DrawerTab = (typeof DRAWER_TABS)[number];
 type ResourceFocus = { kind: "search" | "trace"; id: string };
 
 function nonNegativeInteger(value: string): number | null {
@@ -185,7 +188,9 @@ export function TopologyExplorer({
       ? "Components"
       : readCycleRecovery(topology)
         ? "Cycles"
-        : "Inspection",
+        : access.capabilities.runGraphOperations && readRoutingRecovery(topology)
+          ? "Routing expectation"
+          : "Inspection",
   );
   const [controlsOpen, setControlsOpen] = useState(
     () => !window.matchMedia("(max-width: 780px)").matches,
@@ -235,6 +240,14 @@ export function TopologyExplorer({
     }
   }, []);
 
+  const focusTraceResource = useCallback((id: string) => {
+    inspect({ kind: "node", id });
+    setResourceFocus({ kind: "trace", id });
+    const drawing = graphDrawingRef.current;
+    drawing?.focus({ preventScroll: true });
+    drawing?.scrollIntoView?.({ block: "nearest" });
+  }, [inspect]);
+
   function focusGraph(preferFullDrawing = true) {
     if (window.matchMedia("(max-width: 780px)").matches) {
       // Close the native disclosure before positioning the page, including
@@ -280,6 +293,18 @@ export function TopologyExplorer({
     }
     return readCycleRecovery(topology);
   });
+  const [routingRecovery] = useState(() => {
+    if (pendingSccRecovery || pendingCycleRecovery || !access.capabilities.runGraphOperations) {
+      clearRoutingRecovery();
+      return null;
+    }
+    return readRoutingRecovery(topology);
+  });
+  const [routingSelection, setRoutingSelection] = useState<RoutingSelection>(() =>
+    routingRecovery?.selection ?? {
+      originNodeId: "", routingKey: null, expectation: "reaches_all", queueNodeIds: [],
+    },
+  );
   const [startingScc, setStartingScc] = useState(false);
   const [recoveringScc, setRecoveringScc] = useState(pendingSccRecovery !== null);
   const [cycleMaxCycles, setCycleMaxCycles] = useState(() =>
@@ -345,17 +370,6 @@ export function TopologyExplorer({
     },
     [isRequestCurrent],
   );
-  const tracePending = tracePendingRoot !== null;
-  const computeRunActive =
-    tracePending ||
-    pendingSccRecovery !== null ||
-    pendingCycleRecovery !== null ||
-    startingScc ||
-    recoveringScc ||
-    activeSccRun !== null ||
-    startingCycle ||
-    recoveringCycle ||
-    activeCycleRun !== null;
   const parsedMaxCycles = nonNegativeInteger(cycleMaxCycles);
   const cycleMaxCyclesError =
     parsedMaxCycles === null ? "Maximum cycles must be a non-negative integer." : null;
@@ -411,6 +425,19 @@ export function TopologyExplorer({
     },
     [onSnapshotUnavailable],
   );
+  const routing = useRoutingRun(topology, routingRecovery, isWorkspaceCurrent, requestErrorMessage);
+  const tracePending = tracePendingRoot !== null;
+  const computeRunActive =
+    tracePending ||
+    routing.active ||
+    pendingSccRecovery !== null ||
+    pendingCycleRecovery !== null ||
+    startingScc ||
+    recoveringScc ||
+    activeSccRun !== null ||
+    startingCycle ||
+    recoveringCycle ||
+    activeCycleRun !== null;
 
   const settleUnavailableCycleResult = useCallback(
     (run: CycleRunResponse, error: ApiError) => {
@@ -1334,7 +1361,10 @@ export function TopologyExplorer({
     focusGraph();
   }
 
-  const drawerTabs: ReadonlyArray<DrawerTab> = trace ? TRACE_DRAWER_TABS : DRAWER_TABS;
+  const drawerTabs = DRAWER_TABS.filter((tab) =>
+    (tab !== "Trace" || trace !== null) &&
+    (tab !== "Routing expectation" || access.capabilities.runGraphOperations),
+  );
   const emptyReason =
     !trace && !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
       ? "No vhosts selected. Select at least one vhost to render resources."
@@ -1371,6 +1401,8 @@ export function TopologyExplorer({
             cycleStatusText={currentCycleRunStatusText}
             onShowComponents={() => openDrawer("Components")}
             onShowCycles={() => openDrawer("Cycles")}
+            onShowRouting={() => openDrawer("Routing expectation")}
+            onCancelRouting={routing.canCancel && (!drawerOpen || drawerTab !== "Routing expectation") ? routing.cancel : undefined}
             onReturnToGraph={returnToGraph}
             sccRunStatus={
               cancellationPending &&
@@ -1489,13 +1521,7 @@ export function TopologyExplorer({
             trace={trace}
             nodes={visibleTopology.nodes}
             onShowMembership={() => openDrawer("Trace")}
-            onFocusResource={(id) => {
-              inspect({ kind: "node", id });
-              setResourceFocus({ kind: "trace", id });
-              const drawing = graphDrawingRef.current;
-              drawing?.focus({ preventScroll: true });
-              drawing?.scrollIntoView?.({ block: "nearest" });
-            }}
+            onFocusResource={focusTraceResource}
           />
           <GraphLegend
             focus={trace ? "explore" : cycleFocusActive ? "cycle" : sccFocusActive ? "components" : "explore"}
@@ -1568,9 +1594,9 @@ export function TopologyExplorer({
                       key={tab}
                       type="button"
                       role="tab"
-                      id={`tab-${tab}`}
+                      id={tab === "Routing expectation" ? "tab-Routing" : `tab-${tab}`}
                       aria-selected={drawerTab === tab}
-                      aria-controls={`panel-${tab}`}
+                      aria-controls={tab === "Routing expectation" ? "panel-Routing" : `panel-${tab}`}
                       tabIndex={drawerTab === tab ? 0 : -1}
                       onClick={() => setDrawerTab(tab)}
                     >
@@ -1584,7 +1610,11 @@ export function TopologyExplorer({
                 {trace && (
                   <div role="tabpanel" id="panel-Trace" aria-labelledby="tab-Trace" hidden={drawerTab !== "Trace"}>
                     {drawerTab === "Trace" && (
-                      <TraceMembership trace={trace} topology={visibleTopology} />
+                      <TraceMembership
+                        trace={trace}
+                        topology={visibleTopology}
+                        onFocusResource={focusTraceResource}
+                      />
                     )}
                   </div>
                 )}
@@ -1676,11 +1706,30 @@ export function TopologyExplorer({
                     onClearFocus={clearCycleFocusAndShowGraph}
                   />
                 </div>
+                {access.capabilities.runGraphOperations && (
+                  <div role="tabpanel" id="panel-Routing" aria-labelledby="tab-Routing" hidden={drawerTab !== "Routing expectation"}>
+                    {drawerTab === "Routing expectation" && (
+                      <RoutingPanel
+                        nodes={topology.nodes}
+                        selection={routingSelection}
+                        onSelectionChange={setRoutingSelection}
+                        run={routing}
+                        computeRunActive={computeRunActive}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
         </main>
       </div>
+
+      {access.capabilities.runGraphOperations && (
+        <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Routing operation status">
+          {routing.announcement}
+        </p>
+      )}
 
       <p
         className="visually-hidden"

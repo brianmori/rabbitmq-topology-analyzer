@@ -35,6 +35,9 @@ _CODE_MESSAGES: Mapping[str, str] = {
     "snapshot_revision_mismatch": "The selected snapshot revision is no longer current.",
     "trace_request_cancelled": "Tracing was cancelled.",
     "trace_resource_invalid": "Select a captured resource in the current topology.",
+    "routing_origin_invalid": "Select a captured exchange as the publication origin.",
+    "routing_queue_invalid": "Select captured queues from the current topology.",
+    "routing_queues_required": "Select at least one queue for this expectation.",
     "upload_request_cancelled": "Capture processing was cancelled.",
 }
 
@@ -59,6 +62,7 @@ _DETAIL_CODES: Mapping[str, str] = {
     "The uploaded capture could not be processed.": "capture_processing_failed",
     "The completed SCC result is unavailable.": "result_unavailable",
     "The completed cycle result is unavailable.": "result_unavailable",
+    "The completed routing result is unavailable.": "result_unavailable",
     "X-Session-Token header is required for session operations.": "session_token_required",
     "X-Session-Token is required for a session analysis.": "session_token_required",
     "X-Session-Token must be a UUIDv4.": "invalid_session_token",

@@ -170,9 +170,8 @@ export interface SccComponent {
   nodeIds: ReadonlyArray<string>;
 }
 
-export interface SccRunResponse {
+interface RunBase {
   runId: string;
-  operation: "cyclic_scc";
   status: RunStatus;
   source: AnalysisSource;
   analysisId: string;
@@ -183,28 +182,65 @@ export interface SccRunResponse {
   heartbeatExpiresAt: string | null;
   resultExpiresAt: string | null;
   error: RunError | null;
+}
+
+export interface SccRunResponse extends RunBase {
+  operation: "cyclic_scc";
   result: { components: ReadonlyArray<SccComponent> } | null;
 }
 
-export interface CycleRunResponse {
-  runId: string;
+export interface CycleRunResponse extends RunBase {
   operation: "structural_cycles";
-  status: RunStatus;
-  source: AnalysisSource;
-  analysisId: string;
-  snapshotRevision: string;
-  createdAt: string;
-  startedAt: string | null;
-  finishedAt: string | null;
-  heartbeatExpiresAt: string | null;
-  resultExpiresAt: string | null;
-  error: RunError | null;
   result: {
     cycleCount: number;
     truncated: boolean;
     maxCycles: number;
     crossVhostCount?: number;
   } | null;
+}
+
+export type RoutingExpectation = "reaches_all" | "reaches_any" | "avoids" | "only_within" | "exactly";
+
+export interface RoutingSelection {
+  originNodeId: string;
+  routingKey: string | null;
+  expectation: RoutingExpectation;
+  queueNodeIds: ReadonlyArray<string>;
+}
+
+export interface RoutingResource {
+  nodeId: string;
+  name: string;
+  vhost: string;
+  kind: TopologyNodeKind;
+}
+
+export type RoutingUncertainty =
+  | "routing_key_not_captured"
+  | "message_headers_not_captured"
+  | "unsupported_routing_semantics"
+  | "missing_resource"
+  | "incomplete_binding"
+  | "conflicting_routes"
+  | "policy_selection_not_captured"
+  | "exchange_arguments_not_captured";
+
+export interface RoutingResult {
+  origin: RoutingResource;
+  routingKey: string | null;
+  expectation: RoutingExpectation;
+  queues: ReadonlyArray<RoutingResource>;
+  verdict: "satisfied" | "violated" | "undetermined";
+  originStatus: "evaluated" | "missing" | "internal";
+  establishedDestinations: ReadonlyArray<RoutingResource>;
+  conditionalDestinations: ReadonlyArray<RoutingResource>;
+  openBranch: boolean;
+  issues: ReadonlyArray<{ resource: RoutingResource; reason: RoutingUncertainty }>;
+}
+
+export interface RoutingRunResponse extends RunBase {
+  operation: "routing_expectation";
+  result: RoutingResult | null;
 }
 
 export type CycleSort = "sdk" | "length_asc" | "length_desc";

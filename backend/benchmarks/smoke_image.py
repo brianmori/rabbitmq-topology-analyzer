@@ -104,7 +104,7 @@ def _exercise_http(client: httpx2.Client, *, static: bool) -> None:
     catalogue = client.get("/api/analyses").json()
     assert catalogue["session"] == []
     assert [entry["analysisId"] for entry in catalogue["static"]] == (
-        ["e2e-static-cycle"] if static else []
+        ["e2e-static-cycle", "routing-fanout", "routing-policy"] if static else []
     )
     with (_VERIFICATION / "definitions" / "cycle.definitions.json").open("rb") as capture:
         uploaded = client.post(

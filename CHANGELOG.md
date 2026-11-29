@@ -9,10 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Check whether a publication to a captured exchange reaches, avoids, or is
+  limited to selected queues. View the SDK verdict, established and conditional
+  destinations, and any unresolved routing evidence in the results drawer.
+  Routing checks run offline.
 - Trace captured paths upstream, downstream, or in both directions from a
   resource. Set a hop limit and inspect additional incoming relationships on
   individual resources. Jump to path ends and depth cutoffs from a text list.
-  Read every traced resource and relationship in the results drawer.
+  Read every traced resource and relationship in the results drawer and jump
+  from a resource in the Trace tab to its position on the canvas.
   Changing depth preserves reachable incoming expansions. Traces fit the
   canvas and share bounded worker capacity with other SDK operations.
 
@@ -22,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Clear the previous verdict and destination evidence when a new routing check starts.
+- Retry a failed topology load to resume a saved analysis run, or switch to another capture.
+- Announce uncertainty alongside routing verdicts for screen readers.
 - Show other inputs for missing trace endpoints and keep trace failures tied to
   the submitted resource when selection changes. Long names wrap in trace controls.
 - Keep the trace viewport steady when exploration filters leave its drawing

@@ -1,0 +1,17 @@
+{
+  "users": [],
+  "vhosts": [{"name": "/"}],
+  "permissions": [],
+  "topic_permissions": [],
+  "global_parameters": [{"name": "internal_cluster_id", "value": "routing-policy-fixture"}],
+  "parameters": [],
+  "queues": [
+    {"name": "A", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}}
+  ],
+  "exchanges": [
+    {"name": "publish", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "bindings": [
+    {"source": "publish", "vhost": "/", "destination": "A", "destination_type": "queue", "routing_key": "known", "arguments": {}}
+  ]
+}

@@ -7,6 +7,7 @@ import type { GraphSelection } from "./components/DetailsPanel";
 import type { VisibleTopology } from "./graph/presentation";
 import App from "./App";
 import { ACTIVE_CYCLE_RUN_STORAGE_KEY } from "./operations/cycles";
+import { readStoredRoutingRecovery, writeRoutingRecovery } from "./operations/routing";
 import { ACTIVE_SCC_RUN_STORAGE_KEY } from "./operations/scc";
 import {
   accessFixture,
@@ -30,6 +31,7 @@ import type {
   AnalysisSummary,
   AuthMode,
   AuthSessionResponse,
+  RoutingRunResponse,
   TopologyResponse,
 } from "./types/topology";
 
@@ -933,6 +935,61 @@ describe("App", () => {
     );
     expect(fetchMock.mock.calls.filter(([url]) => url === topologyUrl)).toHaveLength(0);
   });
+
+  it.each(["retrying", "switching captures"] as const)(
+    "recovers from a failed startup topology load by %s",
+    async (action) => {
+      const user = userEvent.setup();
+      const { source, analysisId, snapshotRevision } = topologyFixture;
+      const running: RoutingRunResponse = { ...runningSccRunFixture, operation: "routing_expectation" };
+      const recovery = {
+        source, analysisId, snapshotRevision,
+        runId: running.runId,
+        idempotencyKey: "40000000-0000-4000-8000-000000000004",
+        selection: { originNodeId: "n1.orders-exchange", routingKey: null, expectation: "exactly", queueNodeIds: [] },
+      } as const;
+      writeRoutingRecovery(recovery);
+      const poll = vi.spyOn(topologyApi, "requestRoutingRun").mockResolvedValue(running);
+      const start = vi.spyOn(topologyApi, "startRoutingRun");
+      const routes: Record<string, ApiFixture> = {
+        "/api/access": { body: accessFixture },
+        "/api/analyses": { body: { ...catalogueFixture, session: [sessionAnalysis()] } },
+        [topologyUrl]: { status: 503, body: { detail: "Topology temporarily unavailable." } },
+        "/api/topology?source=session&analysis_id=session-capture": { body: sessionTopology() },
+      };
+      installApiFixtures(routes);
+
+      render(<App />);
+
+      await screen.findByRole("heading", { name: "Topology unavailable" });
+      expect(readStoredRoutingRecovery()).toEqual(recovery);
+      const picker = screen.getByRole("combobox", { name: "Capture" });
+      expect(picker).toBeEnabled();
+      expect(poll).not.toHaveBeenCalled();
+
+      if (action === "retrying") {
+        routes[topologyUrl] = { body: topologyFixture };
+        await user.click(screen.getByRole("button", { name: /^Retry$/ }));
+        expect(await screen.findByRole("button", { name: "Cancel routing check" })).toBeEnabled();
+        await waitFor(() =>
+          expect(poll).toHaveBeenCalledWith(running.runId, snapshotRevision, "GET", expect.any(AbortSignal)),
+        );
+        expect(picker).toBeDisabled();
+      } else {
+        await user.click(screen.getByRole("button", { name: /^Retry$/ }));
+        await screen.findByRole("heading", { name: "Topology unavailable" });
+        expect(readStoredRoutingRecovery()).toEqual(recovery);
+
+        await user.selectOptions(picker, "session:session-capture");
+        expect(await screen.findByLabelText("RabbitMQ topology graph")).toBeVisible();
+        expect(picker).toHaveValue("session:session-capture");
+        expect(picker).toBeEnabled();
+        expect(readStoredRoutingRecovery()).toBeNull();
+        expect(poll).not.toHaveBeenCalled();
+      }
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
 
   it("refreshes the catalogue and falls back when a recovery topology returns 404", async () => {
     const recoveringAnalysis = sessionAnalysis();

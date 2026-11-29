@@ -20,6 +20,8 @@ import type {
   CyclePage,
   CyclePageOptions,
   CycleRunResponse,
+  RoutingRunResponse,
+  RoutingSelection,
   SccRunResponse,
   TopologyResponse,
   TopologyTraceResponse,
@@ -545,6 +547,41 @@ export async function cancelCycleRun(
     throw await apiError(response, "cycle_cancel_failed");
   }
   return response.json() as Promise<CycleRunResponse>;
+}
+
+/** Starts or idempotently replays one routing expectation on the full snapshot. */
+export async function startRoutingRun(
+  snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
+  selection: RoutingSelection,
+  idempotencyKey: string,
+  signal: AbortSignal,
+): Promise<RoutingRunResponse> {
+  const { source, analysisId, snapshotRevision } = snapshot;
+  const response = await apiFetch("/api/routing-runs", {
+    method: "POST",
+    signal,
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify({ source, analysisId, snapshotRevision, ...selection }),
+  }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "routing_start_failed");
+  return response.json() as Promise<RoutingRunResponse>;
+}
+
+/** Polls or cancels one owned routing run against its exact revision. */
+export async function requestRoutingRun(
+  runId: string,
+  snapshotRevision: string,
+  method: "GET" | "DELETE",
+  signal: AbortSignal,
+): Promise<RoutingRunResponse> {
+  const query = new URLSearchParams({ snapshot_revision: snapshotRevision });
+  const response = await apiFetch(
+    `/api/routing-runs/${encodeURIComponent(runId)}?${query}`,
+    { method, signal },
+    { ownerScoped: true },
+  );
+  if (!response.ok) throw await apiError(response, "routing_run_unavailable");
+  return response.json() as Promise<RoutingRunResponse>;
 }
 
 /** Reads one bounded summary page without starting or recomputing SDK work. */
