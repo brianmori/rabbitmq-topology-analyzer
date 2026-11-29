@@ -145,7 +145,9 @@ describe("TopologyExplorer", () => {
       );
       try {
         fireEvent.click(screen.getByRole("button", { name: "Check a routing expectation" }));
-        fireEvent.change(screen.getByLabelText("Origin exchange"), { target: { value: origin.nodeId } });
+        fireEvent.change(screen.getByLabelText("Origin virtual host"), { target: { value: "vhost:/orders" } });
+        fireEvent.change(screen.getByLabelText("Origin exchange"), { target: { value: "events" } });
+        fireEvent.click(screen.getByRole("option", { name: origin.name }));
         fireEvent.click(screen.getByRole("checkbox", { name: /Orders.Process · vhost/ }));
         const start = screen.getByRole("button", { name: "Run routing check" });
         fireEvent.click(start);

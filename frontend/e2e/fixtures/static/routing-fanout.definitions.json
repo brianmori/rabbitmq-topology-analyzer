@@ -12,12 +12,15 @@
     {"name": "A", "vhost": "other", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}}
   ],
   "exchanges": [
+    {"name": "", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "(default exchange)", "vhost": "/", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
     {"name": "publish", "vhost": "/", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
     {"name": "publish", "vhost": "other", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
     {"name": "direct-keys", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
     {"name": "internal-origin", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": true, "arguments": {}}
   ],
   "bindings": [
+    {"source": "(default exchange)", "vhost": "/", "destination": "B", "destination_type": "queue", "routing_key": "", "arguments": {}},
     {"source": "publish", "vhost": "/", "destination": "A", "destination_type": "queue", "routing_key": "", "arguments": {"fixture_secret": "must-not-leak"}},
     {"source": "publish", "vhost": "/", "destination": "B", "destination_type": "queue", "routing_key": "", "arguments": {}},
     {"source": "publish", "vhost": "other", "destination": "A", "destination_type": "queue", "routing_key": "", "arguments": {}},

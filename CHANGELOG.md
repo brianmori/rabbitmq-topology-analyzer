@@ -24,9 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Use the published RabbitMQ Management SDK 0.7.0 for topology analysis.
+- Choose the origin virtual host and search by exchange name when checking a
+  routing expectation.
 
 ### Fixed
 
+- Align the concrete routing key field with the rest of the routing form.
+- Distinguish the unnamed default exchange from literal exchange names and
+  require a highlighted routing suggestion before Enter selects it.
 - Clear the previous verdict and destination evidence when a new routing check starts.
 - Retry a failed topology load to resume a saved analysis run, or switch to another capture.
 - Announce uncertainty alongside routing verdicts for screen readers.

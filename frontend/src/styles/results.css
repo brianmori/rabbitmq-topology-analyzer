@@ -182,8 +182,9 @@
 }
 
 .cycle-filter-grid label,
-.routing-fields label {
+.routing-field {
   display: grid;
+  min-width: 0;
   gap: 0.2rem;
   color: #43565e;
   font-size: 0.7rem;
@@ -192,8 +193,8 @@
 
 .cycle-filter-grid select,
 .cycle-filter-grid input,
-.routing-fields select,
-.routing-fields input {
+.routing-field select,
+.routing-field input {
   min-width: 0;
   min-height: 34px;
   padding: 0.35rem 0.45rem;
@@ -201,6 +202,68 @@
   background: #fff;
   border: 1px solid var(--line-strong);
   border-radius: 4px;
+}
+
+.routing-fields { align-items: start; }
+
+.routing-field select,
+.routing-field input {
+  block-size: 2.125rem;
+}
+
+.routing-field input:disabled {
+  background: var(--surface-subtle);
+  cursor: not-allowed;
+}
+
+.routing-field-hint {
+  margin: 0.2rem 0 0;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.routing-origin-combobox { position: relative; }
+.routing-origin-combobox > input { inline-size: 100%; }
+
+.routing-origin-popup {
+  position: absolute;
+  z-index: 2;
+  inset: calc(100% + 0.25rem) 0 auto;
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgb(24 37 44 / 14%);
+}
+
+.routing-origin-popup ul {
+  max-block-size: min(14rem, 40vh);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.routing-origin-popup li {
+  padding: 0.4rem 0.55rem;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.routing-origin-popup li:hover,
+.routing-origin-popup li[aria-selected="true"] {
+  color: #fff;
+  background: var(--brand);
+}
+
+.routing-origin-popup p {
+  margin: 0;
+  padding: 0.35rem 0.55rem;
+  color: var(--muted);
+  border-block-start: 1px solid var(--line);
+  font-weight: 400;
 }
 
 .cycle-summary-list {
