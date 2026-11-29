@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Trace captured paths upstream, downstream, or in both directions from a
   resource. Set a hop limit and inspect additional incoming relationships on
   individual resources. Jump to path ends and depth cutoffs from a text list.
-  Read every traced resource and relationship in the results drawer.
+  Read every traced resource and relationship in the results drawer and jump
+  from a resource in the Trace tab to its position on the canvas.
   Changing depth preserves reachable incoming expansions. Traces fit the
   canvas and share bounded worker capacity with other SDK operations.
 

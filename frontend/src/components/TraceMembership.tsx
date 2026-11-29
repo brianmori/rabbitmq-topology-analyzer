@@ -46,9 +46,10 @@ function TraceMemberList({ title, ids, renderMember }: TraceMemberListProps) {
 interface TraceMembershipProps {
   trace: TopologyTraceResponse;
   topology: VisibleTopology;
+  onFocusResource: (id: string) => void;
 }
 
-export function TraceMembership({ trace, topology }: TraceMembershipProps) {
+export function TraceMembership({ trace, topology, onFocusResource }: TraceMembershipProps) {
   const nodesById = useMemo(() => new Map(topology.nodes.map((node) => [node.id, node])), [topology.nodes]);
   const edgesById = useMemo(() => new Map(topology.edges.map((edge) => [edge.id, edge])), [topology.edges]);
   const scope = `${trace.rootNodeId}:${trace.direction}:${trace.maxHops}`;
@@ -59,7 +60,11 @@ export function TraceMembership({ trace, topology }: TraceMembershipProps) {
         key={`${scope}:resources`}
         title="Resources"
         ids={trace.nodeIds}
-        renderMember={(id) => relationshipEndpointDescription(nodesById.get(id))}
+        renderMember={(id) => (
+          <button type="button" className="text-button" onClick={() => onFocusResource(id)}>
+            {relationshipEndpointDescription(nodesById.get(id))}
+          </button>
+        )}
       />
       <TraceMemberList
         key={`${scope}:relationships`}

@@ -60,6 +60,8 @@
   padding-inline-start: 1.35rem;
 }
 
+.trace-membership__list .text-button { text-align: start; }
+
 .trace-membership__list li span {
   display: block;
   color: var(--muted);

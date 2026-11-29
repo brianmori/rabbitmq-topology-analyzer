@@ -178,6 +178,14 @@ test("traces the captured shovel path and reveals its other inputs one hop at a 
   expect(await completedLayoutGeneration(page)).toBe(layoutGeneration);
   await search.fill("Destination two");
   await expect.poll(() => secondDestination.evaluate(horizontalGraphCenterOffset)).toBeLessThan(3);
+  const traceResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology/trace"));
+  await apply.click();
+  expect((await traceResponse).ok()).toBe(true);
+  await expect(canvas).not.toHaveAttribute("data-layout-generation", layoutGeneration);
+  await completedLayoutGeneration(page);
+  await expect(search).toHaveValue("Destination two");
+  await expect(secondDestination).toHaveClass(/resource-node--search-match/);
+  await expect.poll(() => secondDestination.evaluate(horizontalGraphCenterOffset)).toBeGreaterThan(30);
   await search.fill("");
   await canvas.getByRole("button", { name: "Fit view" }).click();
   await expect(secondDestination).toBeVisible();
@@ -236,9 +244,16 @@ test("lists every resource and relationship in a closed trace", async ({ page })
   const summary = page.getByRole("region", { name: "Trace results" });
   await expect(summary.getByRole("status")).toContainText("0 path ends, 0 depth cutoffs");
   await summary.getByRole("button", { name: "View trace membership" }).press("Enter");
-  await expect(page.getByRole("tab", { name: "Trace", exact: true })).toBeFocused();
+  const traceTab = page.getByRole("tab", { name: "Trace", exact: true });
+  const routingTab = page.getByRole("tab", { name: "Routing expectation", exact: true });
+  await expect(traceTab).toBeFocused();
+  await traceTab.press("ArrowRight");
+  await expect(routingTab).toBeFocused();
+  await routingTab.press("ArrowLeft");
+  await expect(traceTab).toBeFocused();
   const panel = page.getByRole("tabpanel", { name: "Trace", exact: true });
-  await expect(panel.getByRole("region", { name: "Resources" }).getByRole("listitem"))
+  const resources = panel.getByRole("region", { name: "Resources" });
+  await expect(resources.getByRole("listitem"))
     .toHaveText(["queue loop-q in vhost /", "exchange loop-x in vhost /"]);
   const relationships = panel.getByRole("region", { name: "Relationships" }).getByRole("listitem");
   await expect(relationships).toHaveCount(2);
@@ -246,6 +261,14 @@ test("lists every resource and relationship in a closed trace", async ({ page })
     .toContainText("binding");
   await expect(relationships.filter({ hasText: "queue loop-q in vhost / → exchange loop-x in vhost /" }))
     .toContainText("dead letter");
+
+  const generation = await completedLayoutGeneration(page);
+  await resources.getByRole("button", { name: "queue loop-q in vhost /" }).press("Enter");
+  const inspection = page.getByRole("tabpanel", { name: "Inspection" });
+  await expect(inspection.getByText("loop-q", { exact: true })).toBeVisible();
+  const card = page.getByRole("button", { name: "Inspect queue loop-q, vhost /" });
+  await expect.poll(() => card.evaluate(horizontalGraphCenterOffset)).toBeLessThan(3);
+  expect(await completedLayoutGeneration(page)).toBe(generation);
 });
 
 test("preserves a trace viewport when exploration filters keep the same drawing", async ({ page }) => {

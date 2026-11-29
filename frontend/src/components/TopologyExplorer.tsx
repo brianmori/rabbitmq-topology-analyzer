@@ -240,6 +240,14 @@ export function TopologyExplorer({
     }
   }, []);
 
+  const focusTraceResource = useCallback((id: string) => {
+    inspect({ kind: "node", id });
+    setResourceFocus({ kind: "trace", id });
+    const drawing = graphDrawingRef.current;
+    drawing?.focus({ preventScroll: true });
+    drawing?.scrollIntoView?.({ block: "nearest" });
+  }, [inspect]);
+
   function focusGraph(preferFullDrawing = true) {
     if (window.matchMedia("(max-width: 780px)").matches) {
       // Close the native disclosure before positioning the page, including
@@ -1513,13 +1521,7 @@ export function TopologyExplorer({
             trace={trace}
             nodes={visibleTopology.nodes}
             onShowMembership={() => openDrawer("Trace")}
-            onFocusResource={(id) => {
-              inspect({ kind: "node", id });
-              setResourceFocus({ kind: "trace", id });
-              const drawing = graphDrawingRef.current;
-              drawing?.focus({ preventScroll: true });
-              drawing?.scrollIntoView?.({ block: "nearest" });
-            }}
+            onFocusResource={focusTraceResource}
           />
           <GraphLegend
             focus={trace ? "explore" : cycleFocusActive ? "cycle" : sccFocusActive ? "components" : "explore"}
@@ -1608,7 +1610,11 @@ export function TopologyExplorer({
                 {trace && (
                   <div role="tabpanel" id="panel-Trace" aria-labelledby="tab-Trace" hidden={drawerTab !== "Trace"}>
                     {drawerTab === "Trace" && (
-                      <TraceMembership trace={trace} topology={visibleTopology} />
+                      <TraceMembership
+                        trace={trace}
+                        topology={visibleTopology}
+                        onFocusResource={focusTraceResource}
+                      />
                     )}
                   </div>
                 )}
