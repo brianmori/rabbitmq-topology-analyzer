@@ -2,14 +2,21 @@
 
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from analyses.validation import validate_analysis_id
-from core.concurrency import blocking_route
+from core.concurrency import blocking_route, run_blocking
 from core.security import require_viewer
 from core.session import OwnerContext, get_optional_owner_context
 from core.state import AnalysisSource, resolve_analysis
-from topology.schemas import (  # noqa: TC001 - FastAPI resolves at runtime.
+from jobs.immediate import (
+    ImmediateCapacityUnavailableError,
+    ImmediateProcessError,
+    ImmediateRequestDisconnectedError,
+)
+from jobs.runtime import get_job_scheduler
+from topology.processing import process_topology_trace
+from topology.schemas import (
     TopologyExport,
     TopologyExportQuery,
     TopologyQuery,
@@ -18,9 +25,9 @@ from topology.schemas import (  # noqa: TC001 - FastAPI resolves at runtime.
     TopologyTraceResponse,
 )
 from topology.sdk_bridge import (
+    TraceResourceInvalidError,
     serialize_topology,
     serialize_topology_export,
-    serialize_topology_trace,
 )
 
 if TYPE_CHECKING:
@@ -59,27 +66,42 @@ def get_topology(
     return serialize_topology(_resolve_topology(query, owner_context))
 
 
-@router.get("/topology/trace")
-@blocking_route
-def get_topology_trace(
+@router.get("/topology/trace", response_model=TopologyTraceResponse)
+async def get_topology_trace(
     query: Annotated[TopologyTraceQuery, Query()],
     owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
-    response: Response,
-) -> TopologyTraceResponse:
+    request: Request,
+) -> Response:
     """Return the directed trace for one captured resource in an exact revision."""
-    snapshot = _resolve_topology(query, owner_context)
+    snapshot = await run_blocking(_resolve_topology, query, owner_context)
     if snapshot.snapshot_revision != query.snapshot_revision:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="snapshot_revision_mismatch"
         )
     try:
-        trace = serialize_topology_trace(snapshot, query)
-    except (ValueError, RecursionError) as exc:
+        trace = await process_topology_trace(
+            snapshot.topology,
+            query,
+            scheduler=get_job_scheduler(),
+            is_disconnected=request.is_disconnected,
+        )
+    except TraceResourceInvalidError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="trace_resource_invalid"
         ) from exc
-    response.headers["Cache-Control"] = "no-store"
-    return trace
+    except ImmediateCapacityUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="analysis_capacity_unavailable",
+            headers={"Retry-After": "1"},
+        ) from exc
+    except ImmediateRequestDisconnectedError as exc:
+        raise HTTPException(status_code=499, detail="trace_request_cancelled") from exc
+    except ImmediateProcessError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR) from exc
+    return Response(
+        content=trace, media_type="application/json", headers={"Cache-Control": "no-store"}
+    )
 
 
 @router.get("/topology/export")

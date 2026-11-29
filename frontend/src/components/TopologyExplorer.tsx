@@ -61,11 +61,13 @@ import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
 import { SccResults } from "./SccResults";
 import { TraceControls } from "./TraceControls";
+import { TraceMembership } from "./TraceMembership";
 import { TraceSummary } from "./TraceSummary";
 
 const RUN_POLL_INTERVAL_MS = 600;
 const DRAWER_TABS = ["Inspection", "Components", "Cycles"] as const;
-type DrawerTab = (typeof DRAWER_TABS)[number];
+const TRACE_DRAWER_TABS = [...DRAWER_TABS, "Trace"] as const;
+type DrawerTab = (typeof TRACE_DRAWER_TABS)[number];
 type ResourceFocus = { kind: "search" | "trace"; id: string };
 
 function nonNegativeInteger(value: string): number | null {
@@ -167,6 +169,7 @@ export function TopologyExplorer({
   );
   const [hideDefaultExchanges, setHideDefaultExchanges] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [centerSearchMatches, setCenterSearchMatches] = useState(true);
   const [resourceFocus, setResourceFocus] = useState<ResourceFocus | null>(null);
   const [selection, setSelection] = useState<GraphSelection>(null);
   const [trace, setTrace] = useState<TopologyTraceResponse | null>(null);
@@ -433,6 +436,7 @@ export function TopologyExplorer({
     setTraceError(null);
     setExpandedInputs((current) => current.size > 0 ? new Set() : current);
     setResourceFocus((current) => current?.kind === "trace" ? null : current);
+    setDrawerTab((current) => current === "Trace" ? "Inspection" : current);
   }, []);
 
   async function applyTrace(rootNodeId: string, direction: TraceDirection, maxHops: number | null) {
@@ -460,6 +464,8 @@ export function TopologyExplorer({
       if (trace?.rootNodeId !== rootNodeId || trace.direction !== direction) {
         setExpandedInputs((current) => current.size > 0 ? new Set() : current);
       }
+      setResourceFocus(null);
+      setCenterSearchMatches(false);
       setTrace(result);
     } catch (error) {
       if (!controller.signal.aborted && isRequestCurrent(lifetime)) {
@@ -1317,6 +1323,7 @@ export function TopologyExplorer({
     focusGraph();
   }
 
+  const drawerTabs: ReadonlyArray<DrawerTab> = trace ? TRACE_DRAWER_TABS : DRAWER_TABS;
   const emptyReason =
     !trace && !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
       ? "No vhosts selected. Select at least one vhost to render resources."
@@ -1394,6 +1401,7 @@ export function TopologyExplorer({
             onHideDefaultExchangesChange={setHideDefaultExchanges}
             onSearchQueryChange={(query) => {
               setResourceFocus(null);
+              setCenterSearchMatches(true);
               setSearchQuery(query);
             }}
             onStartScc={runScc}
@@ -1460,6 +1468,7 @@ export function TopologyExplorer({
           <TraceSummary
             trace={trace}
             nodes={visibleTopology.nodes}
+            onShowMembership={() => openDrawer("Trace")}
             onFocusResource={(id) => {
               inspect({ kind: "node", id });
               setResourceFocus({ kind: "trace", id });
@@ -1484,6 +1493,7 @@ export function TopologyExplorer({
               <TopologyCanvas
                 topology={visibleTopology}
                 searchMatchIds={searchMatchIds}
+                centerSearchMatches={!trace || centerSearchMatches}
                 focusedResource={resourceFocus}
                 selection={selection}
                 onSelectionChange={inspect}
@@ -1516,23 +1526,24 @@ export function TopologyExplorer({
                   role="tablist"
                   aria-label="Results and inspection tabs"
                   onKeyDown={(event) => {
-                    const index = DRAWER_TABS.indexOf(drawerTab);
+                    const index = drawerTabs.indexOf(drawerTab);
+                    const tabCount = drawerTabs.length;
                     const next =
                       event.key === "ArrowRight"
-                        ? (index + 1) % 3
+                        ? (index + 1) % tabCount
                         : event.key === "ArrowLeft"
-                          ? (index + 2) % 3
+                          ? (index + tabCount - 1) % tabCount
                           : event.key === "Home"
                             ? 0
                             : event.key === "End"
-                              ? 2
+                              ? tabCount - 1
                               : null;
                     if (next === null) return;
                     event.preventDefault();
-                    openDrawer(DRAWER_TABS[next]);
+                    openDrawer(drawerTabs[next]);
                   }}
                 >
-                  {DRAWER_TABS.map((tab) => (
+                  {drawerTabs.map((tab) => (
                     <button
                       key={tab}
                       type="button"
@@ -1550,6 +1561,13 @@ export function TopologyExplorer({
                 <button type="button" className="text-button" onClick={returnToGraph}>
                   Return to graph
                 </button>
+                {trace && (
+                  <div role="tabpanel" id="panel-Trace" aria-labelledby="tab-Trace" hidden={drawerTab !== "Trace"}>
+                    {drawerTab === "Trace" && (
+                      <TraceMembership trace={trace} topology={visibleTopology} />
+                    )}
+                  </div>
+                )}
                 <div
                   role="tabpanel"
                   id="panel-Inspection"

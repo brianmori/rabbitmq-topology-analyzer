@@ -37,8 +37,14 @@ from topology.schemas import (
 from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
+    from rabbitmq_management_sdk.topology import ClusterTopology
+
     from core.state import AnalysisSnapshot
     from topology.schemas import TopologyTraceQuery
+
+
+class TraceResourceInvalidError(ValueError):
+    """The trace root does not identify a captured resource."""
 
 
 def _safe_endpoint(endpoint: ResourceEndpoint) -> SafeShovelEndpoint:
@@ -165,14 +171,16 @@ def serialize_topology(snapshot: AnalysisSnapshot) -> TopologyResponse:
 
 
 def serialize_topology_trace(
-    snapshot: AnalysisSnapshot, query: TopologyTraceQuery
+    topology: ClusterTopology, query: TopologyTraceQuery
 ) -> TopologyTraceResponse:
     """Project the SDK trace onto the exact wire identities of its snapshot."""
-    decoded = decode_node_wire_id(query.node_id)
-    topology = snapshot.topology
+    try:
+        decoded = decode_node_wire_id(query.node_id)
+    except (ValueError, RecursionError) as exc:
+        raise TraceResourceInvalidError from exc
     known_nodes = topology.all_node_ids
     if decoded.is_missing or decoded.node_id not in known_nodes:
-        raise ValueError("Trace requires an existing captured resource.")
+        raise TraceResourceInvalidError
 
     auditor = ClusterAuditor.from_topology(topology)
     trace = auditor.trace_topology(
@@ -184,7 +192,7 @@ def serialize_topology_trace(
         return node_wire_id(node, is_missing=node not in known_nodes)
 
     return TopologyTraceResponse(
-        snapshot_revision=snapshot.snapshot_revision,
+        snapshot_revision=query.snapshot_revision,
         root_node_id=query.node_id,
         direction=query.direction,
         max_hops=query.max_hops,

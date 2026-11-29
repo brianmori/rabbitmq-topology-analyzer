@@ -122,8 +122,13 @@ test("traces the captured shovel path and reveals its other inputs one hop at a 
   const otherExchange = resource("exchange other exchange, vhost destination");
   const otherQueue = resource("queue Queue B, vhost origin");
   const destination = resource("queue Destination one, vhost destination");
+  const secondDestination = resource("queue Destination two, vhost destination");
   const destinationVhost = page.getByRole("checkbox", { name: "destination", exact: true });
-  await root.click();
+  const search = page.getByRole("searchbox", { name: "Resource name" });
+  await search.fill("Queue A");
+  await page.getByRole("group", { name: "Visible resource matches" })
+    .getByRole("button", { name: "queue Queue A, vhost origin" }).click();
+  await expect.poll(() => root.evaluate(horizontalGraphCenterOffset)).toBeLessThan(3);
   await expect(otherExchange).toBeVisible();
   await destinationVhost.uncheck();
   await expect(destination).toHaveCount(0);
@@ -153,14 +158,29 @@ test("traces the captured shovel path and reveals its other inputs one hop at a 
   await expect(results.getByRole("heading", { name: "Downstream depth cutoffs" })).toHaveCount(0);
   await expect(results.getByRole("heading", { name: "Downstream path ends" })).toBeVisible();
   const layoutGeneration = await completedLayoutGeneration(page);
+  // Let viewport effects scheduled after fitting run before checking the drawing.
+  await page.evaluate(() => new Promise<void>((resolveFrame) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolveFrame()));
+  }));
+  await expect(root).toHaveClass(/resource-node--search-match/);
+  expect(await root.evaluate(horizontalGraphCenterOffset)).toBeGreaterThan(30);
+  expect(await destination.evaluate((card) => {
+    const box = card.getBoundingClientRect();
+    const frame = card.closest(".topology-canvas")!.getBoundingClientRect();
+    return box.left >= frame.left && box.right <= frame.right &&
+      box.top >= frame.top && box.bottom <= frame.bottom;
+  })).toBe(true);
   await results.getByRole("button", { name: /Destination one.*destination/ }).press("Enter");
   const inspection = page.getByRole("tabpanel", { name: "Inspection" });
   await expect(inspection.getByText("Destination one", { exact: true })).toBeVisible();
   await expect(inspection.getByText("Downstream end", { exact: true })).toBeVisible();
   await expect.poll(() => destination.evaluate(horizontalGraphCenterOffset)).toBeLessThan(3);
   expect(await completedLayoutGeneration(page)).toBe(layoutGeneration);
+  await search.fill("Destination two");
+  await expect.poll(() => secondDestination.evaluate(horizontalGraphCenterOffset)).toBeLessThan(3);
+  await search.fill("");
   await canvas.getByRole("button", { name: "Fit view" }).click();
-  await expect(resource("queue Destination two, vhost destination")).toBeVisible();
+  await expect(secondDestination).toBeVisible();
   await expect(otherShovel).toHaveCount(0);
   await expect(otherExchange).toHaveCount(0);
   await fanout.click();
@@ -204,6 +224,28 @@ test("traces the captured shovel path and reveals its other inputs one hop at a 
   await expect(otherShovel).toBeVisible();
   await expect(destination).toHaveCount(0);
   await expect(destinationVhost).not.toBeChecked();
+});
+
+test("lists every resource and relationship in a closed trace", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Inspect exchange loop-x, vhost /" }).click();
+  const controls = page.getByRole("form", { name: "Trace controls" });
+  await controls.getByRole("checkbox", { name: "All hops" }).check();
+  await controls.getByRole("button", { name: "Apply trace" }).click();
+
+  const summary = page.getByRole("region", { name: "Trace results" });
+  await expect(summary.getByRole("status")).toContainText("0 path ends, 0 depth cutoffs");
+  await summary.getByRole("button", { name: "View trace membership" }).press("Enter");
+  await expect(page.getByRole("tab", { name: "Trace", exact: true })).toBeFocused();
+  const panel = page.getByRole("tabpanel", { name: "Trace", exact: true });
+  await expect(panel.getByRole("region", { name: "Resources" }).getByRole("listitem"))
+    .toHaveText(["queue loop-q in vhost /", "exchange loop-x in vhost /"]);
+  const relationships = panel.getByRole("region", { name: "Relationships" }).getByRole("listitem");
+  await expect(relationships).toHaveCount(2);
+  await expect(relationships.filter({ hasText: "exchange loop-x in vhost / → queue loop-q in vhost /" }))
+    .toContainText("binding");
+  await expect(relationships.filter({ hasText: "queue loop-q in vhost / → exchange loop-x in vhost /" }))
+    .toContainText("dead letter");
 });
 
 test("downloads the full SDK topology even when graph filters hide every resource", async ({ page }, testInfo) => {

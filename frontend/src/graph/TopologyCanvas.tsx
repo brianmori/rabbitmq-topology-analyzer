@@ -47,6 +47,7 @@ import { LargeGraphOverview } from "./LargeGraphOverview";
 interface TopologyCanvasProps {
   topology: VisibleTopology;
   searchMatchIds: ReadonlySet<string>;
+  centerSearchMatches?: boolean;
   focusedResource?: { id: string } | null;
   selection: GraphSelection;
   onSelectionChange: (selection: GraphSelection) => void;
@@ -99,6 +100,7 @@ function nodeAriaLabel(kind: TopologyNodeKind, name: string, vhost: string, miss
 function CanvasInner({
   topology,
   searchMatchIds,
+  centerSearchMatches = true,
   focusedResource = null,
   selection,
   onSelectionChange,
@@ -481,7 +483,7 @@ function CanvasInner({
 
   useEffect(() => {
     if (
-      (!focusedResource && searchMatchIds.size === 0) ||
+      (!focusedResource && (!centerSearchMatches || searchMatchIds.size === 0)) ||
       layoutState !== "ready" ||
       completedGeneration === 0 ||
       completedGeneration !== latestGenerationRef.current
@@ -534,7 +536,7 @@ function CanvasInner({
     };
     frame = requestAnimationFrame(centerWhenMeasured);
     return () => cancelAnimationFrame(frame);
-  }, [completedGeneration, edgeRouting, focusedResource, largeDrawing, layoutItems, layoutState, reactFlow, searchMatchIds]);
+  }, [centerSearchMatches, completedGeneration, edgeRouting, focusedResource, largeDrawing, layoutItems, layoutState, reactFlow, searchMatchIds]);
 
   const handleNodeChanges = useCallback((changes: NodeChange<TopologyFlowNode>[]) => {
     const positionChanges = new Map<string, XYPosition>();

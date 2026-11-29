@@ -6,9 +6,12 @@ interface TraceSummaryProps {
   trace: TopologyTraceResponse | null;
   nodes: ReadonlyArray<TopologyNode>;
   onFocusResource: (id: string) => void;
+  onShowMembership: () => void;
 }
 
-type TraceBoundariesProps = TraceSummaryProps & { trace: TopologyTraceResponse };
+type TraceBoundariesProps = Pick<TraceSummaryProps, "nodes" | "onFocusResource"> & {
+  trace: TopologyTraceResponse;
+};
 
 function countLabel(count: number, label: string): string {
   return `${count} ${label}${count === 1 ? "" : "s"}`;
@@ -59,7 +62,7 @@ function TraceBoundaries({ trace, nodes, onFocusResource }: TraceBoundariesProps
   );
 }
 
-export function TraceSummary({ trace, nodes, onFocusResource }: TraceSummaryProps) {
+export function TraceSummary({ trace, nodes, onFocusResource, onShowMembership }: TraceSummaryProps) {
   const status = trace && [
     countLabel(trace.nodeIds.length, "resource"),
     countLabel(trace.edgeIds.length, "relationship"),
@@ -78,7 +81,14 @@ export function TraceSummary({ trace, nodes, onFocusResource }: TraceSummaryProp
         )}
         {status && `${status}.`}
       </p>
-      {trace && <TraceBoundaries trace={trace} nodes={nodes} onFocusResource={onFocusResource} />}
+      {trace && (
+        <>
+          <button type="button" className="text-button" onClick={onShowMembership}>
+            View trace membership
+          </button>
+          <TraceBoundaries trace={trace} nodes={nodes} onFocusResource={onFocusResource} />
+        </>
+      )}
     </section>
   );
 }

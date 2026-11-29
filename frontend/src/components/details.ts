@@ -97,7 +97,7 @@ function relationshipEndpointRows(prefix: string, node: TopologyNode | undefined
   ];
 }
 
-function relationshipEndpointDescription(node: TopologyNode | undefined): string {
+export function relationshipEndpointDescription(node: TopologyNode | undefined): string {
   return node
     ? `${node.data.isMissing ? "MISSING " : ""}${node.data.kind} ${displayResourceName(node.data.name, node.data.kind)} in vhost ${displayText(node.data.vhost)}`
     : "Resource not available";

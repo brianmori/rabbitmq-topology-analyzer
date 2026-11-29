@@ -20,12 +20,16 @@ from core.state import (
     publish_session_analysis,
     replace_static_analyses,
 )
+from jobs.runtime import get_job_scheduler
 from main import app
 from topology.wire_ids import decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from multiprocessing.process import BaseProcess
     from pathlib import Path
+
+    from jobs.scheduler import ComputeSlotLease
 
 
 @pytest.fixture(autouse=True)
@@ -311,7 +315,10 @@ def test_topology_rejects_unknown_query_fields_for_a_real_sdk_snapshot(tmp_path:
     ]
 
 
-def test_topology_trace_uses_exact_snapshot_and_graph_ids(tmp_path: Path) -> None:
+def test_topology_trace_uses_exact_snapshot_and_graph_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
     snapshot = _sdk_loaded_snapshot(tmp_path)
     with TestClient(app) as client:
         replace_static_analyses({snapshot.analysis_id: snapshot})
@@ -325,13 +332,35 @@ def test_topology_trace_uses_exact_snapshot_and_graph_ids(tmp_path: Path) -> Non
             "direction": "downstream",
             "max_hops": "1",
         }
+        scheduler = get_job_scheduler()
+        occupied = scheduler.try_acquire_immediate()
+        assert occupied is not None
+        try:
+            busy = client.get("/api/topology/trace", params=query)
+        finally:
+            scheduler.release_immediate(occupied)
+
+        start_process = scheduler.start_immediate_process
+        started_processes: list[str] = []
+
+        def record_start(lease: ComputeSlotLease, process: BaseProcess) -> bool:
+            started_processes.append(process.name)
+            return start_process(lease, process)
+
+        monkeypatch.setattr(scheduler, "start_immediate_process", record_start)
         result = client.get("/api/topology/trace", params=query)
+        assert started_processes == ["analysis-topology-trace"]
+        assert scheduler.compute_slots.leased == 0
+        assert scheduler.run_count() == 0
         stale = client.get(
             "/api/topology/trace", params={**query, "snapshot_revision": "sha256:" + "b" * 64}
         )
         invalid_depth = client.get("/api/topology/trace", params={**query, "max_hops": "0"})
         invalid_root = client.get("/api/topology/trace", params={**query, "node_id": "invalid"})
 
+    assert busy.status_code == 503
+    assert busy.headers["Retry-After"] == "1"
+    assert busy.json()["error"]["code"] == "analysis_capacity_unavailable"
     assert stale.status_code == 409
     assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
     assert invalid_depth.status_code == 422

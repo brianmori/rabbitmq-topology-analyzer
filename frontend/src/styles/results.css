@@ -47,6 +47,33 @@
 }
 .drawer-content [role="tabpanel"] { margin-top: 0.8rem; }
 
+.trace-membership {
+  display: grid;
+  gap: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.trace-membership__list ul {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding-inline-start: 1.35rem;
+}
+
+.trace-membership__list li span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.trace-membership__pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+}
+
 .details-panel h3,
 .scc-results h3,
 .cycle-results h3 {

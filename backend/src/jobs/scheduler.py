@@ -74,7 +74,7 @@ class ComputeSlotLease:
 
 
 class ComputeSlotPool:
-    """Shared immediate-admission capacity for jobs and future upload parsers."""
+    """Shared capacity for scheduled jobs and immediate SDK requests."""
 
     def __init__(self, capacity: int) -> None:
         """Create a pool with a fixed positive capacity."""
@@ -122,7 +122,7 @@ class _WorkerHandle:
 
 @dataclass(frozen=True, slots=True)
 class _ImmediateProcessHandle:
-    """One registered synchronous parser child and its termination lock."""
+    """One registered synchronous child and its termination lock."""
 
     process: BaseProcess
     termination_lock: Lock
@@ -173,11 +173,11 @@ class JobScheduler:
 
     @property
     def compute_slots(self) -> ComputeSlotPool:
-        """Expose immediate shared capacity to later upload parser work."""
+        """Expose the shared compute capacity."""
         return self._compute_slots
 
     def try_acquire_immediate(self) -> ComputeSlotLease | None:
-        """Claim unqueued shared capacity for one synchronous upload parser."""
+        """Claim unqueued shared capacity for a synchronous SDK request."""
         with self._lock:
             if not self._accepting:
                 return None
@@ -191,7 +191,7 @@ class JobScheduler:
         lease: ComputeSlotLease,
         process: BaseProcess,
     ) -> bool:
-        """Atomically start and register one immediate parser child.
+        """Atomically start and register one immediate child.
 
         Returning ``False`` means shutdown won the race after the lease was
         acquired; the caller must not start the process and must release the
@@ -212,7 +212,7 @@ class JobScheduler:
         lease: ComputeSlotLease,
         process: BaseProcess,
     ) -> None:
-        """Terminate one parser child without racing scheduler shutdown."""
+        """Terminate one immediate child without racing scheduler shutdown."""
         with self._lock:
             handle = self._immediate_processes.get(lease)
         if handle is not None and handle.process is process:
@@ -224,7 +224,7 @@ class JobScheduler:
         terminate_process(process)
 
     def release_immediate(self, lease: ComputeSlotLease) -> None:
-        """Release upload-parser capacity and promote one waiting job."""
+        """Release immediate capacity and promote one waiting job."""
         with self._lock:
             if lease not in self._immediate_leases:
                 return
