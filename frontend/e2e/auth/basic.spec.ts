@@ -162,6 +162,9 @@ test("a Basic viewer checks routing expectations against the complete captured c
       const verdict = policy.getByRole("region", { name: "Verdict: undetermined" });
       await expect(verdict).toContainText("The capture lacks policy evidence for an alternate route.");
       await expect(verdict).toContainText("More destinations may be possible");
+      await expect(page.getByRole("status", { name: "Routing operation status" })).toHaveText(
+        "Routing check complete. Verdict undetermined. More destinations may be possible because a routing branch is unresolved.",
+      );
       await expect(policy.getByText(/Predictions from captured configuration/)).toBeVisible();
       await verdict.screenshot({ path: testInfo.outputPath("undetermined.png") });
     });
@@ -186,6 +189,9 @@ test("a routing check restores its exact capture on reload and preserves empty k
     await expect(uncertain).toContainText("Unspecified");
     await expect(uncertain.getByRole("region", { name: "Conditional destinations" }).getByRole("listitem"))
       .toHaveText(["A · vhost /", "B · vhost /"]);
+    await expect(page.getByRole("status", { name: "Routing operation status" })).toHaveText(
+      "Routing check complete. Verdict undetermined. The routing key was unspecified or a binding key was unavailable.",
+    );
 
     await panel.getByLabel("Routing key context").selectOption("concrete");
     await expect(panel.getByRole("textbox", { name: "Routing key" })).toHaveValue("");

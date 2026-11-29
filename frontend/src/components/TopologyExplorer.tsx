@@ -1726,8 +1726,8 @@ export function TopologyExplorer({
       </div>
 
       {access.capabilities.runGraphOperations && (
-        <p className="visually-hidden" role="status" aria-label="Routing operation status">
-          {routing.statusText}
+        <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Routing operation status">
+          {routing.announcement}
         </p>
       )}
 

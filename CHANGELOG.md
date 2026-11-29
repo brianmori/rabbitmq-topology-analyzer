@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Clear the previous verdict and destination evidence when a new routing check starts.
+- Retry a failed topology load to resume a saved analysis run, or switch to another capture.
+- Announce uncertainty alongside routing verdicts for screen readers.
 - Show other inputs for missing trace endpoints and keep trace failures tied to
   the submitted resource when selection changes. Long names wrap in trace controls.
 - Keep the trace viewport steady when exploration filters leave its drawing

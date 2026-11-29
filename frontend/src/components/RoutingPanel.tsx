@@ -1,24 +1,12 @@
-import { ROUTING_EXPECTATIONS } from "../operations/routing";
+import { ROUTING_EXPECTATIONS, ROUTING_OPEN_BRANCH_MESSAGE, ROUTING_UNCERTAINTY_LABELS } from "../operations/routing";
 import type { useRoutingRun } from "../operations/useRoutingRun";
 import type {
   RoutingExpectation,
   RoutingResource,
   RoutingResult,
   RoutingSelection,
-  RoutingUncertainty,
   TopologyResponse,
 } from "../types/topology";
-
-const UNCERTAINTY_LABELS: Record<RoutingUncertainty, string> = {
-  routing_key_not_captured: "The routing key was unspecified or a binding key was unavailable.",
-  message_headers_not_captured: "Message headers are unavailable for this routing decision.",
-  unsupported_routing_semantics: "The SDK could not evaluate this exchange’s routing semantics.",
-  missing_resource: "The capture references a resource that is missing.",
-  incomplete_binding: "The capture lacks binding details needed for this decision.",
-  conflicting_routes: "The capture contains conflicting alternate routes.",
-  policy_selection_not_captured: "The capture lacks policy evidence for an alternate route.",
-  exchange_arguments_not_captured: "The capture lacks exchange arguments for an alternate route.",
-};
 
 const ORIGIN_STATUS_LABELS: Record<RoutingResult["originStatus"], string> = {
   evaluated: "Evaluated",
@@ -68,7 +56,7 @@ function RoutingEvidence({ result }: { result: RoutingResult }) {
         </section>
       </div>
       {result.openBranch && (
-        <p className="result-warning">More destinations may be possible because a routing branch is unresolved.</p>
+        <p className="result-warning">{ROUTING_OPEN_BRANCH_MESSAGE}</p>
       )}
       {result.issues.length > 0 && (
         <section aria-labelledby="routing-uncertainty">
@@ -76,7 +64,7 @@ function RoutingEvidence({ result }: { result: RoutingResult }) {
           <ul>
             {result.issues.map(({ reason, resource }) => (
               <li key={`${resource.nodeId}:${reason}`}>
-                {UNCERTAINTY_LABELS[reason]} <span>{resourceLabel(resource)}</span>
+                {ROUTING_UNCERTAINTY_LABELS[reason]} <span>{resourceLabel(resource)}</span>
               </li>
             ))}
           </ul>

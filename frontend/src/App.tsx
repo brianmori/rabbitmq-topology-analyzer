@@ -250,7 +250,7 @@ function App() {
     setCaptureManagerOpen(false);
   }, [clearSnapshotOperationState]);
 
-  const loadAnalysis = useCallback(async (requested: AnalysisSummary): Promise<boolean> => {
+  const loadAnalysis = useCallback(async (requested: AnalysisSummary): Promise<void> => {
     let analysis = requested;
     const missingSnapshots: AnalysisSummary[] = [];
 
@@ -263,7 +263,7 @@ function App() {
       try {
         const topology = await fetchTopology(analysis.source, analysis.analysisId);
         if (generation !== topologyRequestGeneration.current) {
-          return false;
+          return;
         }
         if (
           topology.source !== analysis.source ||
@@ -276,13 +276,13 @@ function App() {
             message:
               "The selected snapshot changed while it was loading. Retry to refresh the catalogue.",
           });
-          return false;
+          return;
         }
         setTopologyState({ kind: "ready", topology });
-        return true;
+        return;
       } catch (error: unknown) {
         if (generation !== topologyRequestGeneration.current) {
-          return false;
+          return;
         }
         if (error instanceof ApiError && error.status === 404) {
           clearOperationRecovery();
@@ -294,7 +294,7 @@ function App() {
               await fetchAnalyses(),
             );
             if (generation !== topologyRequestGeneration.current) {
-              return false;
+              return;
             }
             setCatalogue(refreshed);
             const refreshedAnalyses = allAnalyses(refreshed);
@@ -306,7 +306,7 @@ function App() {
               setSelectedAnalysis(null);
               setTopologyState({ kind: "idle" });
               setResetGeneration(0);
-              return false;
+              return;
             }
             analysis = fallback;
             continue;
@@ -326,14 +326,15 @@ function App() {
                 message: safeApiMessage(refreshError, "The catalogue could not be refreshed."),
               });
             }
-            return false;
+            return;
           }
         }
+        // Keep recovery available for Retry when loading the snapshot fails.
         setTopologyState({
           kind: "error",
           message: safeApiMessage(error, "The selected topology could not be loaded."),
         });
-        return false;
+        return;
       }
     }
   }, [clearSnapshotOperationState]);
@@ -410,12 +411,7 @@ function App() {
         const startupSelection = selectStartupAnalysis(nextCatalogue);
         setOperationActive(startupSelection.recovering);
         if (startupSelection.analysis) {
-          void loadAnalysis(startupSelection.analysis).then((loaded) => {
-            if (active && !loaded && startupSelection.recovering) {
-              clearOperationRecovery();
-              setOperationActive(false);
-            }
-          });
+          void loadAnalysis(startupSelection.analysis);
         }
         setAuthRetryPending(false);
       })
@@ -714,6 +710,7 @@ function App() {
 
   const analyses = allAnalyses(catalogue);
   const selectedKey = selectedAnalysis ? analysisKey(selectedAnalysis) : "";
+  const canSwitchDuringRecovery = operationActive && topologyState.kind === "error" && analyses.length > 1;
   const topologyKey = topologyState.kind === "ready"
     ? `${topologyState.topology.source}:${topologyState.topology.analysisId}:${topologyState.topology.snapshotRevision}`
     : undefined;
@@ -753,13 +750,15 @@ function App() {
               aria-describedby={selectedAnalysis ? "snapshot-loaded-at" : undefined}
               value={selectedKey}
               disabled={
-                !access.capabilities.viewTopology || analyses.length === 0 || operationActive
+                !access.capabilities.viewTopology || analyses.length === 0 ||
+                (operationActive && !canSwitchDuringRecovery)
               }
               onChange={(event) => {
                 const analysis = analyses.find(
                   (candidate) => analysisKey(candidate) === event.target.value,
                 );
-                if (analysis) {
+                if (analysis && event.target.value !== selectedKey) {
+                  if (canSwitchDuringRecovery) clearSnapshotOperationState();
                   void loadAnalysis(analysis);
                 }
               }}
@@ -897,6 +896,9 @@ function App() {
           <main className="workspace-state" role="alert">
             <h1>Topology unavailable</h1>
             <p>{topologyState.message}</p>
+            {canSwitchDuringRecovery && (
+              <p>Retry to resume the saved run, or select another capture to stop recovering it.</p>
+            )}
             {selectedAnalysis && (
               <button
                 type="button"

@@ -20,6 +20,7 @@ import type {
   CycleDetail,
   CyclePage,
   CycleRunResponse,
+  RoutingRunResponse,
   SccRunResponse,
   TopologyResponse,
   TopologyTraceResponse,
@@ -116,6 +117,58 @@ describe("TopologyExplorer", () => {
       await vi.advanceTimersByTimeAsync(milliseconds);
     });
   }
+
+  it.each(["failed", "cancelled"] as const)(
+    "hides the previous verdict for a %s follow-up routing check",
+    async (status) => {
+      vi.useFakeTimers();
+      const origin = { nodeId: "n1.orders-exchange", name: "orders.events", vhost: "/orders", kind: "exchange" } as const;
+      const queue = { nodeId: "n1.orders-queue", name: "Orders.Process", vhost: "/orders", kind: "queue" } as const;
+      const running: RoutingRunResponse = {
+        ...runningSccRunFixture, operation: "routing_expectation", result: null,
+      };
+      const nextRun = { ...running, runId: runningCycleRunFixture.runId };
+      vi.spyOn(topologyApi, "startRoutingRun")
+        .mockResolvedValueOnce({
+          ...running,
+          status: "succeeded",
+          result: {
+            origin, routingKey: null, expectation: "reaches_all", queues: [queue], verdict: "satisfied",
+            originStatus: "evaluated", establishedDestinations: [queue], conditionalDestinations: [],
+            openBranch: false, issues: [],
+          },
+        })
+        .mockResolvedValueOnce(nextRun);
+      vi.spyOn(topologyApi, "requestRoutingRun").mockResolvedValueOnce({ ...nextRun, status });
+      const view = render(
+        <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
+      );
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Check a routing expectation" }));
+        fireEvent.change(screen.getByLabelText("Origin exchange"), { target: { value: origin.nodeId } });
+        fireEvent.click(screen.getByRole("checkbox", { name: /Orders.Process · vhost/ }));
+        const start = screen.getByRole("button", { name: "Run routing check" });
+        fireEvent.click(start);
+        await advance(0);
+        expect(screen.getByRole("region", { name: "Verdict: satisfied" })).toBeVisible();
+
+        fireEvent.change(screen.getByLabelText("Expectation"), { target: { value: "exactly" } });
+        fireEvent.click(start);
+        expect(screen.queryByRole("region", { name: /^Verdict:/ })).not.toBeInTheDocument();
+        await advance(0);
+        if (status === "cancelled") {
+          fireEvent.click(screen.getByRole("button", { name: "Cancel routing check" }));
+        }
+        await advance(600);
+        expect(screen.getByRole("status", { name: "Routing operation status" }))
+          .toHaveTextContent(status === "failed" ? "The routing check failed." : "Routing check cancelled.");
+        expect(screen.queryByRole("region", { name: /^Verdict:/ })).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["SCC", "cycle"] as const)(
     "retains the original %s run through a 503 and network polling failure",

@@ -4,6 +4,8 @@ import { browserUuid } from "../browserUuid";
 import type { RoutingResult, RoutingSelection, TopologyResponse } from "../types/topology";
 import { operationRecoveryInvalid, retryOperationRequest } from "./retry";
 import {
+  ROUTING_OPEN_BRANCH_MESSAGE,
+  ROUTING_UNCERTAINTY_LABELS,
   clearRoutingRecovery,
   matchesRoutingSnapshot,
   type RoutingRecovery,
@@ -102,6 +104,7 @@ export function useRoutingRun(
     const { source, analysisId, snapshotRevision } = topology;
     const next = { source, analysisId, snapshotRevision, selection, idempotencyKey: browserUuid(), runId: null };
     writeRoutingRecovery(next);
+    setResult(null);
     setStatusText("Starting routing check…");
     setPending(next);
   }
@@ -114,11 +117,17 @@ export function useRoutingRun(
     setCancelling(true);
   }
 
+  const firstIssue = result?.issues[0];
+  const uncertainty = result?.openBranch
+    ? ROUTING_OPEN_BRANCH_MESSAGE
+    : firstIssue && ROUTING_UNCERTAINTY_LABELS[firstIssue.reason];
+
   return {
     active: pending !== null,
     canCancel: Boolean(pending?.runId) && !cancelling,
     canRetry: paused,
     statusText,
+    announcement: uncertainty ? `${statusText} ${uncertainty}` : statusText,
     result,
     start,
     cancel,

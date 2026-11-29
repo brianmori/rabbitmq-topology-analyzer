@@ -1,4 +1,4 @@
-import type { RoutingExpectation, RoutingSelection, TopologyResponse } from "../types/topology";
+import type { RoutingExpectation, RoutingSelection, RoutingUncertainty, TopologyResponse } from "../types/topology";
 
 const ROUTING_RECOVERY_KEY = "rabbitmq-topology-active-routing-run";
 
@@ -8,6 +8,19 @@ export const ROUTING_EXPECTATIONS: Record<RoutingExpectation, string> = {
   avoids: "Avoids every selected queue",
   only_within: "Reaches only queues in this set",
   exactly: "Reaches exactly this set",
+};
+
+export const ROUTING_OPEN_BRANCH_MESSAGE = "More destinations may be possible because a routing branch is unresolved.";
+
+export const ROUTING_UNCERTAINTY_LABELS: Record<RoutingUncertainty, string> = {
+  routing_key_not_captured: "The routing key was unspecified or a binding key was unavailable.",
+  message_headers_not_captured: "Message headers are unavailable for this routing decision.",
+  unsupported_routing_semantics: "The SDK could not evaluate this exchange’s routing semantics.",
+  missing_resource: "The capture references a resource that is missing.",
+  incomplete_binding: "The capture lacks binding details needed for this decision.",
+  conflicting_routes: "The capture contains conflicting alternate routes.",
+  policy_selection_not_captured: "The capture lacks policy evidence for an alternate route.",
+  exchange_arguments_not_captured: "The capture lacks exchange arguments for an alternate route.",
 };
 
 export interface RoutingRecovery extends Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision"> {
