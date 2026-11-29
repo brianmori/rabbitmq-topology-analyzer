@@ -22,6 +22,7 @@ import type {
   CycleRunResponse,
   SccRunResponse,
   TopologyResponse,
+  TopologyTraceResponse,
 } from "../types/topology";
 import { TopologyExplorer } from "./TopologyExplorer";
 
@@ -51,6 +52,17 @@ vi.mock("../graph/TopologyCanvas", () => ({
           Inspect test queue
         </button>
       )}
+      {topology.nodes.some((node) => node.id === "n1.orders-exchange") && (
+        <button
+          type="button"
+          onClick={() => onSelectionChange({ kind: "node", id: "n1.orders-exchange" })}
+        >
+          Inspect test exchange
+        </button>
+      )}
+      <button type="button" onClick={() => onSelectionChange(null)}>
+        Clear test selection
+      </button>
       <span>
         Cycle node steps:{" "}
         {[...(cycleStepByNode ?? new Map())].map(([id, step]) => `${id}:P${step + 1}`).join(",")}
@@ -618,6 +630,89 @@ describe("TopologyExplorer", () => {
     expect(details.getByText("Select a resource or relationship to inspect it.")).toBeVisible();
     await user.click(queues);
     expect(details.getByText("Select a resource or relationship to inspect it.")).toBeVisible();
+  });
+
+  it.each([
+    { action: "Clear test selection", nextRoot: null },
+    { action: "Inspect test exchange", nextRoot: "Trace from orders.events (/orders)" },
+  ])("announces a trace failure for the submitted resource after $action", async ({ action, nextRoot }) => {
+    const user = userEvent.setup();
+    const request = deferred<TopologyTraceResponse>();
+    vi.spyOn(topologyApi, "fetchTopologyTrace").mockReturnValue(request.promise);
+    const { container } = render(
+      <TopologyExplorer
+        access={accessFixture}
+        topology={{ ...topologyFixture, traceSupported: true }}
+        resetGeneration={0}
+      />,
+    );
+    const liveRegion = container.querySelector('[aria-live="assertive"]');
+    expect(liveRegion).toBeEmptyDOMElement();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Inspect test queue" }));
+    await user.click(screen.getByRole("button", { name: "Apply trace" }));
+    await user.click(screen.getByRole("button", { name: action }));
+    expect(screen.getByText("Trace from Orders.Process (/orders)")).toBeVisible();
+
+    await act(async () => {
+      request.reject(new topologyApi.ApiError(
+        503, "analysis_capacity_unavailable", "Analysis workers are busy.", "1",
+      ));
+    });
+
+    const alert = screen.getByText(
+      "Trace from queue Orders.Process in vhost /orders failed. Analysis workers are busy.",
+    );
+    expect(alert).toBeVisible();
+    expect(liveRegion).toContainElement(alert);
+    if (nextRoot) {
+      const form = screen.getByRole("form", { name: "Trace controls" });
+      expect(within(form).getByText(nextRoot)).toBeVisible();
+      expect(form).not.toContainElement(alert);
+    } else {
+      expect(screen.queryByRole("form", { name: "Trace controls" })).not.toBeInTheDocument();
+    }
+  });
+
+  it("shares the operation guard between trace and background analysis", async () => {
+    const user = userEvent.setup();
+    const traceResponse = deferred<TopologyTraceResponse>();
+    const trace = vi.spyOn(topologyApi, "fetchTopologyTrace").mockReturnValue(traceResponse.promise);
+    const sccResponse = deferred<SccRunResponse>();
+    const scc = vi.spyOn(topologyApi, "startSccRun").mockReturnValue(sccResponse.promise);
+    const cycle = vi.spyOn(topologyApi, "startCycleRun").mockResolvedValue(runningCycleRunFixture);
+    render(
+      <TopologyExplorer
+        access={accessFixture}
+        topology={{ ...topologyFixture, traceSupported: true }}
+        resetGeneration={0}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Inspect test queue" }));
+    const controls = screen.getByRole("form", { name: "Trace controls" });
+    const apply = within(controls).getByRole("button", { name: "Apply trace" });
+    const startScc = screen.getByRole("button", { name: "Run cyclic components" });
+    const startCycle = screen.getByRole("button", { name: "Run structural cycles" });
+
+    await user.click(apply);
+    expect(startScc).toHaveAttribute("aria-disabled", "true");
+    expect(startCycle).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(startScc);
+    fireEvent.click(startCycle);
+    expect(scc).not.toHaveBeenCalled();
+    expect(cycle).not.toHaveBeenCalled();
+
+    await user.click(within(controls).getByRole("button", { name: "Clear trace" }));
+    expect(trace.mock.calls[0][4].aborted).toBe(true);
+    await act(async () => traceResponse.reject(new DOMException("Cancelled", "AbortError")));
+    await user.click(startScc);
+    expect(scc).toHaveBeenCalledTimes(1);
+    expect(apply).toBeDisabled();
+    fireEvent.submit(controls);
+    expect(trace).toHaveBeenCalledTimes(1);
+
+    await act(async () => sccResponse.resolve(succeededSccRunFixture));
+    expect(apply).toBeEnabled();
   });
 
   it("clears the preceding SCC focus atomically when a new run succeeds", async () => {

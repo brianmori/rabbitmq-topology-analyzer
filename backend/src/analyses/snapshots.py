@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import ClusterTopology
 
-_SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v1"
+# SDK upgrades since application 0.1.0 can change which shovel edges are captured.
+_SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v2"
 _HASH_CHUNK_BYTES = 1024 * 1024
 
 

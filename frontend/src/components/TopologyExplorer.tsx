@@ -7,6 +7,7 @@ import {
   fetchCyclePage,
   fetchCycleRun,
   fetchSccRun,
+  fetchTopologyTrace,
   startCycleRun,
   startSccRun,
 } from "../api/topology";
@@ -14,13 +15,16 @@ import { browserUuid } from "../browserUuid";
 import { TopologyCanvas } from "../graph/TopologyCanvas";
 import {
   ALL_NODE_KINDS,
+  TRACE_DIRECTION_LABELS,
   componentIndexByNode,
   cycleSteps,
   deriveCycleVisibleTopology,
   deriveSccVisibleTopology,
+  deriveTraceVisibleTopology,
   deriveVisibleTopology,
   findResourceMatches,
   topologyVhosts,
+  traceBoundaryLabels,
 } from "../graph/presentation";
 import {
   type ActiveCycleRunRecovery,
@@ -47,17 +51,26 @@ import type {
   CycleRunResponse,
   CycleSort,
   SccRunResponse,
+  TopologyNode,
   TopologyNodeKind,
   TopologyResponse,
+  TopologyTraceResponse,
+  TraceDirection,
 } from "../types/topology";
 import { DetailsPanel, type GraphSelection } from "./DetailsPanel";
 import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
 import { SccResults } from "./SccResults";
+import { TraceControls } from "./TraceControls";
+import { TraceMembership } from "./TraceMembership";
+import { TraceSummary } from "./TraceSummary";
+import { relationshipEndpointDescription } from "./details";
 
 const RUN_POLL_INTERVAL_MS = 600;
 const DRAWER_TABS = ["Inspection", "Components", "Cycles"] as const;
-type DrawerTab = (typeof DRAWER_TABS)[number];
+const TRACE_DRAWER_TABS = [...DRAWER_TABS, "Trace"] as const;
+type DrawerTab = (typeof TRACE_DRAWER_TABS)[number];
+type ResourceFocus = { kind: "search" | "trace"; id: string };
 
 function nonNegativeInteger(value: string): number | null {
   if (!/^\d+$/.test(value)) return null;
@@ -158,8 +171,14 @@ export function TopologyExplorer({
   );
   const [hideDefaultExchanges, setHideDefaultExchanges] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchFocus, setSearchFocus] = useState<{ id: string } | null>(null);
+  const [centerSearchMatches, setCenterSearchMatches] = useState(true);
+  const [resourceFocus, setResourceFocus] = useState<ResourceFocus | null>(null);
   const [selection, setSelection] = useState<GraphSelection>(null);
+  const [trace, setTrace] = useState<TopologyTraceResponse | null>(null);
+  const [tracePendingRoot, setTracePendingRoot] = useState<string | null>(null);
+  const [traceError, setTraceError] = useState<{ root: TopologyNode; message: string } | null>(null);
+  const [expandedInputs, setExpandedInputs] = useState<ReadonlySet<string>>(new Set());
+  const traceRequest = useRef<AbortController | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>(() =>
     readSccRecovery(topology)
@@ -209,6 +228,7 @@ export function TopologyExplorer({
 
   const inspect = useCallback((next: GraphSelection) => {
     setSelection(next);
+    setResourceFocus((current) => current?.kind === "trace" ? null : current);
     if (next) {
       setDrawerTab("Inspection");
       setDrawerOpen(true);
@@ -325,7 +345,9 @@ export function TopologyExplorer({
     },
     [isRequestCurrent],
   );
+  const tracePending = tracePendingRoot !== null;
   const computeRunActive =
+    tracePending ||
     pendingSccRecovery !== null ||
     pendingCycleRecovery !== null ||
     startingScc ||
@@ -410,6 +432,63 @@ export function TopologyExplorer({
     [requestErrorMessage],
   );
 
+  const clearTrace = useCallback(() => {
+    traceRequest.current?.abort();
+    traceRequest.current = null;
+    setTrace(null);
+    setTracePendingRoot(null);
+    setTraceError(null);
+    setExpandedInputs((current) => current.size > 0 ? new Set() : current);
+    setResourceFocus((current) => current?.kind === "trace" ? null : current);
+    setDrawerTab((current) => current === "Trace" ? "Inspection" : current);
+  }, []);
+
+  async function applyTrace(root: TopologyNode, direction: TraceDirection, maxHops: number | null) {
+    const lifetime = requestLifetime.current;
+    if (computeRunActive || traceRequest.current || !isRequestCurrent(lifetime) || !topology.traceSupported) {
+      return;
+    }
+    const rootNodeId = root.id;
+    const controller = new AbortController();
+    traceRequest.current = controller;
+    operationRequests.current.add(controller);
+    setTracePendingRoot(rootNodeId);
+    setTraceError(null);
+
+    try {
+      const result = await fetchTopologyTrace(
+        topology, rootNodeId, direction, maxHops, controller.signal,
+      );
+      if (controller.signal.aborted || !isRequestCurrent(lifetime)) return;
+      if (
+        result.snapshotRevision !== topology.snapshotRevision || result.rootNodeId !== rootNodeId ||
+        result.direction !== direction || result.maxHops !== maxHops
+      ) {
+        setTraceError({
+          root,
+          message: "The trace response did not match the requested resource and depth.",
+        });
+        return;
+      }
+      if (trace?.rootNodeId !== rootNodeId || trace.direction !== direction) {
+        setExpandedInputs((current) => current.size > 0 ? new Set() : current);
+      }
+      setResourceFocus(null);
+      setCenterSearchMatches(false);
+      setTrace(result);
+    } catch (error) {
+      if (!controller.signal.aborted && isRequestCurrent(lifetime)) {
+        setTraceError({ root, message: requestErrorMessage(error, "Try again.") });
+      }
+    } finally {
+      operationRequests.current.delete(controller);
+      if (traceRequest.current === controller && isRequestCurrent(lifetime)) {
+        traceRequest.current = null;
+        setTracePendingRoot(null);
+      }
+    }
+  }
+
   const explorationTopology = useMemo(
     () => deriveVisibleTopology(topology, selectedVhosts, visibleKinds, hideDefaultExchanges),
     [hideDefaultExchanges, selectedVhosts, topology, visibleKinds],
@@ -417,13 +496,18 @@ export function TopologyExplorer({
   const sccComponents = useMemo(() => completedSccRun?.result?.components ?? [], [completedSccRun]);
   const sccFocusActive = selectedComponentIndexes.size > 0;
   const cycleFocusActive = selectedCycleDetail !== null;
+  const traceTopology = useMemo(
+    () => trace && deriveTraceVisibleTopology(topology, trace, expandedInputs),
+    [expandedInputs, topology, trace],
+  );
   const visibleTopology = useMemo(
     () =>
-      selectedCycleDetail
+      traceTopology ??
+      (selectedCycleDetail
         ? deriveCycleVisibleTopology(topology, selectedCycleDetail)
         : sccFocusActive
           ? deriveSccVisibleTopology(topology, sccComponents, selectedComponentIndexes)
-          : explorationTopology,
+          : explorationTopology),
     [
       explorationTopology,
       sccComponents,
@@ -431,6 +515,7 @@ export function TopologyExplorer({
       selectedComponentIndexes,
       selectedCycleDetail,
       topology,
+      traceTopology,
     ],
   );
   const selectionStillVisible =
@@ -445,12 +530,17 @@ export function TopologyExplorer({
   }
   const visibleComponentByNode = useMemo(
     () =>
-      cycleFocusActive
+      cycleFocusActive || trace
         ? new Map<string, number>()
         : componentIndexByNode(sccComponents, selectedComponentIndexes),
-    [cycleFocusActive, sccComponents, selectedComponentIndexes],
+    [cycleFocusActive, sccComponents, selectedComponentIndexes, trace],
   );
-  const visibleCycleSteps = useMemo(() => cycleSteps(selectedCycleDetail), [selectedCycleDetail]);
+  const visibleCycleSteps = useMemo(
+    () => cycleSteps(trace ? null : selectedCycleDetail),
+    [selectedCycleDetail, trace],
+  );
+  const traceLabels = useMemo(() => traceBoundaryLabels(trace), [trace]);
+  const traceEdgeIds = useMemo(() => new Set(trace?.edgeIds), [trace]);
   const explorationNodeIds = useMemo(
     () => new Set(explorationTopology.nodes.map((node) => node.id)),
     [explorationTopology.nodes],
@@ -465,14 +555,19 @@ export function TopologyExplorer({
       ? "Hide default exchanges"
       : null,
   ].filter(Boolean);
-  const graphMode = selectedCycleDetail
-    ? `Cycle ${selectedCycleDetail.cycleIndex + 1} focus`
-    : sccFocusActive
-      ? `Component focus: ${[...selectedComponentIndexes]
-          .sort((a, b) => a - b)
-          .map((index) => `Cyclic component ${index + 1}`)
-          .join(", ")}`
-      : "Exploration view";
+  const traceDepthLabel = trace?.maxHops == null
+    ? "All hops"
+    : `${trace.maxHops} ${trace.maxHops === 1 ? "hop" : "hops"}`;
+  const graphMode = trace
+    ? `Trace · ${TRACE_DIRECTION_LABELS[trace.direction]} · ${traceDepthLabel}`
+    : selectedCycleDetail
+      ? `Cycle ${selectedCycleDetail.cycleIndex + 1} focus`
+      : sccFocusActive
+        ? `Component focus: ${[...selectedComponentIndexes]
+            .sort((a, b) => a - b)
+            .map((index) => `Cyclic component ${index + 1}`)
+            .join(", ")}`
+        : "Exploration view";
   const searchMatchIds = useMemo(
     () => findResourceMatches(visibleTopology.nodes, searchQuery),
     [searchQuery, visibleTopology.nodes],
@@ -481,11 +576,28 @@ export function TopologyExplorer({
     () => visibleTopology.nodes.filter((node) => searchMatchIds.has(node.id)),
     [searchMatchIds, visibleTopology.nodes],
   );
-  if (searchFocus && !searchMatchIds.has(searchFocus.id)) setSearchFocus(null);
+  if (
+    resourceFocus && (resourceFocus.kind === "search"
+      ? !searchMatchIds.has(resourceFocus.id)
+      : !trace?.nodeIds.includes(resourceFocus.id))
+  ) {
+    setResourceFocus(null);
+  }
   const selectedNode =
     selection?.kind === "node"
       ? topology.nodes.find((node) => node.id === selection.id)
       : undefined;
+  const traceRootId = trace?.rootNodeId ?? tracePendingRoot ?? selectedNode?.id;
+  const traceRoot = topology.traceSupported && traceRootId
+    ? topology.nodes.find((node) => node.id === traceRootId && !node.data.isMissing)
+    : undefined;
+  const selectedInputsExpanded = Boolean(selectedNode && expandedInputs.has(selectedNode.id));
+  const canExpandSelectedInputs = Boolean(
+    trace && selectedNode &&
+      (selectedInputsExpanded || topology.edges.some(
+        (edge) => edge.target === selectedNode.id && !traceEdgeIds.has(edge.id),
+      )),
+  );
   const inspectionLabel = selectedNode
     ? `${selectedNode.data.kind} ${selectedNode.data.name || "(default exchange)"}, vhost ${selectedNode.data.vhost}`
     : selection?.kind === "edge"
@@ -1138,6 +1250,7 @@ export function TopologyExplorer({
       const run = completedCycleRun;
       const lifetime = requestLifetime.current;
       if (!run?.result || !isRequestCurrent(lifetime)) return;
+      clearTrace();
       const generation = cycleDetailGeneration.current + 1;
       cycleDetailGeneration.current = generation;
       setCycleDetailLoading(true);
@@ -1171,6 +1284,7 @@ export function TopologyExplorer({
         });
     },
     [
+      clearTrace,
       completedCycleRun,
       isRequestCurrent,
       requestErrorMessage,
@@ -1220,8 +1334,9 @@ export function TopologyExplorer({
     focusGraph();
   }
 
+  const drawerTabs: ReadonlyArray<DrawerTab> = trace ? TRACE_DRAWER_TABS : DRAWER_TABS;
   const emptyReason =
-    !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
+    !trace && !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
       ? "No vhosts selected. Select at least one vhost to render resources."
       : visibleTopology.nodes.length === 0
         ? "No resources match the current visibility controls."
@@ -1246,10 +1361,10 @@ export function TopologyExplorer({
             searchQuery={searchQuery}
             searchMatchCount={searchMatchIds.size}
             searchMatches={searchMatches}
-            searchFocusId={searchFocus?.id ?? null}
+            searchFocusId={resourceFocus?.kind === "search" ? resourceFocus.id : null}
             onSearchMatchSelect={(id) => {
               // Selecting the same match again requests another viewport move.
-              setSearchFocus({ id });
+              setResourceFocus({ kind: "search", id });
               inspect({ kind: "node", id });
             }}
             sccStatusText={currentSccStatusText}
@@ -1296,7 +1411,8 @@ export function TopologyExplorer({
             onKindChange={changeKind}
             onHideDefaultExchangesChange={setHideDefaultExchanges}
             onSearchQueryChange={(query) => {
-              setSearchFocus(null);
+              setResourceFocus(null);
+              setCenterSearchMatches(true);
               setSearchQuery(query);
             }}
             onStartScc={runScc}
@@ -1323,12 +1439,12 @@ export function TopologyExplorer({
             <strong>{graphMode}</strong>
             {revealedNodes.length > 0 && (
               <p>
-                Selected result overrides {overriddenFilters.join(", ")}: {revealedNodes.length}{" "}
+                {trace ? "Trace" : "Selected result"} overrides {overriddenFilters.join(", ")}: {revealedNodes.length}{" "}
                 resource{revealedNodes.length === 1 ? "" : "s"} hidden by exploration settings
                 {revealedNodes.length === 1 ? " is" : " are"} shown to keep the complete result.
               </p>
             )}
-            {cycleFocusActive ? (
+            {!trace && cycleFocusActive && (
               <button
                 type="button"
                 className="text-button"
@@ -1336,7 +1452,8 @@ export function TopologyExplorer({
               >
                 Clear cycle filter
               </button>
-            ) : sccFocusActive ? (
+            )}
+            {!trace && !cycleFocusActive && sccFocusActive && (
               <button
                 type="button"
                 className="text-button"
@@ -1344,10 +1461,44 @@ export function TopologyExplorer({
               >
                 Clear component filter
               </button>
-            ) : null}
+            )}
           </section>
+          {traceRoot && (
+            <TraceControls
+              root={traceRoot}
+              trace={trace}
+              pending={tracePending}
+              disabled={computeRunActive}
+              onApply={(direction, depth) => void applyTrace(traceRoot, direction, depth)}
+              onClear={() => {
+                clearTrace();
+                focusGraph();
+              }}
+            />
+          )}
+          {topology.traceSupported && (
+            <div aria-live="assertive" aria-atomic="true">
+              {traceError && (
+                <p className="result-warning trace-error">
+                  Trace from {relationshipEndpointDescription(traceError.root)} failed. {traceError.message}
+                </p>
+              )}
+            </div>
+          )}
+          <TraceSummary
+            trace={trace}
+            nodes={visibleTopology.nodes}
+            onShowMembership={() => openDrawer("Trace")}
+            onFocusResource={(id) => {
+              inspect({ kind: "node", id });
+              setResourceFocus({ kind: "trace", id });
+              const drawing = graphDrawingRef.current;
+              drawing?.focus({ preventScroll: true });
+              drawing?.scrollIntoView?.({ block: "nearest" });
+            }}
+          />
           <GraphLegend
-            focus={cycleFocusActive ? "cycle" : sccFocusActive ? "components" : "explore"}
+            focus={trace ? "explore" : cycleFocusActive ? "cycle" : sccFocusActive ? "components" : "explore"}
           />
           <section ref={graphDrawingRef} aria-label="Topology drawing" tabIndex={-1}>
             {emptyReason ? (
@@ -1362,7 +1513,8 @@ export function TopologyExplorer({
               <TopologyCanvas
                 topology={visibleTopology}
                 searchMatchIds={searchMatchIds}
-                searchFocus={searchFocus}
+                centerSearchMatches={!trace || centerSearchMatches}
+                focusedResource={resourceFocus}
                 selection={selection}
                 onSelectionChange={inspect}
                 onExitCanvas={() => focusGraph(false)}
@@ -1370,6 +1522,7 @@ export function TopologyExplorer({
                 componentIndexByNode={visibleComponentByNode}
                 cycleStepByNode={visibleCycleSteps.nodes}
                 cycleStepByEdge={visibleCycleSteps.edges}
+                traceLabels={traceLabels}
               />
             )}
           </section>
@@ -1393,23 +1546,24 @@ export function TopologyExplorer({
                   role="tablist"
                   aria-label="Results and inspection tabs"
                   onKeyDown={(event) => {
-                    const index = DRAWER_TABS.indexOf(drawerTab);
+                    const index = drawerTabs.indexOf(drawerTab);
+                    const tabCount = drawerTabs.length;
                     const next =
                       event.key === "ArrowRight"
-                        ? (index + 1) % 3
+                        ? (index + 1) % tabCount
                         : event.key === "ArrowLeft"
-                          ? (index + 2) % 3
+                          ? (index + tabCount - 1) % tabCount
                           : event.key === "Home"
                             ? 0
                             : event.key === "End"
-                              ? 2
+                              ? tabCount - 1
                               : null;
                     if (next === null) return;
                     event.preventDefault();
-                    openDrawer(DRAWER_TABS[next]);
+                    openDrawer(drawerTabs[next]);
                   }}
                 >
-                  {DRAWER_TABS.map((tab) => (
+                  {drawerTabs.map((tab) => (
                     <button
                       key={tab}
                       type="button"
@@ -1427,6 +1581,13 @@ export function TopologyExplorer({
                 <button type="button" className="text-button" onClick={returnToGraph}>
                   Return to graph
                 </button>
+                {trace && (
+                  <div role="tabpanel" id="panel-Trace" aria-labelledby="tab-Trace" hidden={drawerTab !== "Trace"}>
+                    {drawerTab === "Trace" && (
+                      <TraceMembership trace={trace} topology={visibleTopology} />
+                    )}
+                  </div>
+                )}
                 <div
                   role="tabpanel"
                   id="panel-Inspection"
@@ -1437,6 +1598,17 @@ export function TopologyExplorer({
                     selection={selection}
                     nodes={topology.nodes}
                     edges={topology.edges}
+                    traceBoundary={selectedNode && traceLabels.get(selectedNode.id)}
+                    showOtherInputs={canExpandSelectedInputs ? selectedInputsExpanded : undefined}
+                    onShowOtherInputsChange={(show) => {
+                      if (!selectedNode) return;
+                      setExpandedInputs((current) => {
+                        const next = new Set(current);
+                        if (show) next.add(selectedNode.id);
+                        else next.delete(selectedNode.id);
+                        return next;
+                      });
+                    }}
                   />
                 </div>
                 <div
@@ -1452,6 +1624,7 @@ export function TopologyExplorer({
                     selectedComponentIndexes={selectedComponentIndexes}
                     nodes={topology.nodes}
                     onComponentChange={(componentIndex, selected) => {
+                      clearTrace();
                       setSelectedComponentIndexes((current) => {
                         const next = new Set(current);
                         if (selected) {

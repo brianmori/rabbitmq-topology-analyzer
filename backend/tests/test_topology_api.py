@@ -20,12 +20,16 @@ from core.state import (
     publish_session_analysis,
     replace_static_analyses,
 )
+from jobs.runtime import get_job_scheduler
 from main import app
 from topology.wire_ids import decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from multiprocessing.process import BaseProcess
     from pathlib import Path
+
+    from jobs.scheduler import ComputeSlotLease
 
 
 @pytest.fixture(autouse=True)
@@ -311,6 +315,79 @@ def test_topology_rejects_unknown_query_fields_for_a_real_sdk_snapshot(tmp_path:
     ]
 
 
+def test_topology_trace_uses_exact_snapshot_and_graph_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
+    snapshot = _sdk_loaded_snapshot(tmp_path)
+    with TestClient(app) as client:
+        replace_static_analyses({snapshot.analysis_id: snapshot})
+        source = {"source": "static", "analysis_id": snapshot.analysis_id}
+        graph = client.get("/api/topology", params=source).json()
+        edge = next(edge for edge in graph["edges"] if edge["type"] == "binding")
+        query = {
+            **source,
+            "snapshot_revision": graph["snapshotRevision"],
+            "node_id": edge["source"],
+            "direction": "downstream",
+            "max_hops": "1",
+        }
+        scheduler = get_job_scheduler()
+        occupied = scheduler.try_acquire_immediate()
+        assert occupied is not None
+        try:
+            busy = client.get("/api/topology/trace", params=query)
+        finally:
+            scheduler.release_immediate(occupied)
+
+        start_process = scheduler.start_immediate_process
+        started_processes: list[str] = []
+
+        def record_start(lease: ComputeSlotLease, process: BaseProcess) -> bool:
+            started_processes.append(process.name)
+            return start_process(lease, process)
+
+        monkeypatch.setattr(scheduler, "start_immediate_process", record_start)
+        result = client.get("/api/topology/trace", params=query)
+        assert started_processes == ["analysis-topology-trace"]
+        assert scheduler.compute_slots.leased == 0
+        assert scheduler.run_count() == 0
+        stale = client.get(
+            "/api/topology/trace", params={**query, "snapshot_revision": "sha256:" + "b" * 64}
+        )
+        invalid_depth = client.get("/api/topology/trace", params={**query, "max_hops": "0"})
+        invalid_root = client.get("/api/topology/trace", params={**query, "node_id": "invalid"})
+
+    assert busy.status_code == 503
+    assert busy.headers["Retry-After"] == "1"
+    assert busy.json()["error"]["code"] == "analysis_capacity_unavailable"
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+    assert invalid_depth.status_code == 422
+    assert graph["traceSupported"] is True
+    assert invalid_root.status_code == 422
+    assert result.status_code == 200
+    assert result.headers["Cache-Control"] == "no-store"
+    trace = result.json()
+    assert trace["rootNodeId"] == edge["source"]
+    assert trace["snapshotRevision"] == graph["snapshotRevision"]
+    direct_edges = [
+        candidate for candidate in graph["edges"] if candidate["source"] == edge["source"]
+    ]
+    assert trace["edgeIds"] == [candidate["id"] for candidate in direct_edges]
+    assert set(trace["nodeIds"]) == {
+        edge["source"],
+        *(candidate["target"] for candidate in direct_edges),
+    }
+    missing_target = next(
+        node for node in graph["nodes"] if node["data"]["name"] == "missing-target"
+    )
+    assert decode_node_wire_id(missing_target["id"]).is_missing
+    assert missing_target["id"] in trace["nodeIds"]
+    assert trace["downstreamEnds"] == []
+    assert trace["downstreamCutoffs"] == [edge["target"]]
+
+
 def test_topology_export_downloads_the_complete_safe_sdk_graph(tmp_path: Path) -> None:
     snapshot = _sdk_loaded_snapshot(tmp_path)
     query = {"source": "static", "analysis_id": snapshot.analysis_id}
@@ -324,7 +401,10 @@ def test_topology_export_downloads_the_complete_safe_sdk_graph(tmp_path: Path) -
 
     assert download.status_code == 200
     assert download.headers["Content-Type"] == "application/json"
-    assert download.headers["Content-Disposition"] == 'attachment; filename="orders-fixture.topology.json"'
+    assert (
+        download.headers["Content-Disposition"]
+        == 'attachment; filename="orders-fixture.topology.json"'
+    )
     assert download.headers["Cache-Control"] == "no-store"
     assert repeated.content == download.content
     assert missing_revision.status_code == 422

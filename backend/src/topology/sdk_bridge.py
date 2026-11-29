@@ -2,6 +2,7 @@
 
 from typing import TYPE_CHECKING
 
+from rabbitmq_management_sdk import ClusterAuditor
 from rabbitmq_management_sdk.topology import ExchangeNode as SdkExchangeNode
 from rabbitmq_management_sdk.topology import (
     NodeId,
@@ -31,11 +32,19 @@ from topology.schemas import (
     TopologyNodeData,
     TopologyNodeKind,
     TopologyResponse,
+    TopologyTraceResponse,
 )
-from topology.wire_ids import TopologyWireIds, node_wire_id
+from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
+    from rabbitmq_management_sdk.topology import ClusterTopology
+
     from core.state import AnalysisSnapshot
+    from topology.schemas import TopologyTraceQuery
+
+
+class TraceResourceInvalidError(ValueError):
+    """The trace root does not identify a captured resource."""
 
 
 def _safe_endpoint(endpoint: ResourceEndpoint) -> SafeShovelEndpoint:
@@ -158,6 +167,41 @@ def serialize_topology(snapshot: AnalysisSnapshot) -> TopologyResponse:
         cluster=cluster_summary(snapshot),
         nodes=tuple(nodes),
         edges=edges,
+    )
+
+
+def serialize_topology_trace(
+    topology: ClusterTopology, query: TopologyTraceQuery
+) -> TopologyTraceResponse:
+    """Project the SDK trace onto the exact wire identities of its snapshot."""
+    try:
+        decoded = decode_node_wire_id(query.node_id)
+    except (ValueError, RecursionError) as exc:
+        raise TraceResourceInvalidError from exc
+    known_nodes = topology.all_node_ids
+    if decoded.is_missing or decoded.node_id not in known_nodes:
+        raise TraceResourceInvalidError
+
+    auditor = ClusterAuditor.from_topology(topology)
+    trace = auditor.trace_topology(
+        decoded.node_id, direction=query.direction, max_hops=query.max_hops
+    )
+    wire_ids = TopologyWireIds.from_topology(topology)
+
+    def trace_node_wire_id(node: NodeId) -> str:
+        return node_wire_id(node, is_missing=node not in known_nodes)
+
+    return TopologyTraceResponse(
+        snapshot_revision=query.snapshot_revision,
+        root_node_id=query.node_id,
+        direction=query.direction,
+        max_hops=query.max_hops,
+        node_ids=tuple(map(trace_node_wire_id, trace.node_ids)),
+        edge_ids=tuple(wire_ids.edge_id(edge) for edge in trace.edges),
+        upstream_ends=tuple(map(trace_node_wire_id, trace.upstream_ends)),
+        downstream_ends=tuple(map(trace_node_wire_id, trace.downstream_ends)),
+        upstream_cutoffs=tuple(map(trace_node_wire_id, trace.upstream_cutoffs)),
+        downstream_cutoffs=tuple(map(trace_node_wire_id, trace.downstream_cutoffs)),
     )
 
 

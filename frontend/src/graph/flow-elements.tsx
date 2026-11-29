@@ -17,6 +17,7 @@ export type ResourceFlowData = Record<string, unknown> & {
   searchMatch: boolean;
   componentIndex: number | null;
   cycleStep: number | null;
+  traceBoundary?: string;
   onSelect: (id: string) => void;
 };
 
@@ -54,6 +55,7 @@ function ResourceNodeRenderer({ data, selected }: NodeProps<ResourceFlowNode>) {
       <button
         type="button"
         aria-label={`Inspect ${node.data.isMissing ? "missing " : ""}${node.data.kind} ${displayName}, vhost ${node.data.vhost}`}
+        aria-description={data.traceBoundary}
         onClick={() => data.onSelect(node.id)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
@@ -81,6 +83,11 @@ function ResourceNodeRenderer({ data, selected }: NodeProps<ResourceFlowNode>) {
         <span className="resource-node__copy">
           <strong>{displayName}</strong>
           <span>{node.data.isMissing ? `MISSING ${node.data.kind}` : node.data.kind}</span>
+          {data.traceBoundary && (
+            <span className="resource-node__trace-boundary" title={data.traceBoundary}>
+              {data.traceBoundary}
+            </span>
+          )}
         </span>
         {data.cycleStep !== null ? (
           <span className="resource-node__cycle-step">P{data.cycleStep + 1}</span>

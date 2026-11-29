@@ -47,7 +47,8 @@ import { LargeGraphOverview } from "./LargeGraphOverview";
 interface TopologyCanvasProps {
   topology: VisibleTopology;
   searchMatchIds: ReadonlySet<string>;
-  searchFocus?: { id: string } | null;
+  centerSearchMatches?: boolean;
+  focusedResource?: { id: string } | null;
   selection: GraphSelection;
   onSelectionChange: (selection: GraphSelection) => void;
   onExitCanvas?: () => void;
@@ -55,6 +56,7 @@ interface TopologyCanvasProps {
   componentIndexByNode?: ReadonlyMap<string, number>;
   cycleStepByNode?: ReadonlyMap<string, number>;
   cycleStepByEdge?: ReadonlyMap<string, number>;
+  traceLabels?: ReadonlyMap<string, string>;
 }
 
 interface AppliedLayout {
@@ -98,7 +100,8 @@ function nodeAriaLabel(kind: TopologyNodeKind, name: string, vhost: string, miss
 function CanvasInner({
   topology,
   searchMatchIds,
-  searchFocus = null,
+  centerSearchMatches = true,
+  focusedResource = null,
   selection,
   onSelectionChange,
   onExitCanvas,
@@ -106,6 +109,7 @@ function CanvasInner({
   componentIndexByNode = EMPTY_COMPONENT_MEMBERSHIP,
   cycleStepByNode = EMPTY_CYCLE_STEPS,
   cycleStepByEdge = EMPTY_CYCLE_STEPS,
+  traceLabels,
 }: TopologyCanvasProps) {
   const reactFlow = useReactFlow<TopologyFlowNode, TopologyFlowEdge>();
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -272,6 +276,7 @@ function CanvasInner({
             searchMatch: searchMatchIds.has(wireNode.id),
             componentIndex: componentIndexByNode.get(wireNode.id) ?? null,
             cycleStep: cycleStepByNode.get(wireNode.id) ?? null,
+            traceBoundary: traceLabels?.get(wireNode.id),
             onSelect: (id) => onSelectionChange({ kind: "node", id }),
           },
           selected: selection?.kind === "node" && selection.id === wireNode.id,
@@ -292,6 +297,7 @@ function CanvasInner({
   }, [
     componentIndexByNode,
     cycleStepByNode,
+    traceLabels,
     itemById,
     large,
     onSelectionChange,
@@ -469,7 +475,7 @@ function CanvasInner({
     itemById, large, layoutItems, layoutState, reactFlow, topology,
   ]);
 
-  // A drag updates the bounds used by the next search without recentering.
+  // A drag updates the bounds used by the next resource jump without recentering.
   const draggedNodesRef = useRef(draggedDrawing.nodes);
   useEffect(() => {
     draggedNodesRef.current = draggedDrawing.nodes;
@@ -477,14 +483,14 @@ function CanvasInner({
 
   useEffect(() => {
     if (
-      searchMatchIds.size === 0 ||
+      (!focusedResource && (!centerSearchMatches || searchMatchIds.size === 0)) ||
       layoutState !== "ready" ||
       completedGeneration === 0 ||
       completedGeneration !== latestGenerationRef.current
     ) {
       return;
     }
-    // Read moved positions when search recenters so dragging alone preserves
+    // Read moved positions when navigation recenters so dragging alone preserves
     // the current viewport.
     // A restored compound layout can briefly retain the preceding vhost
     // dimensions. Wait for measurement so fitView uses the final positions.
@@ -493,7 +499,7 @@ function CanvasInner({
     const centerWhenMeasured = () => {
       if (generation !== latestGenerationRef.current) return;
       const canvas = canvasRef.current;
-      const ids = searchFocus ? [searchFocus.id] : [...searchMatchIds];
+      const ids = focusedResource ? [focusedResource.id] : [...searchMatchIds];
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (largeDrawing && canvas) {
         const items = ids.flatMap((id) => {
@@ -530,7 +536,7 @@ function CanvasInner({
     };
     frame = requestAnimationFrame(centerWhenMeasured);
     return () => cancelAnimationFrame(frame);
-  }, [completedGeneration, edgeRouting, largeDrawing, layoutItems, layoutState, reactFlow, searchFocus, searchMatchIds]);
+  }, [centerSearchMatches, completedGeneration, edgeRouting, focusedResource, largeDrawing, layoutItems, layoutState, reactFlow, searchMatchIds]);
 
   const handleNodeChanges = useCallback((changes: NodeChange<TopologyFlowNode>[]) => {
     const positionChanges = new Map<string, XYPosition>();

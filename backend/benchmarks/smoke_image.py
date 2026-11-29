@@ -30,8 +30,8 @@ _TIMEOUT_SECONDS = 15
 def _verify_installation() -> None:
     project = tomllib.loads((_VERIFICATION / "pyproject.toml").read_text())
     lock = tomllib.loads((_VERIFICATION / "uv.lock").read_text())
-    assert "rabbitmq-management-sdk==0.5.0" in project["project"]["dependencies"]
-    assert version("rabbitmq-management-sdk") == "0.5.0"
+    assert "rabbitmq-management-sdk==0.7.0" in project["project"]["dependencies"]
+    assert version("rabbitmq-management-sdk") == "0.7.0"
     assert "site-packages" in str(rabbitmq_management_sdk.__file__)
     locked = {package["name"]: package["version"] for package in lock["package"]}
     locked[project["project"]["name"]] = project["project"]["version"]

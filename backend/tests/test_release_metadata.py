@@ -46,7 +46,7 @@ def test_application_package_versions_match_the_release_candidate() -> None:
         )
         == frontend["version"]
     )
-    assert "rabbitmq-management-sdk==0.5.0" in backend["project"]["dependencies"]
+    assert "rabbitmq-management-sdk==0.7.0" in backend["project"]["dependencies"]
 
 
 def test_openapi_uses_installed_application_metadata_not_fastapi_default() -> None:

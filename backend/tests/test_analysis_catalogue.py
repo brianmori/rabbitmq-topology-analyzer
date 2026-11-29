@@ -144,7 +144,7 @@ def test_snapshot_revision_covers_every_topology_affecting_input(
     monkeypatch.setattr(
         snapshots_module,
         "_SNAPSHOT_CONTRACT_VERSION",
-        "rabbitmq-topology-analyzer-snapshot-v2",
+        "rabbitmq-topology-analyzer-snapshot-test",
     )
     assert revision() != original
 

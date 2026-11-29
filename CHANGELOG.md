@@ -1,6 +1,34 @@
 # Changelog
 
-## 0.1.0 — 2026-11-23
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Trace captured paths upstream, downstream, or in both directions from a
+  resource. Set a hop limit and inspect additional incoming relationships on
+  individual resources. Jump to path ends and depth cutoffs from a text list.
+  Read every traced resource and relationship in the results drawer.
+  Changing depth preserves reachable incoming expansions. Traces fit the
+  canvas and share bounded worker capacity with other SDK operations.
+
+### Changed
+
+- Use the published RabbitMQ Management SDK 0.7.0 for topology analysis.
+
+### Fixed
+
+- Show other inputs for missing trace endpoints and keep trace failures tied to
+  the submitted resource when selection changes. Long names wrap in trace controls.
+- Keep the trace viewport steady when exploration filters leave its drawing
+  intact. Trace and background analysis requests run one at a time in the
+  workbench, and trace errors are announced when they occur.
+
+## [0.1.0] - 2026-11-23
 
 The first release of **RabbitMQ Topology Analyzer** lets you visualize and
 analyze captured RabbitMQ configurations offline.
@@ -49,3 +77,6 @@ analyze captured RabbitMQ configurations offline.
 > Run one replica with one ASGI worker. Restarting clears private uploads,
 > application sessions, jobs, and retained results. Configured static captures
 > load again at startup.
+
+[Unreleased]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/brianmori/rabbitmq-topology-analyzer/releases/tag/v0.1.0

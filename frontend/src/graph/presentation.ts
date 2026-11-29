@@ -5,11 +5,67 @@ import type {
   TopologyNode,
   TopologyNodeKind,
   TopologyResponse,
+  TopologyTraceResponse,
+  TraceDirection,
 } from "../types/topology";
+
+export const TRACE_DIRECTION_LABELS = {
+  downstream: "Downstream",
+  upstream: "Upstream",
+  both: "Both directions",
+} as const satisfies Readonly<Record<TraceDirection, string>>;
 
 export interface VisibleTopology {
   nodes: ReadonlyArray<TopologyNode>;
   edges: ReadonlyArray<TopologyEdge>;
+}
+
+/** Projects exact SDK membership and explicitly opened one-hop context. */
+export function deriveTraceVisibleTopology(
+  topology: TopologyResponse,
+  trace: TopologyTraceResponse,
+  expandedInputs: ReadonlySet<string>,
+): VisibleTopology {
+  const nodeIds = new Set(trace.nodeIds);
+  const edgeIds = new Set(trace.edgeIds);
+  if (expandedInputs.size > 0) {
+    const inputsByTarget = new Map<string, TopologyEdge[]>();
+    for (const edge of topology.edges) {
+      if (!expandedInputs.has(edge.target)) continue;
+      const inputs = inputsByTarget.get(edge.target);
+      if (inputs) inputs.push(edge);
+      else inputsByTarget.set(edge.target, [edge]);
+    }
+    // The set iterator also visits newly revealed resources. Only explicit
+    // checkbox choices add edges, and closing a parent hides orphaned context.
+    for (const target of nodeIds) {
+      for (const edge of inputsByTarget.get(target) ?? []) {
+        nodeIds.add(edge.source);
+        edgeIds.add(edge.id);
+      }
+    }
+  }
+  return {
+    nodes: topology.nodes.filter((node) => nodeIds.has(node.id)),
+    edges: topology.edges.filter((edge) => edgeIds.has(edge.id)),
+  };
+}
+
+export function traceBoundaryLabels(trace: TopologyTraceResponse | null): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  if (!trace) return labels;
+  for (const [ids, label] of [
+    [trace.upstreamEnds, "Upstream end"],
+    [trace.downstreamEnds, "Downstream end"],
+    [trace.upstreamCutoffs, "More upstream"],
+    [trace.downstreamCutoffs, "More downstream"],
+  ] as const) {
+    for (const id of ids) {
+      const previous = labels.get(id);
+      labels.set(id, previous ? `${previous} · ${label}` : label);
+    }
+  }
+  return labels;
 }
 
 /** Focuses the cached graph on exactly one SDK-provided cycle path. */
