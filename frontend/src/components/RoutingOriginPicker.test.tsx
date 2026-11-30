@@ -4,6 +4,33 @@ import { expect, it, vi } from "vitest";
 import { topologyFixture } from "../test/api-fixtures";
 import { RoutingOriginPicker } from "./RoutingOriginPicker";
 
+it("bounds virtual host suggestions and offers the case-insensitive exact match first", async () => {
+  const user = userEvent.setup();
+  const onSelect = vi.fn();
+  const exchange = topologyFixture.nodes[0];
+  const exchanges = Array.from({ length: 25 }, (_, index) => ({
+    ...exchange,
+    id: `n1.exchange-${index}`,
+    data: { ...exchange.data, vhost: `tenant.${index}.x` },
+  }));
+  const exact = { ...exchange, data: { ...exchange.data, vhost: "x" } };
+  render(<RoutingOriginPicker exchanges={[...exchanges, exact]} selected={undefined} onSelect={onSelect} />);
+
+  const host = screen.getByRole("combobox", { name: "Origin virtual host" });
+  await user.type(host, "X");
+  const options = within(screen.getByRole("listbox", { name: "Matching virtual hosts" })).getAllByRole("option");
+  expect(options).toHaveLength(20);
+  expect(options[0]).toHaveTextContent(/^x$/);
+  expect(screen.getByText("Showing 20 of 26 matches. Type more to narrow the list.")).toBeVisible();
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("combobox", { name: "Origin exchange" })).toBeDisabled();
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(host).toHaveValue("x");
+  await user.type(screen.getByRole("combobox", { name: "Origin exchange" }), "events");
+  await user.click(screen.getByRole("option", { name: exact.data.name }));
+  expect(onSelect).toHaveBeenLastCalledWith(exact.id);
+});
+
 it("limits suggestions while keeping exact and unnamed exchanges selectable", async () => {
   const user = userEvent.setup();
   const onSelect = vi.fn();
@@ -16,7 +43,8 @@ it("limits suggestions while keeping exact and unnamed exchanges selectable", as
   }));
   const exact = { ...exchange, data: { ...exchange.data, name: "x" } };
   render(<RoutingOriginPicker exchanges={[...exchanges, exact, unnamed]} selected={undefined} onSelect={onSelect} />);
-  await user.selectOptions(screen.getByLabelText("Origin virtual host"), "vhost:/orders");
+  await user.type(screen.getByRole("combobox", { name: "Origin virtual host" }), "orders");
+  await user.click(screen.getByRole("option", { name: "/orders" }));
   const input = screen.getByRole("combobox", { name: "Origin exchange" });
   await user.type(input, "x");
 
@@ -46,7 +74,8 @@ it("finds a literal exchange name that matches the unnamed exchange label", asyn
     data: { ...topologyFixture.nodes[0].data, name: "(unnamed default exchange)" },
   };
   render(<RoutingOriginPicker exchanges={[unnamed, named]} selected={undefined} onSelect={onSelect} />);
-  await user.selectOptions(screen.getByLabelText("Origin virtual host"), "vhost:/orders");
+  await user.type(screen.getByRole("combobox", { name: "Origin virtual host" }), "orders");
+  await user.click(screen.getByRole("option", { name: "/orders" }));
   await user.type(screen.getByRole("combobox", { name: "Origin exchange" }), named.data.name);
 
   const options = within(screen.getByRole("listbox")).getAllByRole("option");

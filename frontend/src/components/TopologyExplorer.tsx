@@ -12,7 +12,7 @@ import {
   startSccRun,
 } from "../api/topology";
 import { browserUuid } from "../browserUuid";
-import { TopologyCanvas } from "../graph/TopologyCanvas";
+import { TopologyCanvas, type ResourceFocus } from "../graph/TopologyCanvas";
 import {
   ALL_NODE_KINDS,
   TRACE_DIRECTION_LABELS,
@@ -63,7 +63,7 @@ import type {
 import { DetailsPanel, type GraphSelection } from "./DetailsPanel";
 import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
-import { RoutingPanel } from "./RoutingPanel";
+import { RoutingPanel, type DestinationVisibility } from "./RoutingPanel";
 import { SccResults } from "./SccResults";
 import { TraceControls } from "./TraceControls";
 import { TraceMembership } from "./TraceMembership";
@@ -72,8 +72,8 @@ import { relationshipEndpointDescription } from "./details";
 
 const RUN_POLL_INTERVAL_MS = 600;
 const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation"] as const;
+const FILTER_LIST = new Intl.ListFormat("en");
 type DrawerTab = (typeof DRAWER_TABS)[number];
-type ResourceFocus = { kind: "search" | "trace"; id: string };
 
 function nonNegativeInteger(value: string): number | null {
   if (!/^\d+$/.test(value)) return null;
@@ -174,7 +174,7 @@ export function TopologyExplorer({
   );
   const [hideDefaultExchanges, setHideDefaultExchanges] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [centerSearchMatches, setCenterSearchMatches] = useState(true);
+  const [searchCentering, setSearchCentering] = useState<"enabled" | "outside-trace" | "paused">("enabled");
   const [resourceFocus, setResourceFocus] = useState<ResourceFocus | null>(null);
   const [selection, setSelection] = useState<GraphSelection>(null);
   const [trace, setTrace] = useState<TopologyTraceResponse | null>(null);
@@ -233,20 +233,21 @@ export function TopologyExplorer({
 
   const inspect = useCallback((next: GraphSelection) => {
     setSelection(next);
-    setResourceFocus((current) => current?.kind === "trace" ? null : current);
+    setResourceFocus((current) => current?.kind === "search" ? current : null);
     if (next) {
       setDrawerTab("Inspection");
       setDrawerOpen(true);
     }
   }, []);
 
-  const focusTraceResource = useCallback((id: string) => {
+  const focusResultResource = useCallback((id: string, kind: "trace" | "routing") => {
     inspect({ kind: "node", id });
-    setResourceFocus({ kind: "trace", id });
+    setResourceFocus({ kind, id });
     const drawing = graphDrawingRef.current;
     drawing?.focus({ preventScroll: true });
     drawing?.scrollIntoView?.({ block: "nearest" });
   }, [inspect]);
+  const focusTraceResource = useCallback((id: string) => focusResultResource(id, "trace"), [focusResultResource]);
 
   function focusGraph(preferFullDrawing = true) {
     if (window.matchMedia("(max-width: 780px)").matches) {
@@ -501,7 +502,7 @@ export function TopologyExplorer({
         setExpandedInputs((current) => current.size > 0 ? new Set() : current);
       }
       setResourceFocus(null);
-      setCenterSearchMatches(false);
+      setSearchCentering("outside-trace");
       setTrace(result);
     } catch (error) {
       if (!controller.signal.aborted && isRequestCurrent(lifetime)) {
@@ -545,10 +546,18 @@ export function TopologyExplorer({
       traceTopology,
     ],
   );
+  const visibleNodeIds = useMemo(
+    () => new Set(visibleTopology.nodes.map(({ id }) => id)),
+    [visibleTopology.nodes],
+  );
+  const nodesById = useMemo(
+    () => new Map(topology.nodes.map((node) => [node.id, node])),
+    [topology.nodes],
+  );
   const selectionStillVisible =
     selection === null ||
     (selection.kind === "node"
-      ? visibleTopology.nodes.some((node) => node.id === selection.id)
+      ? visibleNodeIds.has(selection.id)
       : visibleTopology.edges.some((edge) => edge.id === selection.id));
   if (!selectionStillVisible) {
     // Adjust this component's state before committing children, so hidden
@@ -603,20 +612,18 @@ export function TopologyExplorer({
     () => visibleTopology.nodes.filter((node) => searchMatchIds.has(node.id)),
     [searchMatchIds, visibleTopology.nodes],
   );
-  if (
-    resourceFocus && (resourceFocus.kind === "search"
-      ? !searchMatchIds.has(resourceFocus.id)
-      : !trace?.nodeIds.includes(resourceFocus.id))
-  ) {
+  const focusableNodeIds = resourceFocus?.kind === "search" ? searchMatchIds : visibleNodeIds;
+  if (resourceFocus && !focusableNodeIds.has(resourceFocus.id)) {
     setResourceFocus(null);
   }
   const selectedNode =
     selection?.kind === "node"
-      ? topology.nodes.find((node) => node.id === selection.id)
+      ? nodesById.get(selection.id)
       : undefined;
   const traceRootId = trace?.rootNodeId ?? tracePendingRoot ?? selectedNode?.id;
-  const traceRoot = topology.traceSupported && traceRootId
-    ? topology.nodes.find((node) => node.id === traceRootId && !node.data.isMissing)
+  const traceRootNode = traceRootId ? nodesById.get(traceRootId) : undefined;
+  const traceRoot = topology.traceSupported && !traceRootNode?.data.isMissing
+    ? traceRootNode
     : undefined;
   const selectedInputsExpanded = Boolean(selectedNode && expandedInputs.has(selectedNode.id));
   const canExpandSelectedInputs = Boolean(
@@ -1361,6 +1368,35 @@ export function TopologyExplorer({
     focusGraph();
   }
 
+  function routingDestinationVisibility(id: string): DestinationVisibility {
+    if (visibleNodeIds.has(id)) return { kind: "visible" };
+    const node = nodesById.get(id);
+    if (!node) return { kind: "unavailable" };
+    const focus = trace ? "the active trace" : cycleFocusActive ? "cycle focus" : sccFocusActive ? "component focus" : null;
+    const reasons = [];
+    if (focus) reasons.push(focus);
+    if (!selectedVhosts.has(node.data.vhost)) reasons.push("the vhost filter");
+    if (!visibleKinds.has(node.type)) reasons.push("resource visibility");
+    if (hideDefaultExchanges && node.data.kind === "exchange" && node.data.isDefault) reasons.push("Hide default exchanges");
+    const reason = `Hidden by ${FILTER_LIST.format(reasons)}.`;
+    return { kind: "hidden", reason: focus ? `${reason} Revealing it returns to Exploration view.` : reason };
+  }
+
+  function navigateToRoutingDestination(id: string) {
+    const node = nodesById.get(id);
+    if (!node) return;
+    if (!visibleNodeIds.has(id)) {
+      if (trace) clearTrace();
+      if (cycleFocusActive) clearCycleFocus();
+      if (sccFocusActive) setSelectedComponentIndexes(new Set());
+      if (!selectedVhosts.has(node.data.vhost)) changeVhost(node.data.vhost, true);
+      if (!visibleKinds.has(node.type)) changeKind(node.type, true);
+      if (node.data.kind === "exchange" && node.data.isDefault) setHideDefaultExchanges(false);
+    }
+    setSearchCentering("paused");
+    focusResultResource(id, "routing");
+  }
+
   const drawerTabs = DRAWER_TABS.filter((tab) =>
     (tab !== "Trace" || trace !== null) &&
     (tab !== "Routing expectation" || access.capabilities.runGraphOperations),
@@ -1444,7 +1480,7 @@ export function TopologyExplorer({
             onHideDefaultExchangesChange={setHideDefaultExchanges}
             onSearchQueryChange={(query) => {
               setResourceFocus(null);
-              setCenterSearchMatches(true);
+              setSearchCentering("enabled");
               setSearchQuery(query);
             }}
             onStartScc={runScc}
@@ -1539,7 +1575,7 @@ export function TopologyExplorer({
               <TopologyCanvas
                 topology={visibleTopology}
                 searchMatchIds={searchMatchIds}
-                centerSearchMatches={!trace || centerSearchMatches}
+                centerSearchMatches={searchCentering === "enabled" || (searchCentering === "outside-trace" && !trace)}
                 focusedResource={resourceFocus}
                 selection={selection}
                 onSelectionChange={inspect}
@@ -1715,6 +1751,8 @@ export function TopologyExplorer({
                         onSelectionChange={setRoutingSelection}
                         run={routing}
                         computeRunActive={computeRunActive}
+                        destinationVisibility={routingDestinationVisibility}
+                        onNavigateDestination={navigateToRoutingDestination}
                       />
                     )}
                   </div>
