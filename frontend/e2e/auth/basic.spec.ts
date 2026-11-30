@@ -18,6 +18,7 @@ import {
   type Profile,
 } from "./support.js";
 import { randomUUID } from "node:crypto";
+import { completedLayoutGeneration } from "../layout-support.js";
 
 test("uses browser-managed HTTP Basic credentials through the real challenge", async ({
   browser,
@@ -118,8 +119,13 @@ async function openRoutingCapture(page: Page, capture: string) {
   return panel;
 }
 
+async function chooseRoutingVhost(panel: Locator, vhost: string) {
+  await panel.getByRole("combobox", { name: "Origin virtual host" }).fill(vhost);
+  await panel.getByRole("option", { name: vhost, exact: true }).click();
+}
+
 async function chooseRoutingOrigin(panel: Locator, vhost: string, query: string, name: string) {
-  await panel.getByLabel("Origin virtual host").selectOption({ label: vhost });
+  await chooseRoutingVhost(panel, vhost);
   await panel.getByRole("combobox", { name: "Origin exchange" }).fill(query);
   await panel.getByRole("option", { name, exact: true }).click();
 }
@@ -142,9 +148,19 @@ test("a Basic viewer checks routing expectations against the complete captured c
     const originHost = fanout.getByLabel("Origin virtual host");
     const origin = fanout.getByRole("combobox", { name: "Origin exchange" });
 
-    await test.step("Find an exchange by virtual host and partial name", async () => {
+    await test.step("Find the origin virtual host and exchange by partial name", async () => {
       await expect(origin).toBeDisabled();
-      await originHost.selectOption({ label: "other" });
+      await expect(fanout.getByRole("listbox")).toHaveCount(0);
+      await originHost.fill("unknown");
+      await expect(fanout.getByText("No matching virtual hosts.")).toBeVisible();
+      await originHost.fill("THE");
+      await expect(fanout.getByRole("listbox", { name: "Matching virtual hosts" }).getByRole("option")).toHaveText(["other"]);
+      await originHost.press("Enter");
+      await expect(origin).toBeDisabled();
+      await originHost.press("ArrowDown");
+      await expect(fanout.getByRole("option", { name: "other", selected: true })).toBeVisible();
+      await originHost.press("Enter");
+      await expect(originHost).toHaveValue("other");
       await expect(origin).toBeEnabled();
       await expect(fanout.getByRole("listbox")).toHaveCount(0);
       await origin.fill("KEYS");
@@ -159,7 +175,10 @@ test("a Basic viewer checks routing expectations against the complete captured c
       await expect(origin).toHaveValue("publish");
       await expect(run).toBeEnabled();
 
-      await originHost.selectOption({ label: "/" });
+      await originHost.fill("/");
+      await expect(origin).toBeDisabled();
+      await expect(run).toBeDisabled();
+      await fanout.getByRole("option", { name: "/", exact: true }).click();
       await expect(origin).toHaveValue("");
       await expect(run).toBeDisabled();
       await expect(queueA).toBeChecked();
@@ -171,7 +190,7 @@ test("a Basic viewer checks routing expectations against the complete captured c
       await run.click();
       const verdict = fanout.getByRole("region", { name: "Verdict: satisfied" });
       await expect(verdict).toContainText("Reaches every selected queue");
-      await expect(destinations.getByRole("listitem")).toHaveText(["A · vhost /", "B · vhost /"]);
+      await expect(destinations.getByRole("button")).toHaveText(["Reveal A · vhost /", "Reveal B · vhost /"]);
       await verdict.screenshot({ path: testInfo.outputPath("satisfied.png") });
     });
 
@@ -180,8 +199,11 @@ test("a Basic viewer checks routing expectations against the complete captured c
       await run.click();
       const verdict = fanout.getByRole("region", { name: "Verdict: violated" });
       await expect(verdict).toContainText("Reaches exactly this set");
-      await expect(destinations.getByRole("listitem")).toHaveText(["A · vhost /", "B · vhost /"]);
+      await expect(destinations.getByRole("button")).toHaveText(["Reveal A · vhost /", "Reveal B · vhost /"]);
       await verdict.screenshot({ path: testInfo.outputPath("violated.png") });
+      await destinations.getByRole("button", { name: "Reveal B · vhost /" }).click();
+      await expect(page.getByRole("region", { name: "Resource details" }).getByText("B", { exact: true })).toBeVisible();
+      await expect(page.getByRole("checkbox", { name: "other", exact: true })).not.toBeChecked();
     });
 
     await test.step("Missing alternate-route policy makes the zero-destination expectation undetermined", async () => {
@@ -217,6 +239,96 @@ test("a Basic viewer checks routing expectations against the complete captured c
   }
 });
 
+test("routing destinations navigate by exact queue identity and reveal hidden queues on request", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    const panel = await openRoutingCapture(page, "routing-fanout");
+    const routingTab = page.getByRole("tab", { name: "Routing expectation" });
+    const run = panel.getByRole("button", { name: "Run routing check" });
+    const viewport = page.locator(".react-flow__viewport");
+    const queues = page.getByRole("group", { name: "Resource visibility" }).getByRole("checkbox", { name: "Queues" });
+    const otherVhost = page.getByRole("checkbox", { name: "other", exact: true });
+
+    async function expectCenteredQueue(vhost: string) {
+      const card = page.getByRole("button", { name: `Inspect queue A, vhost ${vhost}`, exact: true });
+      await expect.poll(() => card.evaluate((element) => {
+        const node = element.getBoundingClientRect();
+        const canvas = element.closest(".topology-canvas")!.getBoundingClientRect();
+        return Math.hypot(
+          node.left + node.width / 2 - canvas.left - canvas.width / 2,
+          node.top + node.height / 2 - canvas.top - canvas.height / 2,
+        );
+      })).toBeLessThan(3);
+      const id = await card.evaluate((element) => element.closest(".react-flow__node")!.getAttribute("data-id"));
+      const details = page.getByRole("region", { name: "Resource details" });
+      await expect(details.getByText(id!, { exact: true })).toBeVisible();
+    }
+
+    await chooseRoutingOrigin(panel, "/", "keys", "direct-keys");
+    const rootQueue = panel.getByRole("checkbox", { name: "A · vhost /", exact: true });
+    await rootQueue.check();
+    const layout = await completedLayoutGeneration(page);
+    const beforeResult = await viewport.getAttribute("style");
+    await run.click();
+    const conditional = panel.getByRole("region", { name: "Conditional destinations" });
+    const rootDestination = conditional.getByRole("button", { name: "A · vhost /", exact: true });
+    await expect(rootDestination).toBeVisible();
+    await expect(viewport).toHaveAttribute("style", beforeResult!);
+    await run.focus();
+    await page.keyboard.press("Tab");
+    await expect(rootDestination).toBeFocused();
+    await page.keyboard.press("Space");
+    await expectCenteredQueue("/");
+    expect(await completedLayoutGeneration(page)).toBe(layout);
+
+    await routingTab.click();
+    await expect(panel.getByRole("region", { name: "Verdict: undetermined" })).toBeVisible();
+    await page.getByRole("button", { name: "Apply trace" }).click();
+    await expect(page.getByRole("region", { name: "Trace results" })).toContainText("1 resource");
+    await otherVhost.uncheck();
+    await queues.uncheck();
+    await completedLayoutGeneration(page);
+
+    await chooseRoutingOrigin(panel, "other", "publ", "publish");
+    await rootQueue.uncheck();
+    await panel.getByRole("checkbox", { name: "A · vhost other", exact: true }).check();
+    await run.click();
+    const established = panel.getByRole("region", { name: "Established destinations" });
+    const reveal = established.getByRole("button", { name: "Reveal A · vhost other", exact: true });
+    await expect(reveal).toHaveAccessibleDescription(
+      "Hidden by the active trace, the vhost filter, and resource visibility. Revealing it returns to Exploration view.",
+    );
+    await expect(page.getByRole("button", { name: "Clear trace" })).toBeVisible();
+    await expect(otherVhost).not.toBeChecked();
+    await expect(queues).not.toBeChecked();
+    await expect(page.getByRole("button", { name: "Inspect queue A, vhost other", exact: true })).toHaveCount(0);
+    await reveal.press("Enter");
+    await expectCenteredQueue("other");
+    await expect(page.getByRole("region", { name: "Graph presentation" })).toContainText("Exploration view");
+    await expect(otherVhost).toBeChecked();
+    await expect(queues).toBeChecked();
+
+    await page.getByRole("button", { name: "Fit view" }).click();
+    const afterFit = await viewport.getAttribute("style");
+    await routingTab.click();
+    await expect(panel.getByRole("region", { name: "Verdict: satisfied" })).toBeVisible();
+    await expect(established.getByRole("button", { name: "A · vhost other", exact: true })).toBeVisible();
+    await expect(viewport).toHaveAttribute("style", afterFit!);
+
+    const revealedLayout = await completedLayoutGeneration(page);
+    await page.getByRole("button", { name: "Reset layout" }).click();
+    await expect(page.locator(".topology-canvas")).not.toHaveAttribute("data-layout-generation", revealedLayout);
+    await completedLayoutGeneration(page);
+    await viewport.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(viewport).toHaveAttribute("style", afterFit!);
+  } finally {
+    await context.close();
+  }
+});
+
 test("routing distinguishes the unnamed exchange and selects only highlighted keyboard matches", async ({ browser }) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {
@@ -224,7 +336,7 @@ test("routing distinguishes the unnamed exchange and selects only highlighted ke
     await page.goto(basicOrigin);
     await readyGraph(page);
     const panel = await openRoutingCapture(page, "routing-fanout");
-    await panel.getByLabel("Origin virtual host").selectOption({ label: "/" });
+    await chooseRoutingVhost(panel, "/");
     await panel.getByRole("checkbox", { name: "A · vhost /", exact: true }).check();
     await panel.getByLabel("Routing key context").selectOption("concrete");
     await panel.getByRole("textbox", { name: "Routing key", exact: true }).fill("A");
@@ -304,7 +416,7 @@ test("a routing check restores its exact capture on reload and preserves empty k
     releasePoll();
     await sameRun;
     await expect(page.getByRole("combobox", { name: "Capture" })).toHaveValue("static:routing-fanout");
-    await expect(panel.getByLabel("Origin virtual host")).toHaveValue("vhost:/");
+    await expect(panel.getByLabel("Origin virtual host")).toHaveValue("/");
     await expect(panel.getByRole("combobox", { name: "Origin exchange" })).toHaveValue("direct-keys");
     const verdict = panel.getByRole("region", { name: "Verdict: satisfied" });
     await expect(verdict).toContainText("Empty key");

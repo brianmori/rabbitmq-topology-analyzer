@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import {
   ROUTING_EXPECTATIONS,
   ROUTING_OPEN_BRANCH_MESSAGE,
@@ -34,7 +34,49 @@ function QueueList({ queues }: { queues: ReadonlyArray<RoutingResource> }) {
   );
 }
 
-function RoutingEvidence({ result }: { result: RoutingResult }) {
+export type DestinationVisibility =
+  | { kind: "visible" }
+  | { kind: "hidden"; reason: string }
+  | { kind: "unavailable" };
+
+interface DestinationNavigation {
+  destinationVisibility: (id: string) => DestinationVisibility;
+  onNavigateDestination: (id: string) => void;
+}
+
+function DestinationList({ queues, destinationVisibility, onNavigateDestination }: DestinationNavigation & {
+  queues: ReadonlyArray<RoutingResource>;
+}) {
+  const listId = useId();
+  return queues.length === 0 ? <p>None</p> : (
+    <ul className="routing-destination-list">
+      {queues.map((queue, index) => {
+        const label = resourceLabel(queue);
+        const visibility = destinationVisibility(queue.nodeId);
+        const reasonId = `${listId}-${index}`;
+        return (
+          <li key={queue.nodeId}>
+            {visibility.kind === "unavailable" ? (
+              <>{label}<span className="muted">Unavailable in the current topology.</span></>
+            ) : (
+              <button
+                type="button"
+                className="text-button"
+                aria-describedby={visibility.kind === "hidden" ? reasonId : undefined}
+                onClick={() => onNavigateDestination(queue.nodeId)}
+              >
+                {visibility.kind === "hidden" ? `Reveal ${label}` : label}
+              </button>
+            )}
+            {visibility.kind === "hidden" && <span id={reasonId} className="muted">{visibility.reason}</span>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function RoutingEvidence({ result, ...navigation }: DestinationNavigation & { result: RoutingResult }) {
   return (
     <section className="routing-evidence" aria-labelledby="routing-verdict">
       <h3 id="routing-verdict">Verdict: {result.verdict}</h3>
@@ -55,11 +97,11 @@ function RoutingEvidence({ result }: { result: RoutingResult }) {
         </section>
         <section aria-label="Established destinations">
           <h4>Established destinations</h4>
-          <QueueList queues={result.establishedDestinations} />
+          <DestinationList queues={result.establishedDestinations} {...navigation} />
         </section>
         <section aria-label="Conditional destinations">
           <h4>Conditional destinations</h4>
-          <QueueList queues={result.conditionalDestinations} />
+          <DestinationList queues={result.conditionalDestinations} {...navigation} />
         </section>
       </div>
       {result.openBranch && (
@@ -81,7 +123,7 @@ function RoutingEvidence({ result }: { result: RoutingResult }) {
   );
 }
 
-interface RoutingPanelProps {
+interface RoutingPanelProps extends DestinationNavigation {
   nodes: TopologyResponse["nodes"];
   selection: RoutingSelection;
   onSelectionChange: (value: RoutingSelection) => void;
@@ -89,7 +131,7 @@ interface RoutingPanelProps {
   computeRunActive: boolean;
 }
 
-export function RoutingPanel({ nodes, selection, onSelectionChange, run, computeRunActive }: RoutingPanelProps) {
+export function RoutingPanel({ nodes, selection, onSelectionChange, run, computeRunActive, ...navigation }: RoutingPanelProps) {
   const exchanges = useMemo(() => nodes.filter(({ data }) => data.kind === "exchange" && !data.isMissing), [nodes]);
   const queues = useMemo(() => nodes.filter(({ data }) => data.kind === "queue" && !data.isMissing), [nodes]);
   const origin = exchanges.find(({ id }) => id === selection.originNodeId);
@@ -168,7 +210,7 @@ export function RoutingPanel({ nodes, selection, onSelectionChange, run, compute
         </div>
       </form>
       <p className="operation-status">{run.statusText}</p>
-      {run.result && <RoutingEvidence result={run.result} />}
+      {run.result && <RoutingEvidence result={run.result} {...navigation} />}
     </section>
   );
 }

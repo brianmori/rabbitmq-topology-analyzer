@@ -128,6 +128,9 @@
 .routing-actions { flex-wrap: wrap; }
 .routing-evidence { overflow-wrap: anywhere; }
 .routing-evidence ul { margin: 0.25rem 0 0; padding-inline-start: 1.2rem; }
+.routing-destination-list li + li { margin-block-start: 0.25rem; }
+.routing-destination-list .text-button { text-align: start; }
+.routing-destination-list .muted { display: block; }
 
 .details-list {
   display: grid;

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Jump from established and conditional routing destinations to queue details
+  on the canvas. Reveal destinations hidden by graph filters or focus, and
+  return to the Routing expectation tab to review the verdict.
+
+### Changed
+
+- Search by partial virtual host name when choosing a routing expectation
+  origin, using the same keyboard controls as exchange search.
+- Require release-owner approval after CI passes and before publishing container
+  images to Docker Hub and GHCR.
+
 ## [0.2.0] - 2026-11-29
 
 ### Added

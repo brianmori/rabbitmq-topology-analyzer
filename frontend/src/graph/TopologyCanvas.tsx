@@ -44,11 +44,13 @@ import {
 } from "./large-drawing";
 import { LargeGraphOverview } from "./LargeGraphOverview";
 
+export type ResourceFocus = { kind: "search" | "trace" | "routing"; id: string };
+
 interface TopologyCanvasProps {
   topology: VisibleTopology;
   searchMatchIds: ReadonlySet<string>;
   centerSearchMatches?: boolean;
-  focusedResource?: { id: string } | null;
+  focusedResource?: ResourceFocus | null;
   selection: GraphSelection;
   onSelectionChange: (selection: GraphSelection) => void;
   onExitCanvas?: () => void;
@@ -113,6 +115,7 @@ function CanvasInner({
 }: TopologyCanvasProps) {
   const reactFlow = useReactFlow<TopologyFlowNode, TopologyFlowEdge>();
   const canvasRef = useRef<HTMLDivElement>(null);
+  const lastCenteredResource = useRef<ResourceFocus | null>(null);
   const latestGenerationRef = useRef(0);
   const lastResetRef = useRef(resetGeneration);
   const layoutCacheRef = useRef(new Map<string, DrawingLayout>());
@@ -482,7 +485,9 @@ function CanvasInner({
   }, [draggedDrawing.nodes]);
 
   useEffect(() => {
+    // A routing jump waits for its reveal layout, then centers just once.
     if (
+      (focusedResource?.kind === "routing" && focusedResource === lastCenteredResource.current) ||
       (!focusedResource && (!centerSearchMatches || searchMatchIds.size === 0)) ||
       layoutState !== "ready" ||
       completedGeneration === 0 ||
@@ -511,6 +516,7 @@ function CanvasInner({
           drawingBounds(items, [], edgeRouting), canvas.clientWidth, canvas.clientHeight,
           0, 1.5, 0.45,
         );
+        lastCenteredResource.current = focusedResource;
         void reactFlow.setViewport(viewport, { duration: reducedMotion ? 0 : 250 });
         return;
       }
@@ -527,6 +533,7 @@ function CanvasInner({
         frame = requestAnimationFrame(centerWhenMeasured);
         return;
       }
+      lastCenteredResource.current = focusedResource;
       void reactFlow.fitView({
         nodes: ids.map((id) => ({ id })),
         padding: 0.45,

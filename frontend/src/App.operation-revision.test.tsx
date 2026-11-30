@@ -169,7 +169,8 @@ describe("operation revision changes in a ready App", () => {
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: "Check a routing expectation" }));
-    await user.selectOptions(screen.getByLabelText("Origin virtual host"), "vhost:/orders");
+    await user.type(screen.getByLabelText("Origin virtual host"), "orders");
+    await user.click(screen.getByRole("option", { name: "/orders" }));
     await user.type(screen.getByLabelText("Origin exchange"), "original");
     await user.click(screen.getByRole("option", { name: "Original orders" }));
     await user.click(screen.getByRole("checkbox", { name: /Orders.Process · vhost/ }));
