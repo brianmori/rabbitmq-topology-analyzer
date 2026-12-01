@@ -1,0 +1,172 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import { fetchTopologyFindings } from "../api/topology";
+import type {
+  SafeShovelEndpoint,
+  TopologyEdge,
+  TopologyFindingFilters,
+  TopologyFindingKind,
+  TopologyFindingsPage,
+  TopologyNode,
+  TopologyResponse,
+} from "../types/topology";
+import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
+import { relationshipEndpointDescription } from "./details";
+
+const FINDING_LABELS: Record<TopologyFindingKind, string> = {
+  dangling_edge: "Route with a missing endpoint",
+  exchange_without_outgoing_route: "Exchange with no captured outgoing route",
+  internal_exchange_without_incoming_route: "Internal exchange with no captured incoming route",
+  queue_without_declared_ingress: "Queue without declared ingress",
+  shovel_unresolved_vhost: "Shovel with an unresolved endpoint vhost",
+  shovel_unconfirmed_endpoint: "Shovel with unconfirmed endpoint locality",
+  cross_vhost_shovel: "Cross-vhost shovel (informational)",
+};
+
+interface TopologyFindingsProps {
+  snapshot: TopologyResponse;
+  vhosts: ReadonlyArray<string>;
+  nodesById: ReadonlyMap<string, TopologyNode>;
+  edgesById: ReadonlyMap<string, TopologyEdge>;
+  computeRunActive: boolean;
+  onPendingChange: (pending: boolean) => void;
+  resourceVisibility: (id: string) => ResourceVisibility;
+  edgeVisibility: (id: string) => ResourceVisibility;
+  onNavigateResource: (id: string) => void;
+  onNavigateEdge: (id: string) => void;
+  requestErrorMessage: (error: unknown, fallback: string) => string;
+  isWorkspaceCurrent?: () => boolean;
+}
+
+function endpointEvidence(endpoint: SafeShovelEndpoint | null): string {
+  const vhost = endpoint?.vhost == null ? "vhost unresolved" : `vhost ${endpoint.vhost || "(empty)"}`;
+  return `${vhost} · ${endpoint?.isConfirmedLocal ? "confirmed local" : "locality unconfirmed"}`;
+}
+
+export function TopologyFindings({
+  snapshot, vhosts, nodesById, edgesById, computeRunActive, onPendingChange,
+  resourceVisibility, edgeVisibility, onNavigateResource, onNavigateEdge,
+  requestErrorMessage, isWorkspaceCurrent,
+}: TopologyFindingsProps) {
+  const [filters, setFilters] = useState<TopologyFindingFilters>({ kind: null, vhost: null, offset: 0 });
+  const [page, setPage] = useState<TopologyFindingsPage | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+
+  useLayoutEffect(() => () => {
+    if (request.current) {
+      request.current.abort();
+      request.current = null;
+      onPendingChange(false);
+    }
+  }, [onPendingChange]);
+
+  async function loadPage(next: TopologyFindingFilters) {
+    if (computeRunActive || request.current || isWorkspaceCurrent?.() === false) return;
+    const controller = new AbortController();
+    request.current = controller;
+    onPendingChange(true);
+    if (next.kind !== filters.kind || next.vhost !== filters.vhost) setPage(null);
+    setFilters(next);
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await fetchTopologyFindings(snapshot, next, controller.signal);
+      if (controller.signal.aborted || isWorkspaceCurrent?.() === false) return;
+      if (result.snapshotRevision !== snapshot.snapshotRevision || result.offset !== next.offset) {
+        setError("The findings response did not match the selected capture and page.");
+        return;
+      }
+      setPage(result);
+    } catch (error) {
+      if (controller.signal.aborted || isWorkspaceCurrent?.() === false) return;
+      setError(requestErrorMessage(error, "Topology findings could not be loaded."));
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+        onPendingChange(false);
+      }
+    }
+  }
+
+  function changeFilters(next: TopologyFindingFilters) {
+    if (page || error) void loadPage(next);
+    else setFilters(next);
+  }
+
+  return (
+    <section className="routing-evidence" aria-label="Captured topology findings">
+      <div className="routing-fields">
+        <label className="routing-field">
+          Finding category
+          <select disabled={computeRunActive} value={filters.kind ?? ""} onChange={(event) =>
+            changeFilters({ ...filters, kind: event.target.value as TopologyFindingKind || null, offset: 0 })}>
+            <option value="">All categories</option>
+            {Object.entries(FINDING_LABELS).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
+          </select>
+        </label>
+        <label className="routing-field">
+          Finding vhost
+          <select disabled={computeRunActive} value={filters.vhost === null ? "" : String(vhosts.indexOf(filters.vhost))}
+            onChange={(event) => changeFilters({ ...filters, offset: 0,
+              vhost: event.target.value === "" ? null : vhosts[Number(event.target.value)],
+            })}>
+            <option value="">All vhosts</option>
+            {vhosts.map((vhost, index) => <option key={vhost} value={index}>{vhost || "(empty vhost)"}</option>)}
+          </select>
+        </label>
+      </div>
+      {error && <p role="alert" className="result-warning">{error}</p>}
+      {(!page || error) && !loading && <div>
+        <button type="button" className="secondary-button" disabled={computeRunActive} onClick={() => void loadPage(filters)}>
+          {error ? "Retry loading findings" : "Load findings"}
+        </button>
+      </div>}
+      {loading && <p role="status">Loading topology findings…</p>}
+      {page && !loading && !error && <>
+        <p role="status">{page.total === 0 ? "No findings match these filters."
+          : `Findings ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`}</p>
+        {page.items.length > 0 && <ul className="routing-coverage-list" aria-label="Topology findings">
+          {page.items.map((finding) => {
+            if (finding.kind === "dangling_edge") {
+              const edge = edgesById.get(finding.edgeId);
+              const label = edge
+                ? `${edge.type.replaceAll("_", " ")} ${edge.id} · ${relationshipEndpointDescription(nodesById.get(edge.source))} → ${relationshipEndpointDescription(nodesById.get(edge.target))}`
+                : `Relationship ${finding.edgeId}`;
+              return <li key={finding.edgeId}>
+                <strong>{FINDING_LABELS[finding.kind]}</strong>{" "}
+                <ResourceNavigation label={label} visibility={edgeVisibility(finding.edgeId)}
+                  onNavigate={() => onNavigateEdge(finding.edgeId)} />
+              </li>;
+            }
+            const node = nodesById.get(finding.nodeId);
+            return <li key={`${finding.kind}:${finding.nodeId}`}>
+              <strong>{FINDING_LABELS[finding.kind]}</strong>{" "}
+              <ResourceNavigation label={relationshipEndpointDescription(node)} visibility={resourceVisibility(finding.nodeId)}
+                onNavigate={() => onNavigateResource(finding.nodeId)} />
+              {finding.kind === "queue_without_declared_ingress" && (
+                <div className="muted">The default exchange can still route messages to this queue by name.</div>
+              )}
+              {node?.data.kind === "shovel" && <div className="muted">
+                Source {endpointEvidence(node.data.source)}. Destination {endpointEvidence(node.data.destination)}.
+              </div>}
+            </li>;
+          })}
+        </ul>}
+      </>}
+      {page && page.total > page.limit && (
+        <div className="trace-membership__pages" aria-label="Findings pages" role="group">
+          <button type="button" className="secondary-button" disabled={computeRunActive || page.offset === 0}
+            onClick={() => void loadPage({ ...filters, offset: Math.max(0, page.offset - page.limit) })}>
+            Previous page
+          </button>
+          <button type="button" className="secondary-button" disabled={computeRunActive || page.offset + page.limit >= page.total}
+            onClick={() => void loadPage({ ...filters, offset: page.offset + page.limit })}>
+            Next page
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}

@@ -61,6 +61,34 @@ export interface AccessResponse {
 export type TopologyNodeKind = "exchange" | "queue" | "shovel";
 export type TopologyEdgeKind = "binding" | "dead_letter" | "alternate_exchange" | "shovel";
 
+export type TopologyNodeFindingKind =
+  | "exchange_without_outgoing_route"
+  | "internal_exchange_without_incoming_route"
+  | "queue_without_declared_ingress"
+  | "shovel_unresolved_vhost"
+  | "shovel_unconfirmed_endpoint"
+  | "cross_vhost_shovel";
+
+export type TopologyFindingKind = "dangling_edge" | TopologyNodeFindingKind;
+
+export type TopologyFinding =
+  | { kind: "dangling_edge"; edgeId: string }
+  | { kind: TopologyNodeFindingKind; nodeId: string };
+
+export interface TopologyFindingFilters {
+  kind: TopologyFindingKind | null;
+  vhost: string | null;
+  offset: number;
+}
+
+export interface TopologyFindingsPage {
+  snapshotRevision: string;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<TopologyFinding>;
+}
+
 export interface GraphPosition {
   x: number;
   y: number;

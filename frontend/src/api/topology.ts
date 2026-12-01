@@ -30,6 +30,8 @@ import type {
   RoutingSelection,
   SccRunResponse,
   TopologyDirectReferencesResponse,
+  TopologyFindingFilters,
+  TopologyFindingsPage,
   TopologyResponse,
   TopologyTraceResponse,
   TraceDirection,
@@ -427,6 +429,28 @@ export async function fetchTopologyDirectReferences(
   const response = await apiFetch(`/api/topology/direct-references?${query}`, { signal }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "topology_direct_references_unavailable");
   const result = await response.json() as TopologyDirectReferencesResponse;
+  assertAuthenticationGeneration(authentication);
+  return result;
+}
+
+/** Fetches one bounded findings page for the exact displayed snapshot. */
+export async function fetchTopologyFindings(
+  snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
+  filters: TopologyFindingFilters,
+  signal: AbortSignal,
+): Promise<TopologyFindingsPage> {
+  const authentication = authenticationGeneration;
+  const query = new URLSearchParams({
+    source: snapshot.source,
+    analysis_id: snapshot.analysisId,
+    snapshot_revision: snapshot.snapshotRevision,
+    offset: String(filters.offset),
+  });
+  if (filters.kind !== null) query.set("kind", filters.kind);
+  if (filters.vhost !== null) query.set("vhost", filters.vhost);
+  const response = await apiFetch(`/api/topology/findings?${query}`, { signal }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "topology_findings_unavailable");
+  const result = await response.json() as TopologyFindingsPage;
   assertAuthenticationGeneration(authentication);
   return result;
 }

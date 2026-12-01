@@ -25,6 +25,7 @@ import type {
   RoutingRunResponse,
   SccRunResponse,
   TopologyDirectReferencesResponse,
+  TopologyFindingsPage,
   TopologyResponse,
   TopologyTraceResponse,
 } from "../types/topology";
@@ -809,6 +810,34 @@ describe("TopologyExplorer", () => {
 
     await user.click(screen.getByRole("button", { name: "Direct references" }));
     await waitFor(() => expect(unavailable).toHaveBeenCalledExactlyOnceWith("changed"));
+  });
+
+  it("discards pending findings when the displayed capture revision changes", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<TopologyFindingsPage>();
+    const next = { ...topologyFixture, snapshotRevision: `sha256:${"b".repeat(64)}` };
+    const page = { offset: 0, limit: 20, total: 0, items: [] };
+    const lookup = vi.spyOn(topologyApi, "fetchTopologyFindings")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...page, snapshotRevision: next.snapshotRevision });
+    const unavailable = vi.fn();
+    const { rerender } = render(<TopologyExplorer access={accessFixture} topology={topologyFixture}
+      resetGeneration={0} onSnapshotUnavailable={unavailable} />);
+    await user.click(screen.getByRole("tab", { name: "Topology findings" }));
+    await user.click(screen.getByRole("button", { name: "Load findings" }));
+    expect(screen.getByText("Loading topology findings…")).toBeVisible();
+    rerender(<TopologyExplorer access={accessFixture} topology={next}
+      resetGeneration={0} onSnapshotUnavailable={unavailable} />);
+    expect(lookup.mock.calls[0][2].aborted).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Load findings" }));
+    expect(await screen.findByText("No findings match these filters.")).toBeVisible();
+    await act(async () => pending.resolve({ ...page, snapshotRevision: topologyFixture.snapshotRevision,
+      total: 1, items: [{ kind: "queue_without_declared_ingress", nodeId: "n1.orders-queue" }],
+    }));
+    expect(screen.getByText("No findings match these filters.")).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Topology findings" })).not.toBeInTheDocument();
+    expect(unavailable).not.toHaveBeenCalled();
   });
 
   it("distinguishes an empty reference list from an unknown resource", async () => {
