@@ -1,4 +1,4 @@
-"""Viewer-authorized routing jobs and exchange coverage pages."""
+"""Viewer-authorized routing jobs and coverage pages."""
 
 from typing import TYPE_CHECKING, Annotated
 
@@ -12,7 +12,15 @@ from jobs.models import JobStart, OperationKind, RunStatus
 from jobs.routes import admit_run, owned_run, require_snapshot, validated_start_ids
 from jobs.runtime import get_job_scheduler
 from routing.coverage_index import read_routing_coverage_page, read_routing_coverage_summary
+from routing.dead_letter_index import (
+    read_dead_letter_coverage_page,
+    read_dead_letter_coverage_summary,
+)
 from routing.schemas import (
+    DeadLetterCoveragePage,
+    DeadLetterCoveragePageQuery,
+    DeadLetterCoverageRunResponse,
+    DeadLetterCoverageStartRequest,
     RoutingBatchRunResponse,
     RoutingBatchStartRequest,
     RoutingCoveragePage,
@@ -29,6 +37,7 @@ from routing.schemas import (
 )
 from routing.sdk_bridge import (
     InvalidRoutingSelection,
+    execute_dead_letter_coverage,
     execute_routing_batch,
     execute_routing_coverage,
     execute_routing_expectation,
@@ -42,7 +51,13 @@ router = APIRouter(tags=["routing"], dependencies=[Depends(require_viewer)])
 _OPERATION = OperationKind.ROUTING_EXPECTATION
 _BATCH_OPERATION = OperationKind.ROUTING_EXPECTATION_BATCH
 _COVERAGE_OPERATION = OperationKind.EXCHANGE_ROUTING_COVERAGE
-type RoutingResponse = RoutingRunResponse | RoutingBatchRunResponse | RoutingCoverageRunResponse
+_DEAD_LETTER_OPERATION = OperationKind.DEAD_LETTER_COVERAGE
+type RoutingResponse = (
+    RoutingRunResponse
+    | RoutingBatchRunResponse
+    | RoutingCoverageRunResponse
+    | DeadLetterCoverageRunResponse
+)
 
 
 def _evidence_matches(selection: RoutingSelection, result: RoutingResult) -> bool:
@@ -101,12 +116,15 @@ def _response_for_run(run: AnalysisRun) -> RoutingResponse:
         if run.error
         else None,
     }
-    if run.operation is _COVERAGE_OPERATION:
+    if run.operation in (_COVERAGE_OPERATION, _DEAD_LETTER_OPERATION):
+        read_summary = (
+            read_dead_letter_coverage_summary
+            if run.operation is _DEAD_LETTER_OPERATION
+            else read_routing_coverage_summary
+        )
         if run.status is RunStatus.SUCCEEDED:
             try:
-                response["result"] = read_routing_coverage_summary(
-                    run, get_job_scheduler().result_repository
-                )
+                response["result"] = read_summary(run, get_job_scheduler().result_repository)
             except (OSError, ValueError) as exc:
                 raise HTTPException(
                     status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -114,6 +132,8 @@ def _response_for_run(run: AnalysisRun) -> RoutingResponse:
                 ) from exc
         else:
             response["result"] = None
+        if run.operation is _DEAD_LETTER_OPERATION:
+            return DeadLetterCoverageRunResponse.model_validate(response)
         return RoutingCoverageRunResponse.model_validate(response)
     envelope = _read_envelope(run) if run.status is RunStatus.SUCCEEDED else None
     response["result"] = envelope.result if envelope else None
@@ -132,7 +152,10 @@ def _selection_parameters(selection: RoutingSelection) -> dict[str, JobParameter
 
 
 def _start_run(
-    request: RoutingStartRequest | RoutingBatchStartRequest | RoutingCoverageStartRequest,
+    request: RoutingStartRequest
+    | RoutingBatchStartRequest
+    | RoutingCoverageStartRequest
+    | DeadLetterCoverageStartRequest,
     response: Response,
     owner_context: OwnerContext,
     idempotency_key: str,
@@ -143,7 +166,10 @@ def _start_run(
     )
     try:
         parameters: dict[str, JobParameter]
-        if isinstance(request, RoutingCoverageStartRequest):
+        if isinstance(request, DeadLetterCoverageStartRequest):
+            parameters = {}
+            operation, worker = _DEAD_LETTER_OPERATION, execute_dead_letter_coverage
+        elif isinstance(request, RoutingCoverageStartRequest):
             parameters = {"routingKey": request.routing_key}
             operation, worker = _COVERAGE_OPERATION, execute_routing_coverage
         elif isinstance(request, RoutingBatchStartRequest):
@@ -229,11 +255,34 @@ def start_routing_coverage(
     return _start_run(request, response, owner_context, idempotency_key)
 
 
+@router.post(
+    "/routing-runs/dead-letter-coverage",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=DeadLetterCoverageRunResponse,
+)
+@blocking_route
+def start_dead_letter_coverage(
+    request: DeadLetterCoverageStartRequest,
+    response: Response,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> RoutingResponse:
+    """Admit or replay dead-letter coverage for every captured queue."""
+    return _start_run(request, response, owner_context, idempotency_key)
+
+
 def _owned_routing_run(
     run_id: str, snapshot_revision: str, owner_context: OwnerContext
 ) -> AnalysisRun:
     return owned_run(
-        run_id, snapshot_revision, owner_context, _OPERATION, _BATCH_OPERATION, _COVERAGE_OPERATION
+        run_id,
+        snapshot_revision,
+        owner_context,
+        _OPERATION,
+        _BATCH_OPERATION,
+        _COVERAGE_OPERATION,
+        _DEAD_LETTER_OPERATION,
     )
 
 
@@ -276,6 +325,26 @@ def get_routing_coverage_page(
         raise HTTPException(status.HTTP_409_CONFLICT, detail="routing_coverage_not_succeeded")
     try:
         return read_routing_coverage_page(run, get_job_scheduler().result_repository, query)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The completed routing result is unavailable.",
+        ) from exc
+
+
+@router.get("/routing-runs/{run_id}/queues")
+@blocking_route
+def get_dead_letter_coverage_page(
+    run_id: str,
+    query: Annotated[DeadLetterCoveragePageQuery, Query()],
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+) -> DeadLetterCoveragePage:
+    """Page the completed result for one owned dead-letter coverage job."""
+    run = owned_run(run_id, query.snapshot_revision, owner_context, _DEAD_LETTER_OPERATION)
+    if run.status is not RunStatus.SUCCEEDED:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="dead_letter_coverage_not_succeeded")
+    try:
+        return read_dead_letter_coverage_page(run, get_job_scheduler().result_repository, query)
     except (OSError, ValueError) as exc:
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -19,6 +19,15 @@
       "analysisId": "routing-policy",
       "label": "Routing with missing policy evidence",
       "clusters": [{"definitionsPath": "routing-policy.definitions.json"}]
+    },
+    {
+      "analysisId": "dead-letter",
+      "label": "Dead-letter coverage fixture",
+      "clusters": [{
+        "definitionsPath": "dead-letter.definitions.json",
+        "queuesPath": "dead-letter.queues.json",
+        "exchangesPath": "dead-letter.exchanges.json"
+      }]
     }
   ]
 }

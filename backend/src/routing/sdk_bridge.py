@@ -12,7 +12,11 @@ from rabbitmq_management_sdk.topology import (
 
 from jobs.models import encode_result_envelope
 from routing.coverage_index import encode_routing_coverage
+from routing.dead_letter_index import encode_dead_letter_coverage
 from routing.schemas import (
+    DeadLetterCoverageIssue,
+    DeadLetterCoverageResult,
+    DeadLetterCoverageRow,
     NamedRoutingResult,
     RoutingBatchParameters,
     RoutingBatchResult,
@@ -120,6 +124,34 @@ def execute_routing_coverage(topology: ClusterTopology, context: ResultEnvelopeC
     )
     result = RoutingCoverageResult(routing_key=parameters.routing_key, exchange_count=len(coverage))
     return encode_routing_coverage(context, result, rows)
+
+
+def execute_dead_letter_coverage(
+    topology: ClusterTopology, context: ResultEnvelopeContext
+) -> bytes:
+    """Preserve SDK queue status and evidence from the full snapshot."""
+    coverage = ClusterAuditor.from_topology(topology).dead_letter_coverage()
+    rows = (
+        DeadLetterCoverageRow(
+            queue=_resource(topology, item.queue.id),
+            status=item.status,
+            dead_letter_exchange=_resource(topology, item.dead_letter_exchange)
+            if item.dead_letter_exchange is not None
+            else None,
+            routing_key=item.routing_key,
+            destinations=tuple(_resource(topology, node) for node in item.destinations),
+            issues=tuple(
+                DeadLetterCoverageIssue(
+                    resource=_resource(topology, issue.resource), reason=issue.reason
+                )
+                for issue in item.issues
+            ),
+        )
+        for item in coverage
+    )
+    return encode_dead_letter_coverage(
+        context, DeadLetterCoverageResult(queue_count=len(coverage)), rows
+    )
 
 
 def _routing_contract(

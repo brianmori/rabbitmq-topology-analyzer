@@ -5,6 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints
 from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolves these enums at runtime.
+    DeadLetterCoverageStatus,
+    DeadLetterUncertainty,
     NodeKind,
     RoutingConditionKind,
     RoutingOriginStatus,
@@ -256,3 +258,74 @@ class RoutingCoveragePage(CamelModel):
     limit: int
     total: int
     items: tuple[RoutingCoverageRow, ...]
+
+
+class DeadLetterCoverageStartRequest(CamelModel):
+    """Run dead-letter coverage on the full selected snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: AnalysisSource
+    analysis_id: str
+    snapshot_revision: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class DeadLetterCoverageResult(CamelModel):
+    """Small summary for the completed run resource."""
+
+    queue_count: int = Field(ge=0)
+
+
+class DeadLetterCoverageRunResponse(RoutingRunBase):
+    """Caller-owned dead-letter coverage run."""
+
+    operation: Literal[OperationKind.DEAD_LETTER_COVERAGE]
+    result: DeadLetterCoverageResult | None
+
+
+class StoredDeadLetterCoverageMetadata(CamelModel):
+    """Versioned metadata preceding the retained queue rows."""
+
+    schema_version: Literal[1]
+    operation: Literal[OperationKind.DEAD_LETTER_COVERAGE]
+    source: AnalysisSource
+    analysis_id: str
+    snapshot_revision: str
+    parameters: dict[str, object] = Field(max_length=0)
+    result: DeadLetterCoverageResult
+
+
+class DeadLetterCoverageIssue(CamelModel):
+    """SDK uncertainty and the resource it concerns."""
+
+    resource: RoutingResource
+    reason: DeadLetterUncertainty
+
+
+class DeadLetterCoverageRow(CamelModel):
+    """Allowlisted effective configuration and routing evidence for one queue."""
+
+    queue: RoutingResource
+    status: DeadLetterCoverageStatus
+    dead_letter_exchange: RoutingResource | None
+    routing_key: str | None
+    destinations: tuple[RoutingResource, ...]
+    issues: tuple[DeadLetterCoverageIssue, ...]
+
+
+class DeadLetterCoveragePageQuery(SnapshotRevisionQuery):
+    """Bound the number of queues in a result page."""
+
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class DeadLetterCoveragePage(CamelModel):
+    """A stable page in SDK queue order."""
+
+    run_id: str
+    snapshot_revision: str
+    offset: int
+    limit: int
+    total: int
+    items: tuple[DeadLetterCoverageRow, ...]

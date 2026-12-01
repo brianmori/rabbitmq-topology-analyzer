@@ -14,7 +14,7 @@ interface ResourceNavigationProps {
 export function ResourceNavigation({ label, visibility, onNavigate }: ResourceNavigationProps) {
   const reasonId = useId();
   if (visibility.kind === "unavailable") {
-    return <>{label}<span className="muted">Unavailable in the current topology.</span></>;
+    return <><span>{label}</span>{" "}<span className="muted">Unavailable in the current topology.</span></>;
   }
   return (
     <>

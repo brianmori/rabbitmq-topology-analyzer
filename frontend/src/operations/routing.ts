@@ -64,7 +64,8 @@ export const ROUTING_UNCERTAINTY_LABELS: Record<RoutingUncertainty, string> = {
 export type RoutingInput =
   | { selection: RoutingSelection }
   | { checks: ReadonlyArray<NamedRoutingSelection> }
-  | { routingKey: string | null };
+  | { routingKey: string | null }
+  | { deadLetterCoverage: true };
 
 export type RoutingRecovery = Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision"> & RoutingInput & {
   idempotencyKey: string;
@@ -110,7 +111,8 @@ export function readStoredRoutingRecovery(): RoutingRecovery | null {
       ("checks" in value
         ? Array.isArray(value.checks) && value.checks.length > 0 &&
           value.checks.length <= MAX_ROUTING_CHECKS && value.checks.every(isNamedRoutingSelection)
-        : "routingKey" in value ? value.routingKey === null || typeof value.routingKey === "string"
+        : "deadLetterCoverage" in value ? value.deadLetterCoverage === true
+          : "routingKey" in value ? value.routingKey === null || typeof value.routingKey === "string"
           : "selection" in value && isRoutingSelection(value.selection))
     ) return value as RoutingRecovery;
   } catch {

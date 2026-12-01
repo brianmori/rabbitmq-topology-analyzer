@@ -21,6 +21,7 @@ import type {
   CycleDetail,
   CyclePage,
   CycleRunResponse,
+  DeadLetterCoverageRunResponse,
   RoutingCoverageRunResponse,
   RoutingRunResponse,
   SccRunResponse,
@@ -165,6 +166,46 @@ describe("TopologyExplorer", () => {
       expect(readPage).toHaveBeenLastCalledWith(run.runId, snapshotRevision,
         { search: "ORDERS", offset: 0, status: "undetermined", vhost: null }, expect.any(AbortSignal));
       expect(panel.getByText("No exchanges match these filters.")).toBeVisible();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it("recovers dead-letter coverage and keeps keyboard focus while paging retained queue evidence", async () => {
+    vi.useFakeTimers();
+    const { source, analysisId, snapshotRevision } = topologyFixture;
+    const run: DeadLetterCoverageRunResponse = {
+      ...succeededSccRunFixture,
+      operation: "dead_letter_coverage",
+      result: { queueCount: 2 },
+    };
+    writeRoutingRecovery({ source, analysisId, snapshotRevision, deadLetterCoverage: true,
+      runId: run.runId, idempotencyKey: "test-dead-letter" });
+    const start = vi.spyOn(topologyApi, "startRoutingRun");
+    const poll = vi.spyOn(topologyApi, "requestRoutingRun").mockResolvedValue(run);
+    const readPage = vi.spyOn(topologyApi, "fetchDeadLetterCoveragePage").mockImplementation(
+      async (runId, revision, offset) => ({
+        runId, snapshotRevision: revision, offset, limit: 1, total: 2,
+        items: [{ queue: { nodeId: `queue-${offset}`, kind: "queue", name: `queue ${offset}`, vhost: "/" },
+          status: "no_dlx", deadLetterExchange: null, routingKey: null, destinations: [], issues: [] }],
+      }),
+    );
+    const view = render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
+    try {
+      const panel = within(screen.getByRole("tabpanel", { name: "Dead-letter coverage" }));
+      await advance(600);
+      expect(poll).toHaveBeenCalledWith(run.runId, snapshotRevision, "GET", expect.any(AbortSignal));
+      expect(start).not.toHaveBeenCalled();
+      expect(panel.getByText("Queues 1–1 of 2")).toBeVisible();
+      const next = panel.getByRole("button", { name: "Next page" });
+      next.focus();
+      fireEvent.click(next);
+      await advance(0);
+      expect(readPage).toHaveBeenLastCalledWith(run.runId, snapshotRevision, 1, expect.any(AbortSignal));
+      expect(panel.getByText("Queues 2–2 of 2")).toBeVisible();
+      expect(next).toHaveFocus();
+      expect(next).toHaveAttribute("aria-disabled", "true");
     } finally {
       view.unmount();
       vi.useRealTimers();

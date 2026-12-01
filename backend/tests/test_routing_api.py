@@ -20,12 +20,13 @@ from topology.wire_ids import node_wire_id
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from rabbitmq_management_sdk.topology import ClusterTopology, RoutingContract
+    from rabbitmq_management_sdk.topology import ClusterTopology, NodeId, RoutingContract
 
 _CAPTURES = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
 _RUNS = "/api/routing-runs"
 _BATCH = f"{_RUNS}/batch"
 _COVERAGE = f"{_RUNS}/coverage"
+_DEAD_LETTER = f"{_RUNS}/dead-letter-coverage"
 
 
 @pytest.fixture
@@ -74,11 +75,12 @@ def _request(graph: dict[str, Any], origin: str = "publish", **kwargs: Any) -> d
     }
 
 
+def _snapshot_request(graph: dict[str, Any]) -> dict[str, Any]:
+    return {key: graph[key] for key in ("source", "analysisId", "snapshotRevision")}
+
+
 def _coverage_request(graph: dict[str, Any], routing_key: str | None = None) -> dict[str, Any]:
-    return {
-        **{key: graph[key] for key in ("source", "analysisId", "snapshotRevision")},
-        "routingKey": routing_key,
-    }
+    return {**_snapshot_request(graph), "routingKey": routing_key}
 
 
 def _completed(
@@ -357,6 +359,119 @@ def test_viewer_pages_coverage_in_sdk_order_and_filters_the_completed_result(
     assert unrouted["destinations"] == []
 
 
+def test_dead_letter_report_preserves_sdk_evidence_and_pages_by_queue(client: TestClient) -> None:
+    def viewer() -> Principal:
+        return Principal("dead-letter-viewer", frozenset({AppRole.VIEWER}), AuthMode.BASIC)
+
+    app.dependency_overrides[get_principal] = viewer
+    try:
+        owner = _headers()
+        graph = _topology(client, "dead-letter")
+        request = _snapshot_request(graph)
+        run = _completed(client, request, owner, start_path=_DEAD_LETTER)
+        assert run["operation"] == "dead_letter_coverage"
+        assert run["result"] == {"queueCount": 7}
+        page_path = f"{_RUNS}/{run['runId']}/queues"
+        query = {"snapshot_revision": graph["snapshotRevision"]}
+
+        def page(offset: int, limit: int = 3) -> list[dict[str, Any]]:
+            response = client.get(
+                page_path, params={**query, "offset": offset, "limit": limit}, headers=owner
+            )
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data == {
+                "runId": run["runId"],
+                "snapshotRevision": graph["snapshotRevision"],
+                "offset": offset,
+                "limit": limit,
+                "total": 7,
+                "items": data["items"],
+            }
+            return data["items"]
+
+        first, second, last = (page(offset) for offset in (0, 3, 6))
+        rows = first + second + last
+        assert [len(first), len(second), len(last)] == [3, 3, 1]
+        assert page(1, 2) == rows[1:3]
+        assert page(7) == []
+
+        auditor = ClusterAuditor.from_files(
+            _CAPTURES / "dead-letter.definitions.json",
+            queues_path=_CAPTURES / "dead-letter.queues.json",
+            exchanges_path=_CAPTURES / "dead-letter.exchanges.json",
+        )
+
+        def resource(node: NodeId) -> dict[str, str]:
+            return {
+                "nodeId": node_wire_id(node, is_missing=node not in auditor.topology.all_node_ids),
+                "name": node.name,
+                "vhost": node.vhost,
+                "kind": node.kind.value,
+            }
+
+        expected = auditor.dead_letter_coverage()
+        assert rows == [
+            {
+                "queue": resource(item.queue.id),
+                "status": item.status.value,
+                "deadLetterExchange": resource(item.dead_letter_exchange)
+                if item.dead_letter_exchange is not None
+                else None,
+                "routingKey": item.routing_key,
+                "destinations": [resource(node) for node in item.destinations],
+                "issues": [
+                    {"resource": resource(issue.resource), "reason": issue.reason.value}
+                    for issue in item.issues
+                ],
+            }
+            for item in expected
+        ]
+        by_queue = {row["queue"]["name"]: row for row in rows}
+        assert {name: row["status"] for name, row in by_queue.items()} == {
+            "dead-target": "no_dlx",
+            "missing-source": "missing_exchange",
+            "partial-source": "undetermined",
+            "policy-source": "destination_possible",
+            "stream-source": "not_applicable",
+            "unknown-source": "undetermined",
+            "unmatched-source": "no_destination",
+        }
+        policy = by_queue["policy-source"]
+        assert policy["routingKey"] == ""
+        assert policy["queue"]["nodeId"] == _node(graph, "queue", "policy-source")
+        assert policy["deadLetterExchange"]["nodeId"] == _node(graph, "exchange", "dead")
+        assert [item["nodeId"] for item in policy["destinations"]] == [
+            _node(graph, "queue", "dead-target")
+        ]
+        assert by_queue["missing-source"]["deadLetterExchange"]["nodeId"] == _node(
+            graph, "exchange", "missing-dead"
+        )
+        assert by_queue["unknown-source"]["routingKey"] is None
+        assert by_queue["unknown-source"]["issues"][0]["reason"] == "routing_key_not_captured"
+        partial = by_queue["partial-source"]
+        assert partial["deadLetterExchange"]["name"] == "unverified-dead"
+        assert partial["issues"][0]["reason"] == "dlx_route_not_captured"
+        assert partial["deadLetterExchange"]["nodeId"] not in {
+            node["id"] for node in graph["nodes"]
+        }
+
+        replay = client.post(_DEAD_LETTER, json=request, headers=owner)
+        assert replay.status_code == 200
+        assert replay.json()["runId"] == run["runId"]
+        assert client.get(page_path, params=query, headers=_headers()).status_code == 404
+        stale = client.get(
+            page_path, params={"snapshot_revision": "sha256:" + "f" * 64}, headers=owner
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+        assert (
+            client.get(page_path, params={**query, "limit": 101}, headers=owner).status_code == 422
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+
 @pytest.mark.parametrize(
     ("expectation", "verdict"),
     [
@@ -498,6 +613,7 @@ def _wait_in_worker(
         (_RUNS, "execute_routing_expectation"),
         (_BATCH, "execute_routing_batch"),
         (_COVERAGE, "execute_routing_coverage"),
+        (_DEAD_LETTER, "execute_dead_letter_coverage"),
     ],
 )
 def test_cancel_reaps_running_worker_and_publishes_no_result(
@@ -519,6 +635,8 @@ def test_cancel_reaps_running_worker_and_publishes_no_result(
         request = _batch_request(graph, {**request, "name": "Batch check"})
     elif start_path == _COVERAGE:
         request = _coverage_request(graph)
+    elif start_path == _DEAD_LETTER:
+        request = _snapshot_request(graph)
     owner = _headers()
     started = client.post(start_path, json=request, headers=owner)
     assert started.status_code == 202
@@ -536,3 +654,7 @@ def test_cancel_reaps_running_worker_and_publishes_no_result(
     assert cancelled.json()["result"] is None
     assert get_job_scheduler().active_process_count() == 0
     assert list((tmp_path / "results").iterdir()) == []
+    if start_path == _DEAD_LETTER:
+        page = client.get(f"{path}/queues", params=query, headers=owner)
+        assert page.status_code == 409
+        assert page.json()["error"]["code"] == "dead_letter_coverage_not_succeeded"
