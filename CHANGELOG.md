@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Run the paginated Dead-letter coverage report to review each queue’s effective
+  exchange, routing key evidence, possible destinations, and unresolved routing.
+  Open the queue and captured destinations directly in the graph.
 - Review Topology findings for a captured snapshot. Filter missing route
   endpoints, exchange and queue routing gaps, and shovel evidence by category
   or vhost, then inspect the exact resource or relationship in the graph.

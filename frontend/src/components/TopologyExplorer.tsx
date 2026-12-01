@@ -72,6 +72,7 @@ import { DirectReferences } from "./DirectReferences";
 import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
 import type { ResourceVisibility } from "./ResourceNavigation";
+import { DeadLetterCoveragePanel } from "./DeadLetterCoveragePanel";
 import { RoutingCoveragePanel } from "./RoutingCoveragePanel";
 import { RoutingPanel } from "./RoutingPanel";
 import { SccResults } from "./SccResults";
@@ -83,14 +84,16 @@ import { relationshipEndpointDescription } from "./details";
 
 const RUN_POLL_INTERVAL_MS = 600;
 const COVERAGE_TAB = "Exchange routing coverage";
+const DEAD_LETTER_TAB = "Dead-letter coverage";
 const FINDINGS_TAB = "Topology findings";
-const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, FINDINGS_TAB] as const;
+const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, DEAD_LETTER_TAB, FINDINGS_TAB] as const;
 const FILTER_LIST = new Intl.ListFormat("en");
 type DrawerTab = (typeof DRAWER_TABS)[number];
 
 function drawerTabId(tab: DrawerTab): string {
   if (tab === "Routing expectation") return "Routing";
   if (tab === FINDINGS_TAB) return "TopologyFindings";
+  if (tab === DEAD_LETTER_TAB) return "DeadLetterCoverage";
   return tab === COVERAGE_TAB ? "RoutingCoverage" : tab;
 }
 
@@ -213,6 +216,7 @@ export function TopologyExplorer({
     if (readCycleRecovery(topology)) return "Cycles";
     const recovery = access.capabilities.runGraphOperations && readRoutingRecovery(topology);
     if (!recovery) return "Inspection";
+    if ("deadLetterCoverage" in recovery) return DEAD_LETTER_TAB;
     return "routingKey" in recovery ? COVERAGE_TAB : "Routing expectation";
   });
   const [controlsOpen, setControlsOpen] = useState(
@@ -336,6 +340,7 @@ export function TopologyExplorer({
   const [coverageFilters, setCoverageFilters] = useState<RoutingCoverageFilters>({
     search: "", vhost: null, status: null, offset: 0,
   });
+  const [deadLetterOffset, setDeadLetterOffset] = useState(0);
   const [routingBatch, setRoutingBatch] = useState<RoutingBatchDraft>(() => {
     const recovered = routingRecovery && "checks" in routingRecovery ? routingRecovery.checks : null;
     const checks = recovered ? recovered.map(routingCheckDraft) : [routingCheckDraft()];
@@ -1485,13 +1490,13 @@ export function TopologyExplorer({
 
   const drawerTabs = DRAWER_TABS.filter((tab) =>
     (tab !== "Trace" || trace !== null) &&
-    ((tab !== "Routing expectation" && tab !== COVERAGE_TAB && tab !== FINDINGS_TAB) || access.capabilities.runGraphOperations),
+    ((tab !== "Routing expectation" && tab !== COVERAGE_TAB && tab !== DEAD_LETTER_TAB && tab !== FINDINGS_TAB) || access.capabilities.runGraphOperations),
   );
-  const routingCancellation = routing.coverage.canCancel && (!drawerOpen || drawerTab !== COVERAGE_TAB)
-    ? { label: "Cancel exchange coverage", cancel: routing.coverage.cancel }
-    : routing.canCancel && (!drawerOpen || drawerTab !== "Routing expectation")
-      ? { label: routing.isBatch ? "Cancel routing batch" : "Cancel routing check", cancel: routing.cancel }
-      : undefined;
+  const routingCancellation = [
+    { tab: COVERAGE_TAB, run: routing.coverage, label: "Cancel exchange coverage" },
+    { tab: DEAD_LETTER_TAB, run: routing.deadLetter, label: "Cancel dead-letter coverage" },
+    { tab: "Routing expectation", run: routing, label: routing.isBatch ? "Cancel routing batch" : "Cancel routing check" },
+  ].find(({ tab, run }) => run.canCancel && (!drawerOpen || drawerTab !== tab));
   const emptyReason =
     !trace && !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
       ? "No vhosts selected. Select at least one vhost to render resources."
@@ -1530,8 +1535,9 @@ export function TopologyExplorer({
             onShowCycles={() => openDrawer("Cycles")}
             onShowRouting={() => openDrawer("Routing expectation")}
             onShowCoverage={() => openDrawer(COVERAGE_TAB)}
+            onShowDeadLetter={() => openDrawer(DEAD_LETTER_TAB)}
             onShowFindings={() => openDrawer(FINDINGS_TAB)}
-            routingCancellation={routingCancellation}
+            routingCancellation={routingCancellation && { label: routingCancellation.label, cancel: routingCancellation.run.cancel }}
             onReturnToGraph={returnToGraph}
             sccRunStatus={
               cancellationPending &&
@@ -1917,6 +1923,24 @@ export function TopologyExplorer({
                     )}
                   </div>
                 )}
+                {access.capabilities.runGraphOperations && (
+                  <div role="tabpanel" id="panel-DeadLetterCoverage" aria-labelledby="tab-DeadLetterCoverage" hidden={drawerTab !== DEAD_LETTER_TAB}>
+                    <DeadLetterCoveragePanel
+                      onStart={() => {
+                        setDeadLetterOffset(0);
+                        routing.start({ deadLetterCoverage: true });
+                      }}
+                      run={routing.deadLetter}
+                      computeRunActive={computeRunActive}
+                      offset={deadLetterOffset}
+                      onOffsetChange={setDeadLetterOffset}
+                      resourceVisibility={resourceVisibility}
+                      onNavigateResource={navigateToGraphResource}
+                      isWorkspaceCurrent={isWorkspaceCurrent}
+                      requestErrorMessage={requestErrorMessage}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1930,6 +1954,9 @@ export function TopologyExplorer({
           </p>
           <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Exchange coverage operation status">
             {routing.coverage.statusText}
+          </p>
+          <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Dead-letter coverage operation status">
+            {routing.deadLetter.statusText}
           </p>
         </>
       )}

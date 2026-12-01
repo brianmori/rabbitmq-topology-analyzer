@@ -21,6 +21,8 @@ import type {
   CyclePageOptions,
   CycleRunResponse,
   CycleSearchMode,
+  DeadLetterCoveragePage,
+  DeadLetterCoverageRunResponse,
   NamedRoutingSelection,
   RoutingBatchRunResponse,
   RoutingCoverageFilters,
@@ -601,17 +603,18 @@ export async function cancelCycleRun(
   return response.json() as Promise<CycleRunResponse>;
 }
 
-type RoutingRun = RoutingRunResponse | RoutingBatchRunResponse | RoutingCoverageRunResponse;
+type RoutingRun = RoutingRunResponse | RoutingBatchRunResponse | RoutingCoverageRunResponse | DeadLetterCoverageRunResponse;
 
 /** Starts or idempotently replays a routing job on the full snapshot. */
 export async function startRoutingRun(
   snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
-  parameters: RoutingSelection | { checks: ReadonlyArray<NamedRoutingSelection> } | { routingKey: string | null },
+  parameters: RoutingSelection | { checks: ReadonlyArray<NamedRoutingSelection> } | { routingKey: string | null } | null,
   idempotencyKey: string,
   signal: AbortSignal,
 ): Promise<RoutingRun> {
   const { source, analysisId, snapshotRevision } = snapshot;
-  const path = "checks" in parameters ? "/api/routing-runs/batch"
+  const path = parameters === null ? "/api/routing-runs/dead-letter-coverage"
+    : "checks" in parameters ? "/api/routing-runs/batch"
     : "originNodeId" in parameters ? "/api/routing-runs" : "/api/routing-runs/coverage";
   const response = await apiFetch(path, {
     method: "POST",
@@ -662,6 +665,23 @@ export async function fetchRoutingCoveragePage(
   );
   if (!response.ok) throw await apiError(response, "routing_coverage_page_unavailable");
   return response.json() as Promise<RoutingCoveragePage>;
+}
+
+/** Reads one retained page of dead-letter evidence in SDK order. */
+export async function fetchDeadLetterCoveragePage(
+  runId: string,
+  snapshotRevision: string,
+  offset: number,
+  signal: AbortSignal,
+): Promise<DeadLetterCoveragePage> {
+  const query = new URLSearchParams({ snapshot_revision: snapshotRevision, offset: String(offset), limit: "20" });
+  const response = await apiFetch(
+    `/api/routing-runs/${encodeURIComponent(runId)}/queues?${query}`,
+    { signal },
+    { ownerScoped: true },
+  );
+  if (!response.ok) throw await apiError(response, "dead_letter_coverage_page_unavailable");
+  return response.json() as Promise<DeadLetterCoveragePage>;
 }
 
 /** Reads one bounded summary page without starting or recomputing SDK work. */

@@ -18,6 +18,7 @@ interface ExplorerSidebarProps {
   onShowCycles: () => void;
   onShowRouting: () => void;
   onShowCoverage: () => void;
+  onShowDeadLetter: () => void;
   onShowFindings: () => void;
   routingCancellation?: { label: string; cancel: () => void };
   onReturnToGraph: () => void;
@@ -69,6 +70,7 @@ export function ExplorerSidebar({
   onShowCycles,
   onShowRouting,
   onShowCoverage,
+  onShowDeadLetter,
   onShowFindings,
   routingCancellation,
   onReturnToGraph,
@@ -322,6 +324,7 @@ export function ExplorerSidebar({
             )}
             <button type="button" onClick={onShowRouting}>Check a routing expectation</button>
             <button type="button" onClick={onShowCoverage}>Explore exchange routing coverage</button>
+            <button type="button" onClick={onShowDeadLetter}>Review dead-letter coverage</button>
             <button type="button" onClick={onShowFindings}>Review topology findings</button>
             {routingCancellation && (
               <button type="button" className="secondary-button" onClick={routingCancellation.cancel}>

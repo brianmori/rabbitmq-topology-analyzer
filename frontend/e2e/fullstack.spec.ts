@@ -51,6 +51,50 @@ function horizontalGraphCenterOffset(card: Element): number {
   return Math.abs(resource.left + resource.width / 2 - graph.left - graph.width / 2);
 }
 
+test("reviews SDK dead-letter evidence and reveals captured queues", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:routing-dead-letter");
+  await layoutReady(page);
+  const queues = page.getByRole("checkbox", { name: "Queues ▤" });
+  await queues.uncheck();
+  await page.getByRole("button", { name: "Review dead-letter coverage" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Dead-letter coverage" });
+  await panel.getByRole("button", { name: "Run dead-letter coverage" }).click();
+  await expect(panel.getByText("Queues 1–7 of 7")).toBeVisible();
+  const rows = panel.getByRole("list", { name: "Queue dead-letter evidence" }).locator(":scope > li");
+  function row(queue: string) {
+    return rows.filter({ has: page.getByText(`Evidence for ${queue} · vhost /`, { exact: true }) });
+  }
+  await expect(row("dead-target")).toContainText("No dead-letter exchange configured");
+  await expect(row("missing-source")).toContainText("Dead-letter exchange missing from capture");
+  await expect(row("unmatched-source")).toContainText("No matching destination");
+  await expect(row("stream-source")).toContainText("Inapplicable to stream queues");
+  const unknown = row("unknown-source");
+  await expect(unknown).toContainText("Routing undetermined");
+  await unknown.locator("summary").click();
+  await expect(unknown.getByText("Original message routing keys (no override)")).toBeVisible();
+  await expect(unknown.getByText(/Original message routing keys or a binding key are unavailable/)).toBeVisible();
+  const partial = row("partial-source");
+  await partial.locator("summary").click();
+  await expect(partial.getByText("Not captured", { exact: true })).toBeVisible();
+  await expect(partial.getByText("unverified-dead · vhost /", { exact: true })).toBeVisible();
+  await expect(partial.getByRole("button", { name: /unverified-dead/ })).toHaveCount(0);
+
+  const policy = row("policy-source");
+  await expect(policy).toContainText("Destination possible");
+  await policy.locator("summary").press("Enter");
+  await expect(policy.getByText("Empty key", { exact: true })).toBeVisible();
+  await expect(policy.getByRole("button", { name: "dead · vhost /", exact: true })).toBeVisible();
+  await policy.getByRole("button", { name: "Reveal dead-target · vhost /", exact: true }).press("Enter");
+  const inspector = page.getByRole("region", { name: "Resource details" });
+  await expect(inspector.getByText("dead-target", { exact: true })).toBeVisible();
+  await expect(queues).toBeChecked();
+  await page.getByRole("tab", { name: "Dead-letter coverage" }).click();
+  await expect(policy.getByText("Empty key", { exact: true })).toBeVisible();
+  await policy.getByRole("button", { name: "policy-source · vhost /", exact: true }).click();
+  await expect(inspector.getByText("policy-source", { exact: true })).toBeVisible();
+});
+
 test("loads the catalogue and runs real analyses over plain HTTP on a private hostname", async ({
   page,
   baseURL,

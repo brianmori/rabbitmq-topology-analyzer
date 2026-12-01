@@ -341,6 +341,33 @@ export interface RoutingCoveragePage {
   }>;
 }
 
+export type DeadLetterCoverageStatus = RoutingCoverageStatus | "no_dlx" | "missing_exchange" | "not_applicable";
+
+export type DeadLetterUncertainty = RoutingUncertainty | "unsupported_queue_type" | "dlx_route_not_captured";
+
+export interface DeadLetterCoverageRunResponse extends RunBase {
+  operation: "dead_letter_coverage";
+  result: { queueCount: number } | null;
+}
+
+export interface DeadLetterCoverageRow {
+  queue: RoutingResource;
+  status: DeadLetterCoverageStatus;
+  deadLetterExchange: RoutingResource | null;
+  routingKey: string | null;
+  destinations: ReadonlyArray<RoutingResource>;
+  issues: ReadonlyArray<{ resource: RoutingResource; reason: DeadLetterUncertainty }>;
+}
+
+export interface DeadLetterCoveragePage {
+  runId: string;
+  snapshotRevision: string;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<DeadLetterCoverageRow>;
+}
+
 export type CycleSort = "sdk" | "length_asc" | "length_desc";
 
 export interface CycleSummary {

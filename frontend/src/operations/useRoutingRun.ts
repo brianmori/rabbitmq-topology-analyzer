@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, requestRoutingRun, startRoutingRun } from "../api/topology";
 import { browserUuid } from "../browserUuid";
 import type {
-  NamedRoutingResult, RoutingCoverageResult, RoutingCoverageRunResponse, RoutingResult, TopologyResponse,
+  DeadLetterCoverageRunResponse, NamedRoutingResult, RoutingCoverageResult, RoutingCoverageRunResponse,
+  RoutingResult, TopologyResponse,
 } from "../types/topology";
 import { operationRecoveryInvalid, retryOperationRequest } from "./retry";
 import {
@@ -32,17 +33,25 @@ export function useRoutingRun(
   const [coverageResult, setCoverageResult] = useState<
     (RoutingCoverageRunResponse & { result: RoutingCoverageResult }) | null
   >(null);
+  const [deadLetterResult, setDeadLetterResult] = useState<
+    (DeadLetterCoverageRunResponse & { result: { queueCount: number } }) | null
+  >(null);
   const [isBatch, setIsBatch] = useState(recovery !== null && "checks" in recovery);
   const isCoverage = pending !== null && "routingKey" in pending;
+  const isDeadLetterCoverage = pending !== null && "deadLetterCoverage" in pending;
+  const isExpectation = !isCoverage && !isDeadLetterCoverage;
   const expectationLabel = isBatch ? "Routing batch" : "Routing check";
-  const label = isCoverage ? "Exchange routing coverage" : expectationLabel;
+  const label = isDeadLetterCoverage ? "Dead-letter coverage" : isCoverage ? "Exchange routing coverage" : expectationLabel;
   const [statusText, setExpectationStatus] = useState(
-    recovery && !("routingKey" in recovery) ? `Recovering ${expectationLabel.toLowerCase()}…` : "",
+    recovery && isExpectation ? `Recovering ${expectationLabel.toLowerCase()}…` : "",
   );
   const [coverageStatus, setCoverageStatus] = useState(
     recovery && "routingKey" in recovery ? "Recovering exchange routing coverage…" : "",
   );
-  const setStatusText = isCoverage ? setCoverageStatus : setExpectationStatus;
+  const [deadLetterStatus, setDeadLetterStatus] = useState(
+    isDeadLetterCoverage ? "Recovering dead-letter coverage…" : "",
+  );
+  const setStatusText = isDeadLetterCoverage ? setDeadLetterStatus : isCoverage ? setCoverageStatus : setExpectationStatus;
   const request = useRef<AbortController | null>(null);
 
   // Abort at the workspace boundary, before a late response can write recovery.
@@ -59,9 +68,11 @@ export function useRoutingRun(
       try {
         const { runId, snapshotRevision, idempotencyKey } = pending;
         const parameters = "selection" in pending ? pending.selection
-          : "checks" in pending ? { checks: pending.checks } : { routingKey: pending.routingKey };
+          : "checks" in pending ? { checks: pending.checks }
+            : "routingKey" in pending ? { routingKey: pending.routingKey } : null;
         const operation = "selection" in pending ? "routing_expectation"
-          : "checks" in pending ? "routing_expectation_batch" : "exchange_routing_coverage";
+          : "checks" in pending ? "routing_expectation_batch"
+            : "routingKey" in pending ? "exchange_routing_coverage" : "dead_letter_coverage";
         const run = await retryOperationRequest(
           () => runId
             ? requestRoutingRun(runId, snapshotRevision, cancelling ? "DELETE" : "GET", controller.signal)
@@ -104,6 +115,10 @@ export function useRoutingRun(
             setCoverageResult({ ...run, result: run.result });
             const count = run.result.exchangeCount;
             setStatusText(`Exchange routing coverage complete. ${count} ${count === 1 ? "exchange" : "exchanges"}.`);
+          } else if (run.operation === "dead_letter_coverage") {
+            setDeadLetterResult({ ...run, result: run.result });
+            const count = run.result.queueCount;
+            setStatusText(`Dead-letter coverage complete. ${count} ${count === 1 ? "queue" : "queues"}.`);
           } else {
             setResult(run.result);
             setStatusText(`Routing check complete. Verdict ${run.result.verdict}.`);
@@ -138,7 +153,10 @@ export function useRoutingRun(
     const { source, analysisId, snapshotRevision } = topology;
     const next = { source, analysisId, snapshotRevision, ...input, idempotencyKey: browserUuid(), runId: null };
     writeRoutingRecovery(next);
-    if ("routingKey" in input) {
+    if ("deadLetterCoverage" in input) {
+      setDeadLetterResult(null);
+      setDeadLetterStatus("Starting dead-letter coverage…");
+    } else if ("routingKey" in input) {
       setCoverageResult(null);
       setCoverageStatus("Starting exchange routing coverage…");
     } else {
@@ -171,10 +189,10 @@ export function useRoutingRun(
 
   return {
     active: pending !== null,
-    expectationActive: pending !== null && !isCoverage,
+    expectationActive: pending !== null && isExpectation,
     isBatch,
-    canCancel: !isCoverage && canCancel,
-    canRetry: !isCoverage && paused,
+    canCancel: isExpectation && canCancel,
+    canRetry: isExpectation && paused,
     statusText,
     announcement: uncertainty ? `${statusText} ${uncertainty}` : statusText,
     result,
@@ -187,6 +205,14 @@ export function useRoutingRun(
       canRetry: isCoverage && paused,
       statusText: coverageStatus,
       result: coverageResult,
+      cancel,
+      retry,
+    },
+    deadLetter: {
+      canCancel: isDeadLetterCoverage && canCancel,
+      canRetry: isDeadLetterCoverage && paused,
+      statusText: deadLetterStatus,
+      result: deadLetterResult,
       cancel,
       retry,
     },

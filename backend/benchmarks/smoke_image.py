@@ -85,6 +85,19 @@ def _completed_run(client: httpx2.Client, route: str, revision: str) -> httpx2.R
     raise TimeoutError("The installed SDK worker did not complete.")
 
 
+def _verify_catalogue(client: httpx2.Client, *, static: bool) -> None:
+    response = client.get("/api/analyses")
+    response.raise_for_status()
+    catalogue = response.json()
+    assert catalogue["session"] == []
+    expected_static_ids: list[str] = []
+    if static:
+        manifest = json.loads((_VERIFICATION / "definitions" / "manifest.json").read_text())
+        expected_static_ids = sorted(entry["analysisId"] for entry in manifest["analyses"])
+    actual_static_ids = [entry["analysisId"] for entry in catalogue["static"]]
+    assert actual_static_ids == expected_static_ids, (actual_static_ids, expected_static_ids)
+
+
 def _exercise_http(client: httpx2.Client, *, static: bool) -> None:
     assert client.get("/api/health/live").json() == {"status": "live"}
     frontend = client.get("/")
@@ -101,11 +114,7 @@ def _exercise_http(client: httpx2.Client, *, static: bool) -> None:
     )
     assert client.get("/api/auth/session").json()["authMode"] == "none"
     assert client.get("/api/access").json()["capabilities"]["manageUploads"] is True
-    catalogue = client.get("/api/analyses").json()
-    assert catalogue["session"] == []
-    assert [entry["analysisId"] for entry in catalogue["static"]] == (
-        ["e2e-static-cycle", "routing-fanout", "routing-policy"] if static else []
-    )
+    _verify_catalogue(client, static=static)
     with (_VERIFICATION / "definitions" / "cycle.definitions.json").open("rb") as capture:
         uploaded = client.post(
             "/api/definitions/upload",

@@ -1,0 +1,9 @@
+[
+  {"name": "policy-source", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}, "policy": "dead-letter-policy"},
+  {"name": "missing-source", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}, "policy": null},
+  {"name": "unmatched-source", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}, "policy": null},
+  {"name": "unknown-source", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}, "policy": null},
+  {"name": "partial-source", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}, "effective_policy_definition": {"dead-letter-exchange": "unverified-dead"}},
+  {"name": "stream-source", "vhost": "/", "durable": true, "auto_delete": false, "type": "stream", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "stream"}, "policy": null},
+  {"name": "dead-target", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}, "policy": null}
+]
