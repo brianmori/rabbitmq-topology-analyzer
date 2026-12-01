@@ -53,7 +53,7 @@ function horizontalGraphCenterOffset(card: Element): number {
 
 test("reviews SDK dead-letter evidence and reveals captured queues", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:dead-letter");
+  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:routing-dead-letter");
   await layoutReady(page);
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();

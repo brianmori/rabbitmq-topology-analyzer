@@ -21,7 +21,7 @@
       "clusters": [{"definitionsPath": "routing-policy.definitions.json"}]
     },
     {
-      "analysisId": "dead-letter",
+      "analysisId": "routing-dead-letter",
       "label": "Dead-letter coverage fixture",
       "clusters": [{
         "definitionsPath": "dead-letter.definitions.json",

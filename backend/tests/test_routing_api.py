@@ -366,7 +366,7 @@ def test_dead_letter_report_preserves_sdk_evidence_and_pages_by_queue(client: Te
     app.dependency_overrides[get_principal] = viewer
     try:
         owner = _headers()
-        graph = _topology(client, "dead-letter")
+        graph = _topology(client, "routing-dead-letter")
         request = _snapshot_request(graph)
         run = _completed(client, request, owner, start_path=_DEAD_LETTER)
         assert run["operation"] == "dead_letter_coverage"
