@@ -4,12 +4,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from jobs.immediate import ImmediateProcessError, run_immediate_process
-from topology.schemas import TopologyDirectReferencesQuery, TopologyTraceQuery
+from topology.schemas import (
+    TopologyDirectReferencesQuery,
+    TopologyFindingsQuery,
+    TopologyTraceQuery,
+)
 from topology.sdk_bridge import (
     DirectReferenceResourceInvalidError,
     DirectReferenceResourceNotFoundError,
     TraceResourceInvalidError,
     serialize_topology_direct_references,
+    serialize_topology_findings,
     serialize_topology_trace,
 )
 
@@ -20,9 +25,20 @@ if TYPE_CHECKING:
     from rabbitmq_management_sdk.topology import ClusterTopology
 
     from jobs.scheduler import JobScheduler
+    from topology.schemas import (
+        TopologyDirectReferencesResponse,
+        TopologyFindingsPage,
+        TopologyTraceResponse,
+    )
 
 
-type TopologyReadQuery = TopologyTraceQuery | TopologyDirectReferencesQuery
+type TopologyReadQuery = TopologyTraceQuery | TopologyDirectReferencesQuery | TopologyFindingsQuery
+
+_PROCESS_NAMES = {
+    TopologyTraceQuery: "analysis-topology-trace",
+    TopologyDirectReferencesQuery: "analysis-topology-direct-references",
+    TopologyFindingsQuery: "analysis-topology-findings",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,11 +50,14 @@ class _TopologyReadRequest:
 def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:
     """Run the SDK lookup and encode the safe response in the spawned worker."""
     try:
-        result = (
-            serialize_topology_trace(request.topology, request.query)
-            if isinstance(request.query, TopologyTraceQuery)
-            else serialize_topology_direct_references(request.topology, request.query)
-        )
+        result: TopologyTraceResponse | TopologyDirectReferencesResponse | TopologyFindingsPage
+        match request.query:
+            case TopologyTraceQuery() as query:
+                result = serialize_topology_trace(request.topology, query)
+            case TopologyDirectReferencesQuery() as query:
+                result = serialize_topology_direct_references(request.topology, query)
+            case TopologyFindingsQuery() as query:
+                result = serialize_topology_findings(request.topology, query)
         connection.send(("success", result.model_dump_json(by_alias=True).encode()))
     except TraceResourceInvalidError:
         connection.send(("invalid_trace_resource",))
@@ -65,11 +84,7 @@ async def process_topology_read(
         scheduler=scheduler,
         is_disconnected=is_disconnected,
         child_target=_read_child,
-        process_name=(
-            "analysis-topology-trace"
-            if isinstance(query, TopologyTraceQuery)
-            else "analysis-topology-direct-references"
-        ),
+        process_name=_PROCESS_NAMES[type(query)],
     )
     match message:
         case ("success", bytes(payload)):

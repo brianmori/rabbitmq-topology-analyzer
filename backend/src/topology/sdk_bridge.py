@@ -28,10 +28,14 @@ from topology.schemas import (
     TopologyDirectReferencesResponse,
     TopologyEdge,
     TopologyEdgeData,
+    TopologyEdgeFinding,
     TopologyEdgeKind,
     TopologyExport,
+    TopologyFindingKind,
+    TopologyFindingsPage,
     TopologyNode,
     TopologyNodeData,
+    TopologyNodeFinding,
     TopologyNodeKind,
     TopologyResponse,
     TopologyTraceResponse,
@@ -39,10 +43,18 @@ from topology.schemas import (
 from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+
     from rabbitmq_management_sdk.topology import ClusterTopology
 
     from core.state import AnalysisSnapshot
-    from topology.schemas import TopologyDirectReferencesQuery, TopologyTraceQuery
+    from topology.schemas import (
+        TopologyDirectReferencesQuery,
+        TopologyFinding,
+        TopologyFindingsQuery,
+        TopologyNodeFindingKind,
+        TopologyTraceQuery,
+    )
 
 
 class TraceResourceInvalidError(ValueError):
@@ -247,6 +259,69 @@ def serialize_topology_direct_references(
             )
             for reference in dependencies.references
         ),
+    )
+
+
+def _topology_findings(
+    topology: ClusterTopology, query: TopologyFindingsQuery
+) -> Iterator[TopologyFinding]:
+    auditor = ClusterAuditor.from_topology(topology)
+    vhost = query.vhost
+    if query.kind in (None, TopologyFindingKind.DANGLING_EDGE):
+        dangling = auditor.dangling_edges()
+        if dangling:
+            wire_ids = TopologyWireIds.from_topology(topology)
+            for edge in dangling:
+                if vhost is None or vhost in (edge.source.vhost, edge.target.vhost):
+                    yield TopologyEdgeFinding(edge_id=wire_ids.edge_id(edge))
+
+    checks: tuple[tuple[TopologyNodeFindingKind, Callable[[], Sequence[SdkTopologyNode]]], ...] = (
+        (TopologyFindingKind.EXCHANGE_WITHOUT_OUTGOING_ROUTE, auditor.black_hole_exchanges),
+        (
+            TopologyFindingKind.INTERNAL_EXCHANGE_WITHOUT_INCOMING_ROUTE,
+            auditor.unreachable_internal_exchanges,
+        ),
+        (
+            TopologyFindingKind.QUEUE_WITHOUT_DECLARED_INGRESS,
+            auditor.queues_without_declared_ingress,
+        ),
+        (TopologyFindingKind.SHOVEL_UNRESOLVED_VHOST, auditor.shovels_with_unresolved_vhost),
+        (
+            TopologyFindingKind.SHOVEL_UNCONFIRMED_ENDPOINT,
+            auditor.shovels_with_unconfirmed_endpoints,
+        ),
+        (TopologyFindingKind.CROSS_VHOST_SHOVEL, auditor.cross_vhost_shovels),
+    )
+    for kind, check in checks:
+        if query.kind is not None and query.kind is not kind:
+            continue
+        for node in check():
+            if (
+                vhost is None
+                or vhost == node.id.vhost
+                or (
+                    isinstance(node, SdkShovelNode)
+                    and vhost in (node.source.vhost, node.destination.vhost)
+                )
+            ):
+                yield TopologyNodeFinding(kind=kind, node_id=node_wire_id(node.id))
+
+
+def serialize_topology_findings(
+    topology: ClusterTopology, query: TopologyFindingsQuery
+) -> TopologyFindingsPage:
+    """Page the SDK findings in stable category and SDK order."""
+    items: list[TopologyFinding] = []
+    total = 0
+    for total, finding in enumerate(_topology_findings(topology, query), start=1):
+        if query.offset < total <= query.offset + query.limit:
+            items.append(finding)
+    return TopologyFindingsPage(
+        snapshot_revision=query.snapshot_revision,
+        offset=query.offset,
+        limit=query.limit,
+        total=total,
+        items=tuple(items),
     )
 
 

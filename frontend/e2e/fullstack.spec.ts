@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Response } from "@playwright/test";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
-import type { CycleDetail, CycleRunResponse, TopologyResponse } from "../src/types/topology.js";
+import type { CycleDetail, CycleRunResponse, TopologyFindingsPage, TopologyResponse } from "../src/types/topology.js";
 import { completedLayoutGeneration } from "./layout-support.js";
 
 const cyclicDefinitions = resolve(import.meta.dirname, "fixtures/static/cycle.definitions.json");
@@ -358,6 +358,66 @@ test("inspects direct references and traces other inputs on a missing endpoint",
   await expect(deadLetter).toBeVisible();
   await otherInputs.uncheck();
   await expect(deadLetter).toHaveCount(0);
+});
+
+test("navigates topology findings to exact parallel edges and shows shovel evidence", async ({ page }) => {
+  await page.goto("/");
+  const binding = { source: "entry", vhost: "orders", destination: "missing", destination_type: "queue", routing_key: "orders" };
+  const capture = {
+    vhosts: [{ name: "orders" }, { name: "archive" }],
+    queues: [{ name: "idle", vhost: "orders", durable: true, auto_delete: false,
+      arguments: { "x-queue-type": "classic" } }],
+    exchanges: [{ name: "entry", vhost: "orders", type: "topic", durable: true,
+      auto_delete: false, internal: false, arguments: {} }],
+    bindings: [
+      { ...binding, arguments: { region: "one" } },
+      { ...binding, arguments: { region: "two" } },
+    ],
+    parameters: [{ name: "ship", vhost: "orders", component: "shovel", value: {
+      "src-protocol": "amqp091", "src-uri": "amqp://outside.invalid/orders", "src-queue": "idle",
+      "dest-protocol": "amqp091", "dest-uri": ["amqp://outside.invalid/orders", "amqp://outside.invalid/archive"],
+      "dest-queue": "idle",
+    } }],
+    policies: [],
+  };
+  await page.getByRole("button", { name: "Upload capture" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await dialog.getByLabel("Analysis ID").fill("e2e-findings");
+  await dialog.getByLabel("Definitions export").setInputFiles({
+    name: "findings.definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(capture)),
+  });
+  const graphResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology"));
+  await dialog.getByRole("button", { name: "Upload capture" }).click();
+  await expect(dialog.getByText("Uploaded e2e-findings.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  const graph: TopologyResponse = await (await graphResponse).json();
+  await layoutReady(page);
+  await page.getByRole("checkbox", { name: "Queues ▤" }).uncheck();
+  await page.getByRole("button", { name: "Review topology findings" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Topology findings" });
+  const findingsResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology/findings"));
+  await panel.getByRole("button", { name: "Load findings" }).click();
+  const findings: TopologyFindingsPage = await (await findingsResponse).json();
+  expect(findings.snapshotRevision).toBe(graph.snapshotRevision);
+  await expect(panel.getByText("The default exchange can still route messages to this queue by name.")).toBeVisible();
+
+  const category = panel.getByRole("combobox", { name: "Finding category" });
+  await category.selectOption("shovel_unresolved_vhost");
+  await expect(panel.getByText("Source vhost orders · locality unconfirmed. Destination vhost unresolved · locality unconfirmed.")).toBeVisible();
+  await category.selectOption("dangling_edge");
+  const list = panel.getByRole("list", { name: "Topology findings" });
+  const parallel = graph.edges.filter((edge) => edge.type === "binding");
+  expect(parallel).toHaveLength(2);
+  expect(parallel[0].id).not.toBe(parallel[1].id);
+  const second = list.getByRole("button", { name: new RegExp(`^Reveal binding ${parallel[1].id}.*MISSING queue missing`) });
+  await second.press("Enter");
+  const details = page.getByRole("region", { name: "Relationship details" });
+  await expect(details.getByText(parallel[1].id, { exact: true })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Queues ▤" })).toBeChecked();
+  await layoutReady(page);
+  await page.getByRole("tab", { name: "Topology findings" }).click();
+  await list.getByRole("button", { name: new RegExp(`^binding ${parallel[0].id} `) }).click();
+  await expect(details.getByText(parallel[0].id, { exact: true })).toBeVisible();
 });
 
 test("downloads the full SDK topology even when graph filters hide every resource", async ({ page }, testInfo) => {

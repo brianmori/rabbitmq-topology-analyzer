@@ -75,6 +75,7 @@ import type { ResourceVisibility } from "./ResourceNavigation";
 import { RoutingCoveragePanel } from "./RoutingCoveragePanel";
 import { RoutingPanel } from "./RoutingPanel";
 import { SccResults } from "./SccResults";
+import { TopologyFindings } from "./TopologyFindings";
 import { TraceControls } from "./TraceControls";
 import { TraceMembership } from "./TraceMembership";
 import { TraceSummary } from "./TraceSummary";
@@ -82,12 +83,14 @@ import { relationshipEndpointDescription } from "./details";
 
 const RUN_POLL_INTERVAL_MS = 600;
 const COVERAGE_TAB = "Exchange routing coverage";
-const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB] as const;
+const FINDINGS_TAB = "Topology findings";
+const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, FINDINGS_TAB] as const;
 const FILTER_LIST = new Intl.ListFormat("en");
 type DrawerTab = (typeof DRAWER_TABS)[number];
 
 function drawerTabId(tab: DrawerTab): string {
   if (tab === "Routing expectation") return "Routing";
+  if (tab === FINDINGS_TAB) return "TopologyFindings";
   return tab === COVERAGE_TAB ? "RoutingCoverage" : tab;
 }
 
@@ -200,6 +203,7 @@ export function TopologyExplorer({
   const [selection, setSelection] = useState<GraphSelection>(null);
   const [trace, setTrace] = useState<TopologyTraceResponse | null>(null);
   const [tracePendingRoot, setTracePendingRoot] = useState<string | null>(null);
+  const [findingsPending, setFindingsPending] = useState(false);
   const [traceError, setTraceError] = useState<{ root: TopologyNode; message: string } | null>(null);
   const [expandedInputs, setExpandedInputs] = useState<ReadonlySet<string>>(new Set());
   const traceRequest = useRef<AbortController | null>(null);
@@ -259,13 +263,16 @@ export function TopologyExplorer({
     }
   }, []);
 
-  const focusResultResource = useCallback((id: string, kind: "trace" | "jump") => {
-    inspect({ kind: "node", id });
-    setResourceFocus({ kind, id });
+  const focusResultSelection = useCallback((target: NonNullable<GraphSelection>, focus: ResourceFocus) => {
+    inspect(target);
+    setResourceFocus(focus);
     const drawing = graphDrawingRef.current;
     drawing?.focus({ preventScroll: true });
     drawing?.scrollIntoView?.({ block: "nearest" });
   }, [inspect]);
+  const focusResultResource = useCallback((id: string, kind: "trace" | "jump") => {
+    focusResultSelection({ kind: "node", id }, { kind, id });
+  }, [focusResultSelection]);
   const focusTraceResource = useCallback((id: string) => focusResultResource(id, "trace"), [focusResultResource]);
 
   function focusGraph(preferFullDrawing = true) {
@@ -465,7 +472,7 @@ export function TopologyExplorer({
   const routing = useRoutingRun(topology, routingRecovery, isWorkspaceCurrent, requestErrorMessage);
   const tracePending = tracePendingRoot !== null;
   const computeRunActive =
-    tracePending ||
+    tracePending || findingsPending ||
     routing.active ||
     pendingSccRecovery !== null ||
     pendingCycleRecovery !== null ||
@@ -590,11 +597,19 @@ export function TopologyExplorer({
     () => new Map(topology.nodes.map((node) => [node.id, node])),
     [topology.nodes],
   );
+  const edgesById = useMemo(
+    () => new Map(topology.edges.map((edge) => [edge.id, edge])),
+    [topology.edges],
+  );
+  const visibleEdgeIds = useMemo(
+    () => new Set(visibleTopology.edges.map(({ id }) => id)),
+    [visibleTopology.edges],
+  );
   const selectionStillVisible =
     selection === null ||
     (selection.kind === "node"
       ? visibleNodeIds.has(selection.id)
-      : visibleTopology.edges.some((edge) => edge.id === selection.id));
+      : visibleEdgeIds.has(selection.id));
   if (!selectionStillVisible) {
     // Adjust this component's state before committing children, so hidden
     // details cannot flash or reappear when a visibility filter is cleared.
@@ -1430,24 +1445,47 @@ export function TopologyExplorer({
     return { kind: "hidden", reason: focus ? `${reason} Revealing it returns to Exploration view.` : reason };
   }
 
-  function navigateToGraphResource(id: string) {
-    const node = nodesById.get(id);
-    if (!node) return;
-    if (!visibleNodeIds.has(id)) {
-      if (trace) clearTrace();
-      if (cycleFocusActive) clearCycleFocus();
-      if (sccFocusActive) setSelectedComponentIndexes(new Set());
+  function revealGraphNodes(nodes: ReadonlyArray<TopologyNode>) {
+    if (trace) clearTrace();
+    if (cycleFocusActive) clearCycleFocus();
+    if (sccFocusActive) setSelectedComponentIndexes(new Set());
+    for (const node of nodes) {
       if (!selectedVhosts.has(node.data.vhost)) changeVhost(node.data.vhost, true);
       if (!visibleKinds.has(node.type)) changeKind(node.type, true);
       if (node.data.kind === "exchange" && node.data.isDefault) setHideDefaultExchanges(false);
     }
+  }
+
+  function navigateToGraphResource(id: string) {
+    const node = nodesById.get(id);
+    if (!node) return;
+    if (!visibleNodeIds.has(id)) revealGraphNodes([node]);
     setSearchCentering("paused");
     focusResultResource(id, "jump");
   }
 
+  function edgeVisibility(id: string): ResourceVisibility {
+    if (visibleEdgeIds.has(id)) return { kind: "visible" };
+    if (!edgesById.has(id)) return { kind: "unavailable" };
+    return {
+      kind: "hidden",
+      reason: "Hidden by graph filters or focus. Revealing it shows both endpoints in Exploration view.",
+    };
+  }
+
+  function navigateToGraphEdge(id: string) {
+    const edge = edgesById.get(id);
+    const source = edge && nodesById.get(edge.source);
+    const target = edge && nodesById.get(edge.target);
+    if (!source || !target) return;
+    if (!visibleEdgeIds.has(id)) revealGraphNodes([source, target]);
+    setSearchCentering("paused");
+    focusResultSelection({ kind: "edge", id }, { kind: "jump", id: source.id, relatedNodeId: target.id });
+  }
+
   const drawerTabs = DRAWER_TABS.filter((tab) =>
     (tab !== "Trace" || trace !== null) &&
-    ((tab !== "Routing expectation" && tab !== COVERAGE_TAB) || access.capabilities.runGraphOperations),
+    ((tab !== "Routing expectation" && tab !== COVERAGE_TAB && tab !== FINDINGS_TAB) || access.capabilities.runGraphOperations),
   );
   const routingCancellation = routing.coverage.canCancel && (!drawerOpen || drawerTab !== COVERAGE_TAB)
     ? { label: "Cancel exchange coverage", cancel: routing.coverage.cancel }
@@ -1492,6 +1530,7 @@ export function TopologyExplorer({
             onShowCycles={() => openDrawer("Cycles")}
             onShowRouting={() => openDrawer("Routing expectation")}
             onShowCoverage={() => openDrawer(COVERAGE_TAB)}
+            onShowFindings={() => openDrawer(FINDINGS_TAB)}
             routingCancellation={routingCancellation}
             onReturnToGraph={returnToGraph}
             sccRunStatus={
@@ -1834,6 +1873,25 @@ export function TopologyExplorer({
                         onNavigateDestination={navigateToGraphResource}
                       />
                     )}
+                  </div>
+                )}
+                {access.capabilities.runGraphOperations && (
+                  <div role="tabpanel" id="panel-TopologyFindings" aria-labelledby="tab-TopologyFindings" hidden={drawerTab !== FINDINGS_TAB}>
+                    <TopologyFindings
+                      key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
+                      snapshot={topology}
+                      vhosts={vhosts}
+                      nodesById={nodesById}
+                      edgesById={edgesById}
+                      computeRunActive={computeRunActive}
+                      onPendingChange={setFindingsPending}
+                      resourceVisibility={resourceVisibility}
+                      edgeVisibility={edgeVisibility}
+                      onNavigateResource={navigateToGraphResource}
+                      onNavigateEdge={navigateToGraphEdge}
+                      requestErrorMessage={requestErrorMessage}
+                      isWorkspaceCurrent={isWorkspaceCurrent}
+                    />
                   </div>
                 )}
                 {access.capabilities.runGraphOperations && (

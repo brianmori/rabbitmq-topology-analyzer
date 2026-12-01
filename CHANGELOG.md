@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Review Topology findings for a captured snapshot. Filter missing route
+  endpoints, exchange and queue routing gaps, and shovel evidence by category
+  or vhost, then inspect the exact resource or relationship in the graph.
 - Run Exchange routing coverage for a concrete or unspecified key. Search and
   filter the paginated exchange results by vhost and status, inspect initial
   queue destinations and uncertainty, and open referenced resources in the graph.

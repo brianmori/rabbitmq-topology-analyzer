@@ -20,6 +20,8 @@ from topology.schemas import (
     TopologyDirectReferencesQuery,
     TopologyDirectReferencesResponse,
     TopologyExport,
+    TopologyFindingsPage,
+    TopologyFindingsQuery,
     TopologyQuery,
     TopologyResponse,
     TopologySnapshotQuery,
@@ -144,6 +146,16 @@ async def get_topology_direct_references(
     request: Request,
 ) -> Response:
     """Return SDK references to a queue or exchange in an exact revision."""
+    return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
+
+
+@router.get("/topology/findings", response_model=TopologyFindingsPage)
+async def get_topology_findings(
+    query: Annotated[TopologyFindingsQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return a bounded page of SDK facts on the exact snapshot."""
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 

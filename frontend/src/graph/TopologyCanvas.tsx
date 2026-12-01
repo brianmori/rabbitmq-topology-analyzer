@@ -44,7 +44,9 @@ import {
 } from "./large-drawing";
 import { LargeGraphOverview } from "./LargeGraphOverview";
 
-export type ResourceFocus = { kind: "search" | "trace" | "jump"; id: string };
+export type ResourceFocus =
+  | { kind: "search" | "trace"; id: string }
+  | { kind: "jump"; id: string; relatedNodeId?: string };
 
 interface TopologyCanvasProps {
   topology: VisibleTopology;
@@ -505,6 +507,9 @@ function CanvasInner({
       if (generation !== latestGenerationRef.current) return;
       const canvas = canvasRef.current;
       const ids = focusedResource ? [focusedResource.id] : [...searchMatchIds];
+      if (focusedResource?.kind === "jump" && focusedResource.relatedNodeId !== undefined) {
+        ids.push(focusedResource.relatedNodeId);
+      }
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (largeDrawing && canvas) {
         const items = ids.flatMap((id) => {

@@ -50,6 +50,64 @@ class TopologyDirectReferencesResponse(CamelModel):
     references: tuple[TopologyDirectReference, ...]
 
 
+class TopologyFindingKind(StrEnum):
+    """Facts returned by the selected public SDK methods."""
+
+    DANGLING_EDGE = "dangling_edge"
+    EXCHANGE_WITHOUT_OUTGOING_ROUTE = "exchange_without_outgoing_route"
+    INTERNAL_EXCHANGE_WITHOUT_INCOMING_ROUTE = "internal_exchange_without_incoming_route"
+    QUEUE_WITHOUT_DECLARED_INGRESS = "queue_without_declared_ingress"
+    SHOVEL_UNRESOLVED_VHOST = "shovel_unresolved_vhost"
+    SHOVEL_UNCONFIRMED_ENDPOINT = "shovel_unconfirmed_endpoint"
+    CROSS_VHOST_SHOVEL = "cross_vhost_shovel"
+
+
+type TopologyNodeFindingKind = Literal[
+    TopologyFindingKind.EXCHANGE_WITHOUT_OUTGOING_ROUTE,
+    TopologyFindingKind.INTERNAL_EXCHANGE_WITHOUT_INCOMING_ROUTE,
+    TopologyFindingKind.QUEUE_WITHOUT_DECLARED_INGRESS,
+    TopologyFindingKind.SHOVEL_UNRESOLVED_VHOST,
+    TopologyFindingKind.SHOVEL_UNCONFIRMED_ENDPOINT,
+    TopologyFindingKind.CROSS_VHOST_SHOVEL,
+]
+
+
+class TopologyFindingsQuery(TopologySnapshotQuery):
+    """Select and bound a findings page for one revision."""
+
+    kind: TopologyFindingKind | None = None
+    vhost: str | None = None
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class TopologyEdgeFinding(CamelModel):
+    """One dangling relationship in the exact snapshot graph."""
+
+    kind: Literal[TopologyFindingKind.DANGLING_EDGE] = TopologyFindingKind.DANGLING_EDGE
+    edge_id: str
+
+
+class TopologyNodeFinding(CamelModel):
+    """One finding and the affected resource in the exact graph."""
+
+    kind: TopologyNodeFindingKind
+    node_id: str
+
+
+type TopologyFinding = TopologyEdgeFinding | TopologyNodeFinding
+
+
+class TopologyFindingsPage(CamelModel):
+    """Bounded findings. Display evidence already lives in the safe graph."""
+
+    snapshot_revision: str
+    offset: int
+    limit: int
+    total: int
+    items: tuple[TopologyFinding, ...]
+
+
 type TraceDirection = Literal["downstream", "upstream", "both"]
 
 

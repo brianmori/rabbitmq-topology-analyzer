@@ -536,6 +536,134 @@ def test_direct_references_enforce_viewer_ownership_and_exact_revision(
     assert forbidden.status_code == 403
 
 
+def test_topology_findings_page_preserves_sdk_facts_and_exact_safe_graph_ids(
+    tmp_path: Path,
+) -> None:
+    definitions = _definitions_fixture()
+    vhosts, queues, exchanges, bindings, parameters = (
+        definitions[key] for key in ("vhosts", "queues", "exchanges", "bindings", "parameters")
+    )
+    assert isinstance(vhosts, list) and isinstance(queues, list) and isinstance(exchanges, list)
+    assert isinstance(bindings, list) and isinstance(parameters, list)
+    vhosts.append({"name": "archive"})
+    queues.append({**queues[0], "name": "idle", "arguments": {"x-queue-type": "classic"}})
+    exchanges.append({**exchanges[0], "name": "unused", "internal": True, "arguments": {}})
+    for binding in bindings:
+        binding["destination"] = "missing-queue"
+    shovel = parameters[0]
+    for name, uri in (
+        ("different-vhosts", "amqp://user:fixture-secret@outside.invalid/archive"),
+        ("ambiguous-vhost", ["amqp://outside.invalid/orders", "amqp://outside.invalid/archive"]),
+    ):
+        parameters.append({**shovel, "name": name, "value": {**shovel["value"], "dest-uri": uri}})
+
+    snapshot = _sdk_loaded_snapshot(tmp_path, definitions)
+    with TestClient(app) as client:
+        replace_static_analyses({snapshot.analysis_id: snapshot})
+        source = {"source": "static", "analysis_id": snapshot.analysis_id}
+        graph = client.get("/api/topology", params=source).json()
+        path = "/api/topology/findings"
+        query = {**source, "snapshot_revision": graph["snapshotRevision"]}
+        response = client.get(path, params=query)
+        binding_page = client.get(path, params={**query, "kind": "dangling_edge", "limit": 1})
+        next_page = client.get(
+            path, params={**query, "kind": "dangling_edge", "limit": 1, "offset": 1}
+        )
+        archive = client.get(path, params={**query, "vhost": "archive"})
+        oversized = client.get(path, params={**query, "limit": 101})
+        assert get_job_scheduler().compute_slots.leased == get_job_scheduler().run_count() == 0
+
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+    assert oversized.status_code == 422
+    result = response.json()
+    assert set(result) == {"snapshotRevision", "offset", "limit", "total", "items"}
+    assert result["snapshotRevision"] == snapshot.snapshot_revision
+    assert result["limit"] == 20 and result["total"] == len(result["items"])
+    nodes = {(node["data"]["vhost"], node["data"]["name"]): node["id"] for node in graph["nodes"]}
+    missing = nodes["orders", "missing-queue"]
+    assert missing.startswith("m1.")
+    parallel = [edge for edge in graph["edges"] if edge["target"] == missing]
+    assert len(parallel) == 2
+    assert parallel[0]["source"] == parallel[1]["source"] and parallel[0]["id"] != parallel[1]["id"]
+    dangling = [
+        {"kind": "dangling_edge", "edgeId": edge["id"]}
+        for edge in graph["edges"]
+        if (edge["source"].startswith("m1.") or edge["target"].startswith("m1."))
+    ]
+    assert binding_page.status_code == next_page.status_code == 200
+    assert binding_page.json()["total"] == next_page.json()["total"] == len(dangling)
+    assert binding_page.json()["items"] + next_page.json()["items"] == dangling[:2]
+    expected_nodes = [
+        ("exchange_without_outgoing_route", "unused"),
+        ("internal_exchange_without_incoming_route", "unused"),
+        ("queue_without_declared_ingress", "default-q"),
+        ("queue_without_declared_ingress", "idle"),
+        ("shovel_unresolved_vhost", "ambiguous-vhost"),
+        ("shovel_unconfirmed_endpoint", "ambiguous-vhost"),
+        ("shovel_unconfirmed_endpoint", "different-vhosts"),
+        ("cross_vhost_shovel", "different-vhosts"),
+    ]
+    assert result["items"] == dangling + [
+        {"kind": kind, "nodeId": nodes["orders", name]} for kind, name in expected_nodes
+    ]
+    assert archive.status_code == 200
+    assert archive.json()["total"] == 2
+    assert archive.json()["items"] == result["items"][-2:]
+
+
+def test_topology_findings_obey_viewer_ownership_revision_and_worker_capacity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
+    snapshot = replace(_sdk_loaded_snapshot(tmp_path), source=AnalysisSource.SESSION)
+    owner = OwnerContext(principal_id="findings-viewer", session_id=str(uuid4()))
+    headers = {"X-Session-Token": owner.session_id}
+    query = {
+        "source": "session",
+        "analysis_id": snapshot.analysis_id,
+        "snapshot_revision": snapshot.snapshot_revision,
+    }
+    path = "/api/topology/findings"
+
+    async def viewer() -> Principal:
+        return Principal(owner.principal_id, frozenset({AppRole.VIEWER}), AuthMode.NONE)
+
+    async def no_role() -> Principal:
+        return Principal(owner.principal_id, frozenset(), AuthMode.NONE)
+
+    with TestClient(app) as client:
+        publish_session_analysis(owner, snapshot)
+        app.dependency_overrides[get_principal] = viewer
+        assert client.get(path, params=query, headers=headers).status_code == 200
+        assert (
+            client.get(path, params=query, headers={"X-Session-Token": str(uuid4())}).status_code
+            == 404
+        )
+
+        scheduler = get_job_scheduler()
+        occupied = scheduler.try_acquire_immediate()
+        assert occupied is not None
+        try:
+            busy = client.get(path, params=query, headers=headers)
+            assert busy.status_code == 503 and busy.headers["Retry-After"] == "1"
+            replacement = replace(snapshot, snapshot_revision="sha256:" + "b" * 64)
+            publish_session_analysis(owner, replacement)
+            stale = client.get(path, params=query, headers=headers)
+            assert stale.status_code == 409
+            assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+        finally:
+            scheduler.release_immediate(occupied)
+        current = client.get(
+            path,
+            params={**query, "snapshot_revision": replacement.snapshot_revision},
+            headers=headers,
+        )
+        assert current.status_code == 200
+        assert current.json()["snapshotRevision"] == replacement.snapshot_revision
+        app.dependency_overrides[get_principal] = no_role
+        assert client.get(path, params=query, headers=headers).status_code == 403
+
+
 def test_topology_export_downloads_the_complete_safe_sdk_graph(tmp_path: Path) -> None:
     snapshot = _sdk_loaded_snapshot(tmp_path)
     query = {"source": "static", "analysis_id": snapshot.analysis_id}
