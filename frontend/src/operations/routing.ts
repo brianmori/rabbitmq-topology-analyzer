@@ -1,6 +1,6 @@
 import { browserUuid } from "../browserUuid";
 import type {
-  NamedRoutingSelection, RoutingExpectation, RoutingSelection, RoutingUncertainty, TopologyResponse,
+  NamedRoutingSelection, RoutingExpectation, RoutingResource, RoutingSelection, RoutingUncertainty, TopologyResponse,
 } from "../types/topology";
 
 const ROUTING_RECOVERY_KEY = "rabbitmq-topology-active-routing-run";
@@ -31,6 +31,15 @@ export function routingExchangeLabel(name: string): string {
     : name;
 }
 
+export function routingResourceLabel({ kind, name, vhost }: Pick<RoutingResource, "name" | "vhost" | "kind">): string {
+  return `${kind === "exchange" ? routingExchangeLabel(name) : name} · vhost ${vhost}`;
+}
+
+export function routingKeyLabel(key: string | null): string {
+  if (key === null) return "Unspecified";
+  return key === "" ? "Empty key" : JSON.stringify(key);
+}
+
 export const ROUTING_EXPECTATIONS: Record<RoutingExpectation, string> = {
   reaches_all: "Reaches every selected queue",
   reaches_any: "Reaches at least one selected queue",
@@ -54,7 +63,8 @@ export const ROUTING_UNCERTAINTY_LABELS: Record<RoutingUncertainty, string> = {
 
 export type RoutingInput =
   | { selection: RoutingSelection }
-  | { checks: ReadonlyArray<NamedRoutingSelection> };
+  | { checks: ReadonlyArray<NamedRoutingSelection> }
+  | { routingKey: string | null };
 
 export type RoutingRecovery = Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision"> & RoutingInput & {
   idempotencyKey: string;
@@ -100,7 +110,8 @@ export function readStoredRoutingRecovery(): RoutingRecovery | null {
       ("checks" in value
         ? Array.isArray(value.checks) && value.checks.length > 0 &&
           value.checks.length <= MAX_ROUTING_CHECKS && value.checks.every(isNamedRoutingSelection)
-        : "selection" in value && isRoutingSelection(value.selection))
+        : "routingKey" in value ? value.routingKey === null || typeof value.routingKey === "string"
+          : "selection" in value && isRoutingSelection(value.selection))
     ) return value as RoutingRecovery;
   } catch {
     // Malformed recovery records have no associated browser operation.

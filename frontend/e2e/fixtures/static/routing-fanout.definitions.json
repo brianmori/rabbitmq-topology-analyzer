@@ -17,6 +17,7 @@
     {"name": "publish", "vhost": "/", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
     {"name": "publish", "vhost": "other", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
     {"name": "direct-keys", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "alternate-entry", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {"alternate-exchange": "(default exchange)"}},
     {"name": "internal-origin", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": true, "arguments": {}}
   ],
   "bindings": [
@@ -25,6 +26,7 @@
     {"source": "publish", "vhost": "/", "destination": "B", "destination_type": "queue", "routing_key": "", "arguments": {}},
     {"source": "publish", "vhost": "other", "destination": "A", "destination_type": "queue", "routing_key": "", "arguments": {}},
     {"source": "direct-keys", "vhost": "/", "destination": "A", "destination_type": "queue", "routing_key": "", "arguments": {}},
-    {"source": "direct-keys", "vhost": "/", "destination": "B", "destination_type": "queue", "routing_key": "b", "arguments": {}}
+    {"source": "direct-keys", "vhost": "/", "destination": "B", "destination_type": "queue", "routing_key": "b", "arguments": {}},
+    {"source": "alternate-entry", "vhost": "/", "destination": "A", "destination_type": "queue", "routing_key": "", "arguments": {}}
   ]
 }

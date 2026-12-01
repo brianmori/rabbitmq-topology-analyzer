@@ -27,6 +27,7 @@ class OperationKind(StrEnum):
     MESSAGE_LOOP_CANDIDATES = "message_loop_candidates"
     ROUTING_EXPECTATION = "routing_expectation"
     ROUTING_EXPECTATION_BATCH = "routing_expectation_batch"
+    EXCHANGE_ROUTING_COVERAGE = "exchange_routing_coverage"
 
     @property
     def start_route_scope(self) -> OperationKind:

@@ -279,6 +279,40 @@ export interface RoutingBatchRunResponse extends RunBase {
   result: { checks: ReadonlyArray<NamedRoutingResult> } | null;
 }
 
+export type RoutingCoverageStatus = "destination_possible" | "no_destination" | "undetermined";
+
+export interface RoutingCoverageResult {
+  routingKey: string | null;
+  exchangeCount: number;
+}
+
+export interface RoutingCoverageRunResponse extends RunBase {
+  operation: "exchange_routing_coverage";
+  result: RoutingCoverageResult | null;
+}
+
+export interface RoutingCoverageFilters {
+  search: string;
+  vhost: string | null;
+  status: RoutingCoverageStatus | null;
+  offset: number;
+}
+
+export interface RoutingCoveragePage {
+  runId: string;
+  snapshotRevision: string;
+  routingKey: string | null;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<{
+    exchange: RoutingResource;
+    status: RoutingCoverageStatus;
+    destinations: ReadonlyArray<RoutingResource>;
+    issues: RoutingResult["issues"];
+  }>;
+}
+
 export type CycleSort = "sdk" | "length_asc" | "length_desc";
 
 export interface CycleSummary {

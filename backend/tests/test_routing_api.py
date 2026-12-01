@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from rabbitmq_management_sdk import ClusterAuditor
 
 import routing.router as routing_routes
+from core.security import AppRole, AuthMode, Principal, get_principal
 from jobs.models import OperationKind, ResultEnvelopeContext
 from jobs.runtime import get_job_scheduler
 from main import app
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 _CAPTURES = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
 _RUNS = "/api/routing-runs"
 _BATCH = f"{_RUNS}/batch"
+_COVERAGE = f"{_RUNS}/coverage"
 
 
 @pytest.fixture
@@ -69,6 +71,13 @@ def _request(graph: dict[str, Any], origin: str = "publish", **kwargs: Any) -> d
         "expectation": "reaches_all",
         "queueNodeIds": [_node(graph, "queue", "A")],
         **kwargs,
+    }
+
+
+def _coverage_request(graph: dict[str, Any], routing_key: str | None = None) -> dict[str, Any]:
+    return {
+        **{key: graph[key] for key in ("source", "analysisId", "snapshotRevision")},
+        "routingKey": routing_key,
     }
 
 
@@ -269,6 +278,85 @@ def test_unspecified_and_concrete_empty_key_are_distinct_and_idempotent(client: 
     assert concrete["conditionalDestinations"] == []
 
 
+def test_viewer_pages_coverage_in_sdk_order_and_filters_the_completed_result(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def viewer_principal() -> Principal:
+        return Principal("coverage-viewer", frozenset({AppRole.VIEWER}), AuthMode.BASIC)
+
+    monkeypatch.setitem(app.dependency_overrides, get_principal, viewer_principal)
+    graph = _topology(client)
+    owner = _headers()
+    request = _coverage_request(graph)
+    unspecified = _completed(client, request, owner, start_path=_COVERAGE)
+    assert unspecified["operation"] == "exchange_routing_coverage"
+    replay = client.post(_COVERAGE, json=request, headers=owner)
+    assert replay.status_code == 200
+    assert replay.json()["runId"] == unspecified["runId"]
+    conflict = client.post(_COVERAGE, json={**request, "routingKey": ""}, headers=owner)
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "idempotency_key_reused"
+
+    def page(run: dict[str, Any], **filters: Any) -> dict[str, Any]:
+        response = client.get(
+            f"{_RUNS}/{run['runId']}/exchanges",
+            params={"snapshot_revision": graph["snapshotRevision"], **filters},
+            headers=owner,
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    all_rows = page(unspecified)["items"]
+    auditor = ClusterAuditor.from_files(_CAPTURES / "routing-fanout.definitions.json")
+    expected = auditor.exchange_routing_coverage(routing_key=None)
+    assert unspecified["result"] == {"routingKey": None, "exchangeCount": len(expected)}
+    assert [row["exchange"]["nodeId"] for row in all_rows] == [
+        node_wire_id(item.exchange.id) for item in expected
+    ]
+    assert [row["status"] for row in all_rows] == [item.status.value for item in expected]
+    assert "must-not-leak" not in str(all_rows)
+
+    duplicates = [page(unspecified, search="PUBL", limit=1, offset=offset) for offset in (0, 1, 2)]
+    assert [part["total"] for part in duplicates] == [2, 2, 2]
+    assert duplicates[2]["items"] == []
+    for result, vhost in zip(duplicates[:2], ("/", "other"), strict=True):
+        (row,) = result["items"]
+        assert row["exchange"]["nodeId"] == _node(graph, "exchange", "publish", vhost)
+        assert row["exchange"]["vhost"] == vhost
+        assert row["destinations"][0]["nodeId"] == _node(graph, "queue", "A", vhost)
+    filtered = page(unspecified, search="PUBL", vhost="other", status="destination_possible")
+    assert filtered["items"] == duplicates[1]["items"]
+    assert page(unspecified, search="PUBL", vhost="other", status="undetermined")["total"] == 0
+
+    (direct,) = page(unspecified, search="direct-keys")["items"]
+    assert direct["status"] == "undetermined"
+    assert direct["destinations"] == []
+    assert direct["issues"] == [
+        {"resource": direct["exchange"], "reason": "routing_key_not_captured"}
+    ]
+    (alternate,) = page(unspecified, search="alternate-entry")["items"]
+    assert alternate["status"] == "undetermined"
+    assert alternate["destinations"] == []
+    assert [issue["reason"] for issue in alternate["issues"]] == ["routing_key_not_captured"]
+
+    owner["Idempotency-Key"] = str(uuid4())
+    empty = _completed(client, _coverage_request(graph, ""), owner, start_path=_COVERAGE)
+    assert empty["result"]["routingKey"] == ""
+    for exchange in ("direct-keys", "alternate-entry"):
+        (row,) = page(empty, search=exchange)["items"]
+        assert row["status"] == "destination_possible"
+        assert [queue["nodeId"] for queue in row["destinations"]] == [_node(graph, "queue", "A")]
+        assert row["issues"] == []
+
+    owner["Idempotency-Key"] = str(uuid4())
+    unmatched = _completed(client, _coverage_request(graph, "unbound"), owner, start_path=_COVERAGE)
+    (fallback,) = page(unmatched, search="alternate-entry")["items"]
+    assert fallback["status"] == "destination_possible"
+    assert [queue["nodeId"] for queue in fallback["destinations"]] == [_node(graph, "queue", "B")]
+    (unrouted,) = page(unmatched, search="direct-keys", status="no_destination")["items"]
+    assert unrouted["destinations"] == []
+
+
 @pytest.mark.parametrize(
     ("expectation", "verdict"),
     [
@@ -359,7 +447,7 @@ def _upload(client: TestClient, headers: dict[str, str], fixture: str) -> None:
     assert response.status_code in {200, 201}, response.text
 
 
-@pytest.mark.parametrize("start_path", [_RUNS, _BATCH])
+@pytest.mark.parametrize("start_path", [_RUNS, _BATCH, _COVERAGE])
 def test_session_revision_and_owner_isolation(client: TestClient, start_path: str) -> None:
     owner, other = _headers(), _headers()
     _upload(client, owner, "routing-fanout.definitions.json")
@@ -367,6 +455,8 @@ def test_session_revision_and_owner_isolation(client: TestClient, start_path: st
     request = _request(graph)
     if start_path == _BATCH:
         request = _batch_request(graph, {**request, "name": "Batch check"})
+    elif start_path == _COVERAGE:
+        request = _coverage_request(graph)
     assert client.post(start_path, json=request, headers=other).status_code == 404
     completed = _completed(client, request, owner, start_path=start_path)
     path = f"{_RUNS}/{completed['runId']}"
@@ -378,6 +468,14 @@ def test_session_revision_and_owner_isolation(client: TestClient, start_path: st
         )
         assert stale_running_revision.status_code == 409
         assert stale_running_revision.json()["error"]["code"] == "snapshot_revision_mismatch"
+
+    if start_path == _COVERAGE:
+        page_path = f"{path}/exchanges"
+        assert client.get(page_path, params=query, headers=other).status_code == 404
+        stale_page = client.get(
+            page_path, params={"snapshot_revision": "sha256:" + "c" * 64}, headers=owner
+        )
+        assert stale_page.json()["error"]["code"] == "snapshot_revision_mismatch"
 
     _upload(client, owner, "routing-policy.definitions.json")
     assert client.get(path, params=query, headers=owner).status_code == 404
@@ -394,20 +492,33 @@ def _wait_in_worker(
         time.sleep(0.1)
 
 
-@pytest.mark.parametrize("start_path", [_RUNS, _BATCH])
+@pytest.mark.parametrize(
+    ("start_path", "bridge"),
+    [
+        (_RUNS, "execute_routing_expectation"),
+        (_BATCH, "execute_routing_batch"),
+        (_COVERAGE, "execute_routing_coverage"),
+    ],
+)
 def test_cancel_reaps_running_worker_and_publishes_no_result(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start_path: str
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    start_path: str,
+    bridge: str,
 ) -> None:
     marker = tmp_path / "running"
     monkeypatch.setattr(
         routing_routes,
-        "execute_routing_batch" if start_path == _BATCH else "execute_routing_expectation",
+        bridge,
         partial(_wait_in_worker, marker),
     )
     graph = _topology(client)
     request = _request(graph)
     if start_path == _BATCH:
         request = _batch_request(graph, {**request, "name": "Batch check"})
+    elif start_path == _COVERAGE:
+        request = _coverage_request(graph)
     owner = _headers()
     started = client.post(start_path, json=request, headers=owner)
     assert started.status_code == 202

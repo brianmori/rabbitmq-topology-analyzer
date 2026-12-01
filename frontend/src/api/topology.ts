@@ -23,6 +23,9 @@ import type {
   CycleSearchMode,
   NamedRoutingSelection,
   RoutingBatchRunResponse,
+  RoutingCoverageFilters,
+  RoutingCoveragePage,
+  RoutingCoverageRunResponse,
   RoutingRunResponse,
   RoutingSelection,
   SccRunResponse,
@@ -574,15 +577,18 @@ export async function cancelCycleRun(
   return response.json() as Promise<CycleRunResponse>;
 }
 
-/** Starts or idempotently replays a routing check or batch on the full snapshot. */
+type RoutingRun = RoutingRunResponse | RoutingBatchRunResponse | RoutingCoverageRunResponse;
+
+/** Starts or idempotently replays a routing job on the full snapshot. */
 export async function startRoutingRun(
   snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
-  parameters: RoutingSelection | { checks: ReadonlyArray<NamedRoutingSelection> },
+  parameters: RoutingSelection | { checks: ReadonlyArray<NamedRoutingSelection> } | { routingKey: string | null },
   idempotencyKey: string,
   signal: AbortSignal,
-): Promise<RoutingRunResponse | RoutingBatchRunResponse> {
+): Promise<RoutingRun> {
   const { source, analysisId, snapshotRevision } = snapshot;
-  const path = "checks" in parameters ? "/api/routing-runs/batch" : "/api/routing-runs";
+  const path = "checks" in parameters ? "/api/routing-runs/batch"
+    : "originNodeId" in parameters ? "/api/routing-runs" : "/api/routing-runs/coverage";
   const response = await apiFetch(path, {
     method: "POST",
     signal,
@@ -590,7 +596,7 @@ export async function startRoutingRun(
     body: JSON.stringify({ source, analysisId, snapshotRevision, ...parameters }),
   }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "routing_start_failed");
-  return response.json() as Promise<RoutingRunResponse | RoutingBatchRunResponse>;
+  return response.json() as Promise<RoutingRun>;
 }
 
 /** Polls or cancels one owned routing run against its exact revision. */
@@ -599,7 +605,7 @@ export async function requestRoutingRun(
   snapshotRevision: string,
   method: "GET" | "DELETE",
   signal: AbortSignal,
-): Promise<RoutingRunResponse | RoutingBatchRunResponse> {
+): Promise<RoutingRun> {
   const query = new URLSearchParams({ snapshot_revision: snapshotRevision });
   const response = await apiFetch(
     `/api/routing-runs/${encodeURIComponent(runId)}?${query}`,
@@ -607,7 +613,31 @@ export async function requestRoutingRun(
     { ownerScoped: true },
   );
   if (!response.ok) throw await apiError(response, "routing_run_unavailable");
-  return response.json() as Promise<RoutingRunResponse | RoutingBatchRunResponse>;
+  return response.json() as Promise<RoutingRun>;
+}
+
+/** Reads a filtered page of retained exchange evidence. */
+export async function fetchRoutingCoveragePage(
+  runId: string,
+  snapshotRevision: string,
+  filters: RoutingCoverageFilters,
+  signal: AbortSignal,
+): Promise<RoutingCoveragePage> {
+  const query = new URLSearchParams({
+    snapshot_revision: snapshotRevision,
+    search: filters.search,
+    offset: String(filters.offset),
+    limit: "20",
+  });
+  if (filters.vhost !== null) query.set("vhost", filters.vhost);
+  if (filters.status !== null) query.set("status", filters.status);
+  const response = await apiFetch(
+    `/api/routing-runs/${encodeURIComponent(runId)}/exchanges?${query}`,
+    { signal },
+    { ownerScoped: true },
+  );
+  if (!response.ok) throw await apiError(response, "routing_coverage_page_unavailable");
+  return response.json() as Promise<RoutingCoveragePage>;
 }
 
 /** Reads one bounded summary page without starting or recomputing SDK work. */

@@ -16,10 +16,12 @@ import {
 } from "../test/api-fixtures";
 import { ACTIVE_SCC_RUN_STORAGE_KEY } from "../operations/scc";
 import { ACTIVE_CYCLE_RUN_STORAGE_KEY } from "../operations/cycles";
+import { readStoredRoutingRecovery, writeRoutingRecovery } from "../operations/routing";
 import type {
   CycleDetail,
   CyclePage,
   CycleRunResponse,
+  RoutingCoverageRunResponse,
   RoutingRunResponse,
   SccRunResponse,
   TopologyDirectReferencesResponse,
@@ -118,6 +120,55 @@ describe("TopologyExplorer", () => {
       await vi.advanceTimersByTimeAsync(milliseconds);
     });
   }
+
+  it("recovers exchange coverage with a concrete empty key and pages the retained result", async () => {
+    vi.useFakeTimers();
+    const { source, analysisId, snapshotRevision } = topologyFixture;
+    const run: RoutingCoverageRunResponse = {
+      ...succeededSccRunFixture,
+      operation: "exchange_routing_coverage",
+      result: { routingKey: "", exchangeCount: 21 },
+    };
+    writeRoutingRecovery({ source, analysisId, snapshotRevision, routingKey: "",
+      runId: run.runId, idempotencyKey: "test-coverage" });
+    const start = vi.spyOn(topologyApi, "startRoutingRun");
+    const poll = vi.spyOn(topologyApi, "requestRoutingRun").mockResolvedValue(run);
+    const readPage = vi.spyOn(topologyApi, "fetchRoutingCoveragePage").mockImplementation(
+      async (runId, revision, filters) => ({
+        runId, snapshotRevision: revision, routingKey: "", limit: 20,
+        offset: filters.offset, total: filters.search ? 0 : 21, items: [],
+      }),
+    );
+    const view = render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
+    try {
+      const panel = within(screen.getByRole("tabpanel", { name: "Exchange routing coverage" }));
+      expect(panel.getByLabelText("Routing key context")).toHaveValue("concrete");
+      expect(panel.getByLabelText("Routing key", { exact: true })).toHaveValue("");
+      await advance(600);
+      expect(poll).toHaveBeenCalledWith(run.runId, snapshotRevision, "GET", expect.any(AbortSignal));
+      expect(start).not.toHaveBeenCalled();
+      expect(readStoredRoutingRecovery()).toBeNull();
+      await advance(180);
+      const next = panel.getByRole("button", { name: "Next page" });
+      next.focus();
+      fireEvent.click(next);
+      await advance(180);
+      expect(readPage).toHaveBeenLastCalledWith(run.runId, snapshotRevision,
+        { search: "", offset: 20, status: null, vhost: null }, expect.any(AbortSignal));
+      expect(next).toHaveFocus();
+      expect(next).toHaveAttribute("aria-disabled", "true");
+
+      fireEvent.change(panel.getByRole("searchbox", { name: "Search exchanges" }), { target: { value: "ORDERS" } });
+      fireEvent.change(panel.getByLabelText("Result status"), { target: { value: "undetermined" } });
+      await advance(180);
+      expect(readPage).toHaveBeenLastCalledWith(run.runId, snapshotRevision,
+        { search: "ORDERS", offset: 0, status: "undetermined", vhost: null }, expect.any(AbortSignal));
+      expect(panel.getByText("No exchanges match these filters.")).toBeVisible();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
 
   it.each(["failed", "cancelled"] as const)(
     "hides the previous verdict for a %s follow-up routing check",
