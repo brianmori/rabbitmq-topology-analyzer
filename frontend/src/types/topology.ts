@@ -210,8 +210,10 @@ export interface SccRunResponse extends RunBase {
   result: { components: ReadonlyArray<SccComponent> } | null;
 }
 
+export type CycleSearchMode = "structural_cycles" | "message_loop_candidates";
+
 export interface CycleRunResponse extends RunBase {
-  operation: "structural_cycles";
+  operation: CycleSearchMode;
   result: {
     cycleCount: number;
     truncated: boolean;

@@ -20,6 +20,7 @@ import type {
   CyclePage,
   CyclePageOptions,
   CycleRunResponse,
+  CycleSearchMode,
   RoutingRunResponse,
   RoutingSelection,
   SccRunResponse,
@@ -509,7 +510,7 @@ export async function cancelSccRun(
   return response.json() as Promise<SccRunResponse>;
 }
 
-/** Starts or idempotently replays one structural-cycle analysis run. */
+/** Starts or idempotently replays one cycle search. */
 export async function startCycleRun(
   source: AnalysisSource,
   analysisId: string,
@@ -517,6 +518,7 @@ export async function startCycleRun(
   maxCycles: number,
   idempotencyKey: string,
   includeAllCrossVhost?: boolean,
+  mode?: CycleSearchMode,
 ): Promise<CycleRunResponse> {
   const response = await apiFetch(
     "/api/cycle-runs",
@@ -526,7 +528,7 @@ export async function startCycleRun(
         "Content-Type": "application/json",
         "Idempotency-Key": idempotencyKey,
       },
-      body: JSON.stringify({ source, analysisId, snapshotRevision, maxCycles, includeAllCrossVhost }),
+      body: JSON.stringify({ source, analysisId, snapshotRevision, maxCycles, includeAllCrossVhost, mode }),
     },
     { ownerScoped: true },
   );

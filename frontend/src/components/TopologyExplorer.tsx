@@ -8,7 +8,6 @@ import {
   fetchCycleRun,
   fetchSccRun,
   fetchTopologyTrace,
-  startCycleRun,
   startSccRun,
 } from "../api/topology";
 import { browserUuid } from "../browserUuid";
@@ -29,8 +28,11 @@ import {
 import {
   type ActiveCycleRunRecovery,
   clearCycleRecovery,
+  cycleRecoveryInvalid,
   readCycleRecovery,
   readStoredCycleRecovery,
+  requireMatchingCycleRun,
+  startStoredCycleRun,
   writeCycleRecovery,
 } from "../operations/cycles";
 import {
@@ -51,6 +53,7 @@ import type {
   CycleDetail,
   CyclePage,
   CycleRunResponse,
+  CycleSearchMode,
   CycleSort,
   RoutingSelection,
   SccRunResponse,
@@ -109,6 +112,7 @@ function sccStatusText(
 }
 
 function cycleRunStatusText(
+  mode: CycleSearchMode,
   starting: boolean,
   recovering: boolean,
   activeRun: CycleRunResponse | null,
@@ -116,14 +120,18 @@ function cycleRunStatusText(
   completedRun: CycleRunResponse | null,
 ): string {
   if (error) return error;
-  if (starting) return "Starting structural-cycle analysis…";
-  if (recovering) return "Recovering active structural-cycle analysis…";
+  const isCandidate = mode === "message_loop_candidates";
+  const search = isCandidate ? "message-loop candidate search" : "structural-cycle analysis";
+  if (starting) return `Starting ${search}…`;
+  if (recovering) return `Recovering active ${search}…`;
   if (activeRun) {
-    return `Structural-cycle analysis ${activeRun.status}. Keep this tab open while it runs.`;
+    const label = isCandidate ? "Message-loop candidate search" : "Structural-cycle analysis";
+    return `${label} ${activeRun.status}. Keep this tab open while it runs.`;
   }
   const result = completedRun?.result;
   if (!result) return "";
-  const count = `${result.cycleCount} structural cycle${result.cycleCount === 1 ? "" : "s"} found.`;
+  const noun = isCandidate ? "message-loop candidate" : "structural cycle";
+  const count = `${result.cycleCount} ${noun}${result.cycleCount === 1 ? "" : "s"} found.`;
   if (result.crossVhostCount !== undefined) {
     const scope = `${result.crossVhostCount} cycle${result.crossVhostCount === 1 ? " spans" : "s span"} multiple vhosts.`;
     return `${count} ${scope}${result.truncated ? ` Single-vhost results were limited to ${result.maxCycles}.` : ""}`;
@@ -310,8 +318,14 @@ export function TopologyExplorer({
   );
   const [startingScc, setStartingScc] = useState(false);
   const [recoveringScc, setRecoveringScc] = useState(pendingSccRecovery !== null);
+  const [cycleMode, setCycleMode] = useState<CycleSearchMode>(
+    pendingCycleRecovery?.operation ?? "structural_cycles",
+  );
   const [cycleMaxCycles, setCycleMaxCycles] = useState(() =>
-    String(pendingCycleRecovery?.maxCycles ?? 20),
+    String(pendingCycleRecovery?.operation === "structural_cycles" ? pendingCycleRecovery.maxCycles : 20),
+  );
+  const [candidateMaxCycles, setCandidateMaxCycles] = useState(() =>
+    String(pendingCycleRecovery?.operation === "message_loop_candidates" ? pendingCycleRecovery.maxCycles : 20),
   );
   const [activeCycleRun, setActiveCycleRun] = useState<CycleRunResponse | null>(null);
   const [completedCycleRun, setCompletedCycleRun] = useState<CycleRunResponse | null>(null);
@@ -376,6 +390,8 @@ export function TopologyExplorer({
   const parsedMaxCycles = nonNegativeInteger(cycleMaxCycles);
   const cycleMaxCyclesError =
     parsedMaxCycles === null ? "Maximum cycles must be a non-negative integer." : null;
+  const parsedCandidateMaxCycles = nonNegativeInteger(candidateMaxCycles);
+  const candidateMode = cycleMode === "message_loop_candidates";
   const parsedMinLength = optionalPositiveInteger(cycleMinLength);
   const parsedMaxLength = optionalPositiveInteger(cycleMaxLength);
   const cycleLengthError =
@@ -647,6 +663,7 @@ export function TopologyExplorer({
     completedSccRun,
   );
   const currentCycleRunStatusText = cycleRunStatusText(
+    cycleMode,
     startingCycle,
     recoveringCycle,
     activeCycleRun,
@@ -659,6 +676,15 @@ export function TopologyExplorer({
     cyclePage,
   );
   const currentCycleDetailStatusText = cycleDetailStatusText(cycleDetailLoading, cycleDetailError);
+  const cancellableCycleRunId = activeCycleRun?.runId ?? pendingCycleRecovery?.runId;
+  const cycleCancelling = Boolean(cancellationPending && cancellationPending === cancellableCycleRunId);
+  const canRetryCycle = cycleRequestPaused && !cancellationPending;
+
+  function retryCycle() {
+    setCycleError(null);
+    setCycleRequestPaused(false);
+    if (pendingCycleRecovery) setRecoveringCycle(true);
+  }
 
   const applySccRun = useCallback(
     (run: SccRunResponse) => {
@@ -732,7 +758,7 @@ export function TopologyExplorer({
         const idempotencyKey = activeIdempotencyKey.current;
         if (idempotencyKey) {
           writeCycleRecovery({
-            operation: "structural_cycles",
+            operation: run.operation,
             source: topology.source,
             analysisId: topology.analysisId,
             snapshotRevision: topology.snapshotRevision,
@@ -765,9 +791,11 @@ export function TopologyExplorer({
         setCycleDetailError(null);
         setCycleError(null);
       } else if (run.status === "cancelled") {
-        setCycleError("Structural-cycle analysis cancelled.");
+        setCycleError(run.operation === "message_loop_candidates"
+          ? "Message-loop candidate search cancelled."
+          : "Structural-cycle analysis cancelled.");
       } else {
-        setCycleError(run.error?.message ?? "Structural-cycle analysis failed.");
+        setCycleError(run.error?.message ?? "Cycle search failed.");
       }
     },
     [topology],
@@ -911,18 +939,12 @@ export function TopologyExplorer({
     const recover = () =>
       recovery.runId
         ? fetchCycleRun(recovery.runId, topology.snapshotRevision)
-        : startCycleRun(
-            topology.source,
-            topology.analysisId,
-            topology.snapshotRevision,
-            recovery.maxCycles,
-            recovery.idempotencyKey,
-            recovery.includeAllCrossVhost,
-          );
+            .then((run) => requireMatchingCycleRun(run, recovery.operation, recovery.runId))
+        : startStoredCycleRun(recovery);
     void requestOperation(
       recover,
       lifetime,
-      () => setCycleError("Structural-cycle recovery is temporarily unavailable. Retrying…"),
+      () => setCycleError("Cycle search recovery is temporarily unavailable. Retrying…"),
       () => current,
       controller,
     )
@@ -937,7 +959,7 @@ export function TopologyExplorer({
         if (current && isRequestCurrent(lifetime)) {
           setRecoveringCycle(false);
           setStartingCycle(false);
-          if (operationRecoveryInvalid(error, recovery.runId === null)) {
+          if (cycleRecoveryInvalid(error, recovery.runId === null)) {
             cancellingRunId.current = null;
             setCancellationPending(null);
             clearCycleRecovery();
@@ -949,7 +971,7 @@ export function TopologyExplorer({
           setCycleError(
             requestErrorMessage(
               error,
-              "The active structural-cycle analysis could not be recovered.",
+              "The active cycle search could not be recovered.",
             ),
           );
         }
@@ -975,9 +997,10 @@ export function TopologyExplorer({
     const lifetime = requestLifetime.current;
     const timeout = window.setTimeout(() => {
       void requestOperation(
-        () => fetchCycleRun(activeCycleRun.runId, topology.snapshotRevision),
+        () => fetchCycleRun(activeCycleRun.runId, topology.snapshotRevision)
+          .then((run) => requireMatchingCycleRun(run, activeCycleRun.operation, activeCycleRun.runId)),
         lifetime,
-        () => setCycleError("Structural-cycle status is temporarily unavailable. Retrying…"),
+        () => setCycleError("Cycle search status is temporarily unavailable. Retrying…"),
         () => current,
         controller,
       )
@@ -986,7 +1009,7 @@ export function TopologyExplorer({
         })
         .catch((error: unknown) => {
           if (current && isRequestCurrent(lifetime)) {
-            if (operationRecoveryInvalid(error)) {
+            if (cycleRecoveryInvalid(error)) {
               clearCycleRecovery(activeCycleRun);
               activeIdempotencyKey.current = null;
               setActiveCycleRun(null);
@@ -997,7 +1020,7 @@ export function TopologyExplorer({
               setCycleRequestPaused(true);
             }
             setCycleError(
-              requestErrorMessage(error, "Structural-cycle polling stopped unexpectedly."),
+              requestErrorMessage(error, "Cycle search polling stopped unexpectedly."),
             );
           }
         });
@@ -1117,36 +1140,47 @@ export function TopologyExplorer({
     topology.snapshotRevision,
   ]);
 
-  const runCycle = useCallback(() => {
+  function changeCycleMode(mode: CycleSearchMode) {
+    if (computeRunActive || mode === cycleMode) return;
+    setCycleMode(mode);
+    currentCycleResultId.current = null;
+    setCompletedCycleRun(null);
+    setCyclePageResult(null);
+    setCycleOffset(0);
+    setCycleSort("sdk");
+    setCycleMinLength("");
+    setCycleMaxLength("");
+    setCycleError(null);
+    clearCycleFocus();
+  }
+
+  function runCycle(mode: CycleSearchMode) {
     const lifetime = requestLifetime.current;
-    if (computeRunActive || parsedMaxCycles === null || !isRequestCurrent(lifetime)) return;
+    const maxCycles = mode === "structural_cycles" ? parsedMaxCycles : parsedCandidateMaxCycles;
+    if (computeRunActive || maxCycles === null || !isRequestCurrent(lifetime)) return;
+    changeCycleMode(mode);
     const idempotencyKey = browserUuid();
     activeIdempotencyKey.current = idempotencyKey;
-    activeCycleOptions.current = { maxCycles: parsedMaxCycles, includeAllCrossVhost: true };
+    activeCycleOptions.current = {
+      maxCycles,
+      includeAllCrossVhost: mode === "structural_cycles" ? true : undefined,
+    };
     setStartingCycle(true);
     setDrawerTab("Cycles");
     setCycleError(null);
-    const recovery = {
-      operation: "structural_cycles",
+    const recovery: ActiveCycleRunRecovery = {
+      operation: mode,
       source: topology.source,
       analysisId: topology.analysisId,
       snapshotRevision: topology.snapshotRevision,
-      maxCycles: parsedMaxCycles,
-      includeAllCrossVhost: true,
+      ...activeCycleOptions.current,
       idempotencyKey,
       runId: null,
-    } as const;
+    };
     writeCycleRecovery(recovery);
     void requestOperation(
       () =>
-        startCycleRun(
-          topology.source,
-          topology.analysisId,
-          topology.snapshotRevision,
-          parsedMaxCycles,
-          idempotencyKey,
-          recovery.includeAllCrossVhost,
-        ).then((run) => {
+        startStoredCycleRun(recovery).then((run) => {
           if (isRequestCurrent(lifetime)) applyCycleRun(run);
           return run;
         }),
@@ -1155,34 +1189,28 @@ export function TopologyExplorer({
     ).catch((error: unknown) => {
       if (!isRequestCurrent(lifetime)) return;
       setStartingCycle(false);
-      if (operationRecoveryInvalid(error, true)) {
+      if (cycleRecoveryInvalid(error, true)) {
         clearCycleRecovery();
         activeIdempotencyKey.current = null;
       } else {
         setPendingCycleRecovery(recovery);
         setCycleRequestPaused(true);
       }
-      setCycleError(requestErrorMessage(error, "Structural-cycle analysis could not be started."));
+      setCycleError(requestErrorMessage(error, "Cycle search could not be started."));
     });
-  }, [
-    applyCycleRun,
-    computeRunActive,
-    requestOperation,
-    isRequestCurrent,
-    parsedMaxCycles,
-    requestErrorMessage,
-    topology,
-  ]);
+  }
 
   const stopCycle = useCallback(() => {
     const lifetime = requestLifetime.current;
-    const runId = activeCycleRun?.runId ?? pendingCycleRecovery?.runId;
+    const currentRun = activeCycleRun ?? pendingCycleRecovery;
+    const runId = currentRun?.runId;
     if (!runId || !isRequestCurrent(lifetime)) return;
     cancellingRunId.current = runId;
     setCancellationPending(runId);
     if (activeCycleRun) setActiveCycleRun({ ...activeCycleRun, status: "cancelling" });
     void requestOperation(
-      () => cancelCycleRun(runId, topology.snapshotRevision),
+      () => cancelCycleRun(runId, topology.snapshotRevision)
+        .then((run) => requireMatchingCycleRun(run, currentRun.operation, runId)),
       lifetime,
       () => setCycleError("Cancellation is temporarily unavailable. Retrying…"),
       () => cancellingRunId.current === runId,
@@ -1196,7 +1224,7 @@ export function TopologyExplorer({
         if (!isRequestCurrent(lifetime) || cancellingRunId.current !== runId) return;
         cancellingRunId.current = null;
         setCancellationPending(null);
-        if (operationRecoveryInvalid(error)) {
+        if (cycleRecoveryInvalid(error)) {
           unavailableCycleRunId.current = runId;
           setActiveCycleRun(null);
           setPendingCycleRecovery(null);
@@ -1207,7 +1235,7 @@ export function TopologyExplorer({
           setActiveCycleRun(activeCycleRun);
         }
         setCycleError(
-          requestErrorMessage(error, "Structural-cycle analysis could not be cancelled."),
+          requestErrorMessage(error, "Cycle search could not be cancelled."),
         );
       });
   }, [
@@ -1461,20 +1489,16 @@ export function TopologyExplorer({
             cycleMaxCyclesError={cycleMaxCyclesError}
             cycleMaxCyclesUnbounded={parsedMaxCycles === 0}
             cycleRunStatus={
-              cancellationPending &&
-              cancellationPending === (activeCycleRun?.runId ?? pendingCycleRecovery?.runId)
+              cycleCancelling
                 ? "cancelling"
                 : startingCycle || recoveringCycle || pendingCycleRecovery
                   ? "queued"
                   : (activeCycleRun?.status ?? completedCycleRun?.status ?? null)
             }
-            cycleCanCancel={Boolean(activeCycleRun?.runId ?? pendingCycleRecovery?.runId)}
-            cycleCanRetry={cycleRequestPaused && !cancellationPending}
-            onRetryCycle={() => {
-              setCycleError(null);
-              setCycleRequestPaused(false);
-              if (pendingCycleRecovery) setRecoveringCycle(true);
-            }}
+            candidateMode={candidateMode}
+            cycleCanCancel={Boolean(cancellableCycleRunId)}
+            cycleCanRetry={canRetryCycle}
+            onRetryCycle={retryCycle}
             computeRunActive={computeRunActive}
             onVhostChange={changeVhost}
             onAllVhostsChange={(visible) => setSelectedVhosts(new Set(visible ? vhosts : []))}
@@ -1488,7 +1512,7 @@ export function TopologyExplorer({
             onStartScc={runScc}
             onCancelScc={stopScc}
             onCycleMaxCyclesChange={setCycleMaxCycles}
-            onStartCycle={runCycle}
+            onStartCycle={() => runCycle("structural_cycles")}
             onCancelCycle={stopCycle}
           />
         </details>
@@ -1726,7 +1750,21 @@ export function TopologyExplorer({
                   hidden={drawerTab !== "Cycles"}
                 >
                   <CycleResults
-                    canRun={access.capabilities.runGraphOperations}
+                    mode={cycleMode}
+                    search={drawerTab === "Cycles" && access.capabilities.runGraphOperations ? {
+                      busy: computeRunActive,
+                      limit: candidateMode ? candidateMaxCycles : cycleMaxCycles,
+                      limitError: candidateMode
+                        ? (parsedCandidateMaxCycles === null ? "Candidate limit must be a non-negative integer." : null)
+                        : cycleMaxCyclesError,
+                      unbounded: (candidateMode ? parsedCandidateMaxCycles : parsedMaxCycles) === 0,
+                      cancelling: cycleCancelling,
+                      onModeChange: changeCycleMode,
+                      onLimitChange: candidateMode ? setCandidateMaxCycles : setCycleMaxCycles,
+                      onStart: () => runCycle(cycleMode),
+                      onCancel: cancellableCycleRunId ? stopCycle : undefined,
+                      onRetry: canRetryCycle ? retryCycle : undefined,
+                    } : null}
                     completedRun={completedCycleRun}
                     runStatusText={currentCycleRunStatusText}
                     page={cyclePage}
@@ -1798,7 +1836,7 @@ export function TopologyExplorer({
         role="status"
         aria-live="polite"
         aria-atomic="true"
-        aria-label="Structural-cycle operation status"
+        aria-label={candidateMode ? "Message-loop candidate search status" : "Structural-cycle operation status"}
       >
         {currentCycleRunStatusText}
       </p>

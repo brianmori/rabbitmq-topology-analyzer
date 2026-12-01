@@ -9,7 +9,7 @@ from rabbitmq_management_sdk import ClusterAuditor
 from core.session import OwnerContext
 from core.state import AnalysisSource
 from cycles.result_index import read_cycle_detail, read_cycle_metadata
-from cycles.sdk_bridge import execute_structural_cycles
+from cycles.sdk_bridge import execute_cycles
 from jobs.models import AnalysisRun, OperationKind, ResultEnvelopeContext, RunStatus
 from jobs.results import ResultRepository
 from topology.wire_ids import TopologyWireIds, node_wire_id
@@ -200,7 +200,7 @@ def test_cycle_bridge_preserves_sdk_order_original_indexes_and_exact_edges(
 
     run, repository = _commit_payload(
         tmp_path,
-        execute_structural_cycles(auditor.topology, context),
+        execute_cycles(auditor.topology, context),
         context,
     )
     metadata = read_cycle_metadata(run, repository)
@@ -232,13 +232,13 @@ def test_cycle_bridge_passes_bounded_and_unbounded_limits_to_sdk(tmp_path: Path)
     bounded_context = _context(1)
     bounded_run, bounded_repository = _commit_payload(
         tmp_path,
-        execute_structural_cycles(auditor.topology, bounded_context),
+        execute_cycles(auditor.topology, bounded_context),
         bounded_context,
     )
     unbounded_context = _context(0)
     unbounded_run, unbounded_repository = _commit_payload(
         tmp_path,
-        execute_structural_cycles(auditor.topology, unbounded_context),
+        execute_cycles(auditor.topology, unbounded_context),
         unbounded_context,
     )
     bounded = read_cycle_metadata(bounded_run, bounded_repository).result
@@ -265,7 +265,7 @@ def test_cycle_bridge_preserves_real_sdk_cross_vhost_shovel_cycle(tmp_path: Path
 
     run, repository = _commit_payload(
         tmp_path,
-        execute_structural_cycles(auditor.topology, context),
+        execute_cycles(auditor.topology, context),
         context,
     )
     metadata = read_cycle_metadata(run, repository)
@@ -301,7 +301,7 @@ def test_complete_cross_vhost_cycles_are_included_before_the_local_budget(
     context = _context(max_cycles, all_cross_vhost=True)
     run, repository = _commit_payload(
         tmp_path,
-        execute_structural_cycles(auditor.topology, context),
+        execute_cycles(auditor.topology, context),
         context,
     )
     metadata = read_cycle_metadata(run, repository).result

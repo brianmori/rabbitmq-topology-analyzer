@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Response } from "@playwright/test";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
-import type { TopologyResponse } from "../src/types/topology.js";
+import type { CycleDetail, CycleRunResponse, TopologyResponse } from "../src/types/topology.js";
 import { completedLayoutGeneration } from "./layout-support.js";
 
 const cyclicDefinitions = resolve(import.meta.dirname, "fixtures/static/cycle.definitions.json");
@@ -954,6 +954,66 @@ test("routes real SDK loops around every resource and the vhost title in explora
   await expectClearRoutes(page);
   await expectSeparateChannels(page);
   await page.screenshot({ path: testInfo.outputPath("loops-alternate-cycle.png") });
+});
+
+test("searches message-loop candidates and focuses exact SDK cycle paths", async ({ page }) => {
+  const fixture = async (name: string) =>
+    JSON.parse(await readFile(resolve(import.meta.dirname, "fixtures", name), "utf8"));
+  const [loops, shovels] = await Promise.all([
+    fixture("loops.definitions.json"), fixture("shovel3.definitions.json"),
+  ]);
+  for (const section of ["vhosts", "queues", "exchanges", "bindings", "parameters"]) {
+    loops[section].push(...shovels[section]);
+  }
+  await page.goto("/");
+  await page.getByRole("button", { name: "Upload capture" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await dialog.getByLabel("Analysis ID").fill("e2e-candidates");
+  await dialog.getByLabel("Definitions export").setInputFiles({
+    name: "candidates.definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(loops)),
+  });
+  await dialog.getByRole("button", { name: "Upload capture" }).click();
+  await expect(dialog.getByText("Uploaded e2e-candidates.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await layoutReady(page);
+
+  const startsCycle = (response: Response) => isApiResponse(response, "POST", "/api/cycle-runs");
+  const structuralStart = page.waitForResponse(startsCycle);
+  await page.getByRole("button", { name: "Run structural cycles" }).click();
+  const structural: CycleRunResponse = await (await structuralStart).json();
+  const summaries = page.locator(".cycle-summary-row");
+  await expect(summaries.filter({ hasText: "alternate.a" })).toBeVisible();
+
+  await page.getByRole("combobox", { name: "Cycle search mode" }).selectOption("message_loop_candidates");
+  await expect(summaries).toHaveCount(0);
+  await page.getByRole("spinbutton", { name: "Candidate limit" }).fill("2");
+  const candidateStart = page.waitForResponse(startsCycle);
+  await page.getByRole("button", { name: "Search cycles" }).click();
+  const started = await candidateStart;
+  expect(started.status()).toBe(202);
+  const candidates: CycleRunResponse = await started.json();
+  expect(candidates.operation).toBe("message_loop_candidates");
+  expect(candidates.runId).not.toBe(structural.runId);
+  await expect(page.getByRole("status", { name: "Message-loop candidate search status" })).toContainText("2 message-loop candidates found. Results were truncated");
+  await expect(summaries).toHaveCount(2);
+  await expect(summaries.filter({ hasText: "alternate.a" })).toHaveCount(0);
+
+  const details = page.getByRole("article", { name: /Cycle \d+ path/ });
+  await summaries.filter({ hasText: "dead-ae." }).click();
+  await expect(details).toContainText("dead letter edge");
+  const shovelDetailResponse = page.waitForResponse((response) =>
+    response.request().method() === "GET" &&
+    /^\/cycles\/\d+$/.test(new URL(response.url()).pathname.replace(`/api/cycle-runs/${candidates.runId}`, "")),
+  );
+  await summaries.filter({ hasText: "shovel3.ab" }).click();
+  const shovelDetail: CycleDetail = await (await shovelDetailResponse).json();
+  await expect(details).toContainText("shovel edge");
+  const canvas = page.locator(".topology-canvas");
+  await expect(canvas).toHaveAttribute("data-layout-node-count", String(shovelDetail.nodeIds.length));
+  const drawnEdges = canvas.locator(".react-flow__edge");
+  await expect(drawnEdges).toHaveCount(shovelDetail.edgeIds.length);
+  expect((await drawnEdges.evaluateAll((edges) => edges.map((edge) => edge.getAttribute("data-id")))).sort())
+    .toEqual([...shovelDetail.edgeIds].sort());
 });
 
 test("explains focused scope and restores exploration while retaining real SDK results", async ({ page }, testInfo) => {

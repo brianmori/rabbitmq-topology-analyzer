@@ -1,22 +1,27 @@
-"""Safe structural-cycle run, paging, and exact-detail schemas."""
+"""Safe cycle search, paging, and exact-detail schemas."""
 
 from datetime import datetime  # noqa: TC003 - Pydantic resolves this at runtime.
 from enum import StrEnum
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeIs
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.schemas import CamelModel
 from core.state import AnalysisSource  # noqa: TC001 - Pydantic resolves this at runtime.
-from jobs.models import (  # noqa: TC001 - Pydantic resolves these enums at runtime.
-    OperationKind,
-    RunStatus,
-)
+from jobs.models import OperationKind, RunStatus
 
 if TYPE_CHECKING:
     from typing import Self
 
 _REVISION_PATTERN = r"^sha256:[0-9a-f]{64}$"
+type CycleOperation = Literal[
+    OperationKind.STRUCTURAL_CYCLES, OperationKind.MESSAGE_LOOP_CANDIDATES
+]
+
+
+def is_cycle_operation(operation: OperationKind) -> TypeIs[CycleOperation]:
+    """Identify operations served by the cycle run routes and result index."""
+    return operation in (OperationKind.STRUCTURAL_CYCLES, OperationKind.MESSAGE_LOOP_CANDIDATES)
 
 
 class CycleSort(StrEnum):
@@ -54,8 +59,16 @@ class CycleStartRequest(CamelModel):
     source: AnalysisSource
     analysis_id: str
     snapshot_revision: str = Field(pattern=_REVISION_PATTERN)
+    mode: CycleOperation = OperationKind.STRUCTURAL_CYCLES
     max_cycles: int = Field(default=20, ge=0, strict=True)
     include_all_cross_vhost: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def validate_cross_vhost_option(self) -> Self:
+        """The candidate search uses one SDK limit across all vhosts."""
+        if self.mode is OperationKind.MESSAGE_LOOP_CANDIDATES and self.include_all_cross_vhost:
+            raise ValueError("includeAllCrossVhost is only supported in structural cycle mode")
+        return self
 
 
 class RunErrorResponse(CamelModel):
@@ -77,10 +90,10 @@ class CycleRunResult(CamelModel):
 
 
 class CycleRunResponse(CamelModel):
-    """Caller-owned structural-cycle run resource."""
+    """Caller-owned cycle run resource."""
 
     run_id: str
-    operation: Literal[OperationKind.STRUCTURAL_CYCLES]
+    operation: CycleOperation
     status: RunStatus
     source: AnalysisSource
     analysis_id: str
@@ -131,7 +144,7 @@ class StoredCycleMetadataEnvelope(CamelModel):
     """Small versioned metadata frame stored ahead of cycle indexes."""
 
     schema_version: Literal[1]
-    operation: Literal[OperationKind.STRUCTURAL_CYCLES]
+    operation: CycleOperation
     source: AnalysisSource
     analysis_id: str
     snapshot_revision: str

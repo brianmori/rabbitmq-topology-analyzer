@@ -7,6 +7,7 @@ from rabbitmq_management_sdk import ClusterAuditor
 
 from cycles.result_index import encode_cycle_result
 from cycles.schemas import StoredCycle
+from jobs.models import OperationKind
 from topology.wire_ids import TopologyWireIds, node_wire_id
 
 if TYPE_CHECKING:
@@ -68,18 +69,21 @@ def _cycles_with_all_cross_vhost(
     return cross_vhost + bounded.cycles, bounded.truncated, len(cross_vhost)
 
 
-def execute_structural_cycles(
+def execute_cycles(
     topology: ClusterTopology,
     context: ResultEnvelopeContext,
 ) -> bytes:
     """Run the public SDK cycle facade and serialize its original result index."""
     max_cycles = context.parameters.get("maxCycles")
     if isinstance(max_cycles, bool) or not isinstance(max_cycles, int) or max_cycles < 0:
-        raise ValueError("structural cycle context requires a non-negative maxCycles")
+        raise ValueError("cycle context requires a non-negative maxCycles")
 
     auditor = ClusterAuditor.from_topology(topology)
     cross_vhost_count = None
-    if context.parameters.get("includeAllCrossVhost") is True:
+    if context.operation is OperationKind.MESSAGE_LOOP_CANDIDATES:
+        result = auditor.message_loop_candidates(max_cycles=max_cycles)
+        cycles, truncated = result.cycles, result.truncated
+    elif context.parameters.get("includeAllCrossVhost") is True:
         cycles, truncated, cross_vhost_count = _cycles_with_all_cross_vhost(auditor, max_cycles)
     else:
         result = auditor.structural_cycles(max_cycles=max_cycles)

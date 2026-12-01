@@ -1,5 +1,6 @@
 import json
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -24,7 +25,6 @@ from topology.wire_ids import TopologyWireIds, node_wire_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 
 @pytest.fixture(autouse=True)
@@ -114,9 +114,11 @@ def _cycle_definitions() -> dict[str, object]:
 def _snapshot(
     tmp_path: Path,
     source: AnalysisSource = AnalysisSource.STATIC,
+    *,
+    definitions: dict[str, object] | None = None,
 ) -> tuple[state.AnalysisSnapshot, ClusterAuditor]:
     definitions_path = tmp_path / "definitions.json"
-    definitions_path.write_text(json.dumps(_cycle_definitions()), encoding="utf-8")
+    definitions_path.write_text(json.dumps(definitions or _cycle_definitions()), encoding="utf-8")
     auditor = ClusterAuditor.from_files(definitions_path=definitions_path)
     snapshot = create_analysis_snapshot(
         auditor.topology,
@@ -128,7 +130,7 @@ def _snapshot(
             snapshot_revision="sha256:" + "d" * 64,
             cluster_tags={},
             in_cluster_amqp_hosts=(),
-            vhost_count=1,
+            vhost_count=len(auditor.topology.vhosts),
         ),
     )
     return snapshot, auditor
@@ -367,6 +369,86 @@ def test_cycle_api_preserves_sdk_truncation_and_validates_all_bounds(tmp_path: P
     assert all(response.status_code == 422 for response in bad_pages)
     assert stale_page.status_code == 409, stale_page.text
     assert unknown_query_page.status_code == 422, unknown_query_page.text
+
+
+@pytest.mark.parametrize("max_cycles", [0, 2])
+def test_message_loop_candidate_runs_use_the_full_sdk_search(
+    tmp_path: Path, max_cycles: int
+) -> None:
+    fixtures = Path(__file__).resolve().parents[2] / "frontend" / "e2e" / "fixtures"
+    definitions = json.loads((fixtures / "loops.definitions.json").read_text(encoding="utf-8"))
+    shovels = json.loads((fixtures / "shovel3.definitions.json").read_text(encoding="utf-8"))
+    for section in ("vhosts", "queues", "exchanges", "bindings", "parameters"):
+        definitions[section].extend(shovels[section])
+    snapshot, auditor = _snapshot(tmp_path, definitions=definitions)
+    expected = auditor.message_loop_candidates(max_cycles=max_cycles)
+    structural = auditor.structural_cycles(max_cycles=max_cycles)
+    wire_ids = TopologyWireIds.from_topology(snapshot.topology)
+    owner_token = str(uuid4())
+    owner_headers = {"X-Session-Token": owner_token}
+    headers = {**owner_headers, "Idempotency-Key": str(uuid4())}
+    request = {**_request(snapshot, max_cycles), "mode": "message_loop_candidates"}
+    revision = {"snapshot_revision": snapshot.snapshot_revision}
+
+    with TestClient(app) as client:
+        replace_static_analyses({snapshot.analysis_id: snapshot})
+        invalid = client.post(
+            "/api/cycle-runs", json={**request, "includeAllCrossVhost": True}, headers=headers
+        )
+        assert invalid.status_code == 422
+        started = client.post("/api/cycle-runs", json=request, headers=headers)
+        assert started.status_code == 202
+        assert started.json()["operation"] == "message_loop_candidates"
+        run_id = started.json()["runId"]
+        completed = _wait_for_cycle_run(client, run_id, snapshot.snapshot_revision, owner_token)
+        assert completed["operation"] == "message_loop_candidates"
+        assert completed["status"] == "succeeded"
+        assert completed["result"] == {
+            "cycleCount": len(expected.cycles),
+            "maxCycles": max_cycles,
+            "truncated": expected.truncated,
+        }
+        assert expected.truncated is bool(max_cycles)
+
+        replay = client.post("/api/cycle-runs", json=request, headers=headers)
+        assert replay.status_code == 200
+        assert replay.json()["runId"] == run_id
+        changed_mode = client.post(
+            "/api/cycle-runs", json=_request(snapshot, max_cycles), headers=headers
+        )
+        assert changed_mode.status_code == 409
+        assert changed_mode.json()["error"]["code"] == "idempotency_key_reused"
+
+        for index, cycle in enumerate(expected.cycles):
+            page = client.get(
+                f"/api/cycle-runs/{run_id}/cycles",
+                params={**revision, "offset": index, "limit": 1},
+                headers=owner_headers,
+            )
+            assert page.status_code == 200
+            assert page.json()["total"] == len(expected.cycles)
+            assert page.json()["truncated"] is expected.truncated
+            assert [item["cycleIndex"] for item in page.json()["items"]] == [index]
+            detail = client.get(
+                f"/api/cycle-runs/{run_id}/cycles/{index}", params=revision, headers=owner_headers
+            )
+            assert detail.status_code == 200
+            assert detail.json()["nodeIds"] == [node_wire_id(node) for node in cycle.nodes]
+            assert detail.json()["edgeIds"] == [wire_ids.edge_id(edge) for edge in cycle.edges]
+
+    cycle_kinds = [{edge.kind.value for edge in cycle.edges} for cycle in expected.cycles]
+    assert any(
+        len({node.vhost for node in cycle.nodes}) == 1 and "dead_letter" in kinds
+        for cycle, kinds in zip(expected.cycles, cycle_kinds, strict=True)
+    )
+    assert any(
+        len({node.vhost for node in cycle.nodes}) > 1 and "shovel" in kinds
+        for cycle, kinds in zip(expected.cycles, cycle_kinds, strict=True)
+    )
+    assert all(kinds & {"dead_letter", "shovel"} for kinds in cycle_kinds)
+    assert any(
+        all(node.kind.value == "exchange" for node in cycle.nodes) for cycle in structural.cycles
+    )
 
 
 def test_cycle_page_and_detail_refresh_result_and_session_topology_ttls(tmp_path: Path) -> None:
