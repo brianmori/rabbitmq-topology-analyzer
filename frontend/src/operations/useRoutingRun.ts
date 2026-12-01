@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, requestRoutingRun, startRoutingRun } from "../api/topology";
 import { browserUuid } from "../browserUuid";
-import type { NamedRoutingResult, RoutingResult, TopologyResponse } from "../types/topology";
+import type {
+  NamedRoutingResult, RoutingCoverageResult, RoutingCoverageRunResponse, RoutingResult, TopologyResponse,
+} from "../types/topology";
 import { operationRecoveryInvalid, retryOperationRequest } from "./retry";
 import {
   ROUTING_OPEN_BRANCH_MESSAGE,
@@ -27,9 +29,20 @@ export function useRoutingRun(
   const [cancelling, setCancelling] = useState(false);
   const [result, setResult] = useState<RoutingResult | null>(null);
   const [batchResults, setBatchResults] = useState<ReadonlyArray<NamedRoutingResult> | null>(null);
+  const [coverageResult, setCoverageResult] = useState<
+    (RoutingCoverageRunResponse & { result: RoutingCoverageResult }) | null
+  >(null);
   const [isBatch, setIsBatch] = useState(recovery !== null && "checks" in recovery);
-  const label = isBatch ? "Routing batch" : "Routing check";
-  const [statusText, setStatusText] = useState(recovery ? `Recovering ${label.toLowerCase()}…` : "");
+  const isCoverage = pending !== null && "routingKey" in pending;
+  const expectationLabel = isBatch ? "Routing batch" : "Routing check";
+  const label = isCoverage ? "Exchange routing coverage" : expectationLabel;
+  const [statusText, setExpectationStatus] = useState(
+    recovery && !("routingKey" in recovery) ? `Recovering ${expectationLabel.toLowerCase()}…` : "",
+  );
+  const [coverageStatus, setCoverageStatus] = useState(
+    recovery && "routingKey" in recovery ? "Recovering exchange routing coverage…" : "",
+  );
+  const setStatusText = isCoverage ? setCoverageStatus : setExpectationStatus;
   const request = useRef<AbortController | null>(null);
 
   // Abort at the workspace boundary, before a late response can write recovery.
@@ -45,22 +58,26 @@ export function useRoutingRun(
     const readRun = async () => {
       try {
         const { runId, snapshotRevision, idempotencyKey } = pending;
-        const batch = "checks" in pending;
+        const parameters = "selection" in pending ? pending.selection
+          : "checks" in pending ? { checks: pending.checks } : { routingKey: pending.routingKey };
+        const operation = "selection" in pending ? "routing_expectation"
+          : "checks" in pending ? "routing_expectation_batch" : "exchange_routing_coverage";
         const run = await retryOperationRequest(
           () => runId
             ? requestRoutingRun(runId, snapshotRevision, cancelling ? "DELETE" : "GET", controller.signal)
-            : startRoutingRun(topology, batch ? { checks: pending.checks } : pending.selection,
-              idempotencyKey, controller.signal),
+            : startRoutingRun(topology, parameters, idempotencyKey, controller.signal),
           controller.signal,
           isCurrent,
           () => setStatusText(`${label} temporarily unavailable. Retrying…`),
         );
         if (!isCurrent()) return;
         if (
-          run.operation !== (batch ? "routing_expectation_batch" : "routing_expectation") ||
+          run.operation !== operation ||
           run.source !== pending.source ||
           run.analysisId !== pending.analysisId || run.snapshotRevision !== snapshotRevision ||
-          (runId && run.runId !== runId)
+          (runId && run.runId !== runId) ||
+          (run.operation === "exchange_routing_coverage" && run.result &&
+            (!("routingKey" in pending) || run.result.routingKey !== pending.routingKey))
         ) throw new ApiError(502, "invalid_routing_run", `The ${label.toLowerCase()} response did not match the request.`, null);
 
         if (isActiveRunStatus(run.status)) {
@@ -83,6 +100,10 @@ export function useRoutingRun(
             setBatchResults(run.result.checks);
             const count = run.result.checks.length;
             setStatusText(`Routing batch complete. ${count} ${count === 1 ? "check" : "checks"}.`);
+          } else if (run.operation === "exchange_routing_coverage") {
+            setCoverageResult({ ...run, result: run.result });
+            const count = run.result.exchangeCount;
+            setStatusText(`Exchange routing coverage complete. ${count} ${count === 1 ? "exchange" : "exchanges"}.`);
           } else {
             setResult(run.result);
             setStatusText(`Routing check complete. Verdict ${run.result.verdict}.`);
@@ -110,18 +131,23 @@ export function useRoutingRun(
       controller.abort();
       window.clearTimeout(timeout);
     };
-  }, [topology, pending, paused, cancelling, label, isWorkspaceCurrent, requestErrorMessage]);
+  }, [topology, pending, paused, cancelling, label, isWorkspaceCurrent, requestErrorMessage, setStatusText]);
 
   function start(input: RoutingInput) {
     if (pending || !(isWorkspaceCurrent?.() ?? true)) return;
     const { source, analysisId, snapshotRevision } = topology;
     const next = { source, analysisId, snapshotRevision, ...input, idempotencyKey: browserUuid(), runId: null };
     writeRoutingRecovery(next);
-    const batch = "checks" in input;
-    setIsBatch(batch);
-    if (batch) setBatchResults(null);
-    else setResult(null);
-    setStatusText(batch ? "Starting routing batch…" : "Starting routing check…");
+    if ("routingKey" in input) {
+      setCoverageResult(null);
+      setCoverageStatus("Starting exchange routing coverage…");
+    } else {
+      const batch = "checks" in input;
+      setIsBatch(batch);
+      if (batch) setBatchResults(null);
+      else setResult(null);
+      setExpectationStatus(batch ? "Starting routing batch…" : "Starting routing check…");
+    }
     setPending(next);
   }
 
@@ -137,21 +163,32 @@ export function useRoutingRun(
   const uncertainty = !isBatch && result?.openBranch
     ? ROUTING_OPEN_BRANCH_MESSAGE
     : firstIssue && ROUTING_UNCERTAINTY_LABELS[firstIssue.reason];
+  const canCancel = Boolean(pending?.runId) && !cancelling;
+  function retry() {
+    setStatusText(`${cancelling ? "Cancelling" : "Recovering"} ${label.toLowerCase()}…`);
+    setPaused(false);
+  }
 
   return {
     active: pending !== null,
+    expectationActive: pending !== null && !isCoverage,
     isBatch,
-    canCancel: Boolean(pending?.runId) && !cancelling,
-    canRetry: paused,
+    canCancel: !isCoverage && canCancel,
+    canRetry: !isCoverage && paused,
     statusText,
     announcement: uncertainty ? `${statusText} ${uncertainty}` : statusText,
     result,
     batchResults,
     start,
     cancel,
-    retry: () => {
-      setStatusText(`${cancelling ? "Cancelling" : "Recovering"} ${label.toLowerCase()}…`);
-      setPaused(false);
+    retry,
+    coverage: {
+      canCancel: isCoverage && canCancel,
+      canRetry: isCoverage && paused,
+      statusText: coverageStatus,
+      result: coverageResult,
+      cancel,
+      retry,
     },
   };
 }

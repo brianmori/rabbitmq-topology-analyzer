@@ -8,10 +8,12 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolve
     NodeKind,
     RoutingConditionKind,
     RoutingOriginStatus,
+    RoutingStatus,
     RoutingUncertainty,
     RoutingVerdict,
 )
 
+from core.query import SnapshotRevisionQuery
 from core.schemas import CamelModel
 from core.state import AnalysisSource  # noqa: TC001 - Pydantic resolves this at runtime.
 from jobs.models import OperationKind, RunStatus  # noqa: TC001 - Pydantic resolves these enums at runtime.
@@ -166,3 +168,91 @@ class StoredRoutingBatchEnvelope(CamelModel):
     snapshot_revision: str
     parameters: RoutingBatchParameters
     result: RoutingBatchResult
+
+
+class RoutingCoverageParameters(CamelModel):
+    """The shared routing-key context for every exchange."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    routing_key: str | None
+
+
+class RoutingCoverageStartRequest(RoutingCoverageParameters):
+    """Run exchange routing coverage for one exact snapshot."""
+
+    source: AnalysisSource
+    analysis_id: str
+    snapshot_revision: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class RoutingCoverageResult(CamelModel):
+    """Small summary for the completed run resource."""
+
+    routing_key: str | None
+    exchange_count: int = Field(ge=0)
+
+
+class RoutingCoverageRunResponse(RoutingRunBase):
+    """Caller-owned run with the submitted key and pageable result count."""
+
+    operation: Literal[OperationKind.EXCHANGE_ROUTING_COVERAGE]
+    result: RoutingCoverageResult | None
+
+
+class StoredRoutingCoverageMetadata(CamelModel):
+    """Versioned metadata preceding the retained coverage rows."""
+
+    schema_version: Literal[1]
+    operation: Literal[OperationKind.EXCHANGE_ROUTING_COVERAGE]
+    source: AnalysisSource
+    analysis_id: str
+    snapshot_revision: str
+    parameters: RoutingCoverageParameters
+    result: RoutingCoverageResult
+
+
+class RoutingCoverageExchange(CamelModel):
+    """Exchange identity and the unmodified SDK coverage status."""
+
+    exchange: RoutingResource
+    status: RoutingStatus
+
+
+class RoutingCoverageEvidence(CamelModel):
+    """The SDK's known initial destinations and uncertainty reasons."""
+
+    destinations: tuple[RoutingResource, ...]
+    issues: tuple[RoutingReason, ...]
+
+
+class RoutingCoverageRow(RoutingCoverageExchange, RoutingCoverageEvidence):
+    """One exchange and its safe evidence for the selected key."""
+
+
+class StoredRoutingCoverageRowIndex(RoutingCoverageExchange):
+    """Fields needed to match a row and skip its evidence cheaply."""
+
+    evidence_size: int = Field(gt=0)
+
+
+class RoutingCoveragePageQuery(SnapshotRevisionQuery):
+    """Filter retained results before applying the page window."""
+
+    search: str = ""
+    vhost: str | None = None
+    status: RoutingStatus | None = None
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=100)
+
+
+class RoutingCoveragePage(CamelModel):
+    """A stable page in SDK exchange order."""
+
+    run_id: str
+    snapshot_revision: str
+    routing_key: str | None
+    offset: int
+    limit: int
+    total: int
+    items: tuple[RoutingCoverageRow, ...]

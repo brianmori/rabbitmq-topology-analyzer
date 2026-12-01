@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Run Exchange routing coverage for a concrete or unspecified key. Search and
+  filter the paginated exchange results by vhost and status, inspect initial
+  queue destinations and uncertainty, and open referenced resources in the graph.
 - Run up to 20 named checks together from the Routing expectation tab.
   Review each verdict in input order and expand it to inspect destination
   evidence. The batch supports cancellation and reload recovery.

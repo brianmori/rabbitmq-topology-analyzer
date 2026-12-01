@@ -6,7 +6,8 @@ import {
   ROUTING_OPEN_BRANCH_MESSAGE,
   ROUTING_UNCERTAINTY_LABELS,
   routingCheckDraft,
-  routingExchangeLabel,
+  routingKeyLabel,
+  routingResourceLabel as resourceLabel,
   type RoutingBatchDraft,
   validRoutingCheckName,
 } from "../operations/routing";
@@ -20,6 +21,7 @@ import type {
   TopologyResponse,
 } from "../types/topology";
 import { RoutingOriginPicker } from "./RoutingOriginPicker";
+import { RoutingKeyField } from "./RoutingKeyField";
 import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
 
 const ORIGIN_STATUS_LABELS: Record<RoutingResult["originStatus"], string> = {
@@ -27,11 +29,6 @@ const ORIGIN_STATUS_LABELS: Record<RoutingResult["originStatus"], string> = {
   internal: "Internal exchange. Client publications cannot use this origin.",
   missing: "Exchange missing from the capture",
 };
-
-function resourceLabel(resource: Pick<RoutingResource, "name" | "vhost" | "kind">): string {
-  const name = resource.kind === "exchange" ? routingExchangeLabel(resource.name) : resource.name;
-  return `${name} · vhost ${resource.vhost}`;
-}
 
 function QueueList({ queues }: { queues: ReadonlyArray<RoutingResource> }) {
   return queues.length === 0 ? <p>None</p> : (
@@ -76,11 +73,7 @@ function RoutingEvidence({ result, showVerdict = true, ...navigation }: Destinat
       <dl className="details-list">
         <div><dt>Origin exchange</dt><dd>{resourceLabel(result.origin)}</dd></div>
         <div><dt>Origin status</dt><dd>{ORIGIN_STATUS_LABELS[result.originStatus]}</dd></div>
-        <div><dt>Routing key</dt><dd>{
-          result.routingKey === null ? "Unspecified"
-            : result.routingKey === "" ? "Empty key"
-              : JSON.stringify(result.routingKey)
-        }</dd></div>
+        <div><dt>Routing key</dt><dd>{routingKeyLabel(result.routingKey)}</dd></div>
         <div><dt>Submitted expectation</dt><dd>{ROUTING_EXPECTATIONS[result.expectation]}</dd></div>
       </dl>
       <div className="routing-destinations">
@@ -227,7 +220,7 @@ export function RoutingPanel({
       <p className="field-hint">Predictions from captured configuration. Each check uses the full capture.</p>
       <label className="routing-field routing-workflow">
         Routing workflow
-        <select value={batch.enabled ? "batch" : "single"} disabled={run.active}
+        <select value={batch.enabled ? "batch" : "single"} disabled={run.expectationActive}
           onChange={(event) => onBatchChange({ ...batch, enabled: event.target.value === "batch" })}>
           <option value="single">Single check</option>
           <option value="batch">Batch checks</option>
@@ -253,22 +246,8 @@ export function RoutingPanel({
             selected={origin}
             onSelect={(originNodeId) => updateSelection({ ...selection, originNodeId })}
           />
-          <label className="routing-field">
-            Routing key context
-            <select value={selection.routingKey === null ? "unspecified" : "concrete"} onChange={(event) =>
-              updateSelection({ ...selection, routingKey: event.target.value === "concrete" ? "" : null })}>
-              <option value="unspecified">Key unspecified</option>
-              <option value="concrete">Use a concrete key</option>
-            </select>
-          </label>
-          {selection.routingKey !== null && (
-            <div className="routing-field">
-              <label htmlFor="routing-key">Routing key</label>
-              <input id="routing-key" type="text" value={selection.routingKey} aria-describedby="routing-key-hint" onChange={(event) =>
-                updateSelection({ ...selection, routingKey: event.target.value })} />
-              <p id="routing-key-hint" className="routing-field-hint">Leave blank to use the empty key.</p>
-            </div>
-          )}
+          <RoutingKeyField value={selection.routingKey}
+            onChange={(routingKey) => updateSelection({ ...selection, routingKey })} />
           <label className="routing-field">
             Expectation
             <select value={selection.expectation} onChange={(event) =>

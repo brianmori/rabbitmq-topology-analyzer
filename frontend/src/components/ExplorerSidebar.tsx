@@ -17,8 +17,8 @@ interface ExplorerSidebarProps {
   onShowComponents: () => void;
   onShowCycles: () => void;
   onShowRouting: () => void;
-  onCancelRouting?: () => void;
-  routingBatchActive: boolean;
+  onShowCoverage: () => void;
+  routingCancellation?: { label: string; cancel: () => void };
   onReturnToGraph: () => void;
   sccRunStatus: RunStatus | null;
   sccCanCancel: boolean;
@@ -67,8 +67,8 @@ export function ExplorerSidebar({
   onShowComponents,
   onShowCycles,
   onShowRouting,
-  onCancelRouting,
-  routingBatchActive,
+  onShowCoverage,
+  routingCancellation,
   onReturnToGraph,
   sccRunStatus,
   sccCanCancel,
@@ -319,9 +319,10 @@ export function ExplorerSidebar({
               </button>
             )}
             <button type="button" onClick={onShowRouting}>Check a routing expectation</button>
-            {onCancelRouting && (
-              <button type="button" className="secondary-button" onClick={onCancelRouting}>
-                {routingBatchActive ? "Cancel routing batch" : "Cancel routing check"}
+            <button type="button" onClick={onShowCoverage}>Explore exchange routing coverage</button>
+            {routingCancellation && (
+              <button type="button" className="secondary-button" onClick={routingCancellation.cancel}>
+                {routingCancellation.label}
               </button>
             )}
           </div>

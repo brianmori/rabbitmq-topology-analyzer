@@ -58,6 +58,7 @@ import type {
   CycleRunResponse,
   CycleSearchMode,
   CycleSort,
+  RoutingCoverageFilters,
   RoutingSelection,
   SccRunResponse,
   TopologyNode,
@@ -71,6 +72,7 @@ import { DirectReferences } from "./DirectReferences";
 import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
 import type { ResourceVisibility } from "./ResourceNavigation";
+import { RoutingCoveragePanel } from "./RoutingCoveragePanel";
 import { RoutingPanel } from "./RoutingPanel";
 import { SccResults } from "./SccResults";
 import { TraceControls } from "./TraceControls";
@@ -79,9 +81,15 @@ import { TraceSummary } from "./TraceSummary";
 import { relationshipEndpointDescription } from "./details";
 
 const RUN_POLL_INTERVAL_MS = 600;
-const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation"] as const;
+const COVERAGE_TAB = "Exchange routing coverage";
+const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB] as const;
 const FILTER_LIST = new Intl.ListFormat("en");
 type DrawerTab = (typeof DRAWER_TABS)[number];
+
+function drawerTabId(tab: DrawerTab): string {
+  if (tab === "Routing expectation") return "Routing";
+  return tab === COVERAGE_TAB ? "RoutingCoverage" : tab;
+}
 
 function nonNegativeInteger(value: string): number | null {
   if (!/^\d+$/.test(value)) return null;
@@ -196,15 +204,13 @@ export function TopologyExplorer({
   const [expandedInputs, setExpandedInputs] = useState<ReadonlySet<string>>(new Set());
   const traceRequest = useRef<AbortController | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(true);
-  const [drawerTab, setDrawerTab] = useState<DrawerTab>(() =>
-    readSccRecovery(topology)
-      ? "Components"
-      : readCycleRecovery(topology)
-        ? "Cycles"
-        : access.capabilities.runGraphOperations && readRoutingRecovery(topology)
-          ? "Routing expectation"
-          : "Inspection",
-  );
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>(() => {
+    if (readSccRecovery(topology)) return "Components";
+    if (readCycleRecovery(topology)) return "Cycles";
+    const recovery = access.capabilities.runGraphOperations && readRoutingRecovery(topology);
+    if (!recovery) return "Inspection";
+    return "routingKey" in recovery ? COVERAGE_TAB : "Routing expectation";
+  });
   const [controlsOpen, setControlsOpen] = useState(
     () => !window.matchMedia("(max-width: 780px)").matches,
   );
@@ -317,6 +323,12 @@ export function TopologyExplorer({
   const [routingSelection, setRoutingSelection] = useState<RoutingSelection>(() =>
     routingRecovery && "selection" in routingRecovery ? routingRecovery.selection : EMPTY_ROUTING_SELECTION,
   );
+  const [coverageKey, setCoverageKey] = useState<string | null>(() =>
+    routingRecovery && "routingKey" in routingRecovery ? routingRecovery.routingKey : null,
+  );
+  const [coverageFilters, setCoverageFilters] = useState<RoutingCoverageFilters>({
+    search: "", vhost: null, status: null, offset: 0,
+  });
   const [routingBatch, setRoutingBatch] = useState<RoutingBatchDraft>(() => {
     const recovered = routingRecovery && "checks" in routingRecovery ? routingRecovery.checks : null;
     const checks = recovered ? recovered.map(routingCheckDraft) : [routingCheckDraft()];
@@ -1435,8 +1447,13 @@ export function TopologyExplorer({
 
   const drawerTabs = DRAWER_TABS.filter((tab) =>
     (tab !== "Trace" || trace !== null) &&
-    (tab !== "Routing expectation" || access.capabilities.runGraphOperations),
+    ((tab !== "Routing expectation" && tab !== COVERAGE_TAB) || access.capabilities.runGraphOperations),
   );
+  const routingCancellation = routing.coverage.canCancel && (!drawerOpen || drawerTab !== COVERAGE_TAB)
+    ? { label: "Cancel exchange coverage", cancel: routing.coverage.cancel }
+    : routing.canCancel && (!drawerOpen || drawerTab !== "Routing expectation")
+      ? { label: routing.isBatch ? "Cancel routing batch" : "Cancel routing check", cancel: routing.cancel }
+      : undefined;
   const emptyReason =
     !trace && !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
       ? "No vhosts selected. Select at least one vhost to render resources."
@@ -1474,8 +1491,8 @@ export function TopologyExplorer({
             onShowComponents={() => openDrawer("Components")}
             onShowCycles={() => openDrawer("Cycles")}
             onShowRouting={() => openDrawer("Routing expectation")}
-            onCancelRouting={routing.canCancel && (!drawerOpen || drawerTab !== "Routing expectation") ? routing.cancel : undefined}
-            routingBatchActive={routing.isBatch}
+            onShowCoverage={() => openDrawer(COVERAGE_TAB)}
+            routingCancellation={routingCancellation}
             onReturnToGraph={returnToGraph}
             sccRunStatus={
               cancellationPending &&
@@ -1663,9 +1680,9 @@ export function TopologyExplorer({
                       key={tab}
                       type="button"
                       role="tab"
-                      id={tab === "Routing expectation" ? "tab-Routing" : `tab-${tab}`}
+                      id={`tab-${drawerTabId(tab)}`}
                       aria-selected={drawerTab === tab}
-                      aria-controls={tab === "Routing expectation" ? "panel-Routing" : `panel-${tab}`}
+                      aria-controls={`panel-${drawerTabId(tab)}`}
                       tabIndex={drawerTab === tab ? 0 : -1}
                       onClick={() => setDrawerTab(tab)}
                     >
@@ -1819,6 +1836,29 @@ export function TopologyExplorer({
                     )}
                   </div>
                 )}
+                {access.capabilities.runGraphOperations && (
+                  <div role="tabpanel" id="panel-RoutingCoverage" aria-labelledby="tab-RoutingCoverage" hidden={drawerTab !== COVERAGE_TAB}>
+                    {drawerTab === COVERAGE_TAB && (
+                      <RoutingCoveragePanel
+                        routingKey={coverageKey}
+                        onKeyChange={setCoverageKey}
+                        onStart={() => {
+                          setCoverageFilters((filters) => ({ ...filters, offset: 0 }));
+                          routing.start({ routingKey: coverageKey });
+                        }}
+                        run={routing.coverage}
+                        computeRunActive={computeRunActive}
+                        vhosts={vhosts}
+                        filters={coverageFilters}
+                        onFiltersChange={setCoverageFilters}
+                        resourceVisibility={resourceVisibility}
+                        onNavigateResource={navigateToGraphResource}
+                        isWorkspaceCurrent={isWorkspaceCurrent}
+                        requestErrorMessage={requestErrorMessage}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1826,9 +1866,14 @@ export function TopologyExplorer({
       </div>
 
       {access.capabilities.runGraphOperations && (
-        <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Routing operation status">
-          {routing.announcement}
-        </p>
+        <>
+          <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Routing operation status">
+            {routing.announcement}
+          </p>
+          <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Exchange coverage operation status">
+            {routing.coverage.statusText}
+          </p>
+        </>
       )}
 
       <p

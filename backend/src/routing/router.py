@@ -1,4 +1,4 @@
-"""Viewer-authorized start, status, and cancellation for routing expectations."""
+"""Viewer-authorized routing jobs and exchange coverage pages."""
 
 from typing import TYPE_CHECKING, Annotated
 
@@ -11,9 +11,14 @@ from core.session import OwnerContext, require_owner_context
 from jobs.models import JobStart, OperationKind, RunStatus
 from jobs.routes import admit_run, owned_run, require_snapshot, validated_start_ids
 from jobs.runtime import get_job_scheduler
+from routing.coverage_index import read_routing_coverage_page, read_routing_coverage_summary
 from routing.schemas import (
     RoutingBatchRunResponse,
     RoutingBatchStartRequest,
+    RoutingCoveragePage,
+    RoutingCoveragePageQuery,
+    RoutingCoverageRunResponse,
+    RoutingCoverageStartRequest,
     RoutingResult,
     RoutingRunError,
     RoutingRunResponse,
@@ -25,6 +30,7 @@ from routing.schemas import (
 from routing.sdk_bridge import (
     InvalidRoutingSelection,
     execute_routing_batch,
+    execute_routing_coverage,
     execute_routing_expectation,
     validate_routing_selection,
 )
@@ -32,9 +38,11 @@ from routing.sdk_bridge import (
 if TYPE_CHECKING:
     from jobs.models import AnalysisRun, JobParameter
 
-router = APIRouter(tags=["routing expectations"], dependencies=[Depends(require_viewer)])
+router = APIRouter(tags=["routing"], dependencies=[Depends(require_viewer)])
 _OPERATION = OperationKind.ROUTING_EXPECTATION
 _BATCH_OPERATION = OperationKind.ROUTING_EXPECTATION_BATCH
+_COVERAGE_OPERATION = OperationKind.EXCHANGE_ROUTING_COVERAGE
+type RoutingResponse = RoutingRunResponse | RoutingBatchRunResponse | RoutingCoverageRunResponse
 
 
 def _evidence_matches(selection: RoutingSelection, result: RoutingResult) -> bool:
@@ -76,8 +84,7 @@ def _read_envelope(run: AnalysisRun) -> StoredRoutingEnvelope | StoredRoutingBat
     return envelope
 
 
-def _response_for_run(run: AnalysisRun) -> RoutingRunResponse | RoutingBatchRunResponse:
-    envelope = _read_envelope(run) if run.status is RunStatus.SUCCEEDED else None
+def _response_for_run(run: AnalysisRun) -> RoutingResponse:
     response = {
         "run_id": run.run_id,
         "operation": run.operation,
@@ -93,8 +100,23 @@ def _response_for_run(run: AnalysisRun) -> RoutingRunResponse | RoutingBatchRunR
         "error": RoutingRunError(code=run.error.code, message=run.error.message)
         if run.error
         else None,
-        "result": envelope.result if envelope else None,
     }
+    if run.operation is _COVERAGE_OPERATION:
+        if run.status is RunStatus.SUCCEEDED:
+            try:
+                response["result"] = read_routing_coverage_summary(
+                    run, get_job_scheduler().result_repository
+                )
+            except (OSError, ValueError) as exc:
+                raise HTTPException(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="The completed routing result is unavailable.",
+                ) from exc
+        else:
+            response["result"] = None
+        return RoutingCoverageRunResponse.model_validate(response)
+    envelope = _read_envelope(run) if run.status is RunStatus.SUCCEEDED else None
+    response["result"] = envelope.result if envelope else None
     if run.operation is _BATCH_OPERATION:
         return RoutingBatchRunResponse.model_validate(response)
     return RoutingRunResponse.model_validate(response)
@@ -110,20 +132,24 @@ def _selection_parameters(selection: RoutingSelection) -> dict[str, JobParameter
 
 
 def _start_run(
-    request: RoutingStartRequest | RoutingBatchStartRequest,
+    request: RoutingStartRequest | RoutingBatchStartRequest | RoutingCoverageStartRequest,
     response: Response,
     owner_context: OwnerContext,
     idempotency_key: str,
-) -> RoutingRunResponse | RoutingBatchRunResponse:
+) -> RoutingResponse:
     analysis_id, key = validated_start_ids(request.analysis_id, idempotency_key)
     snapshot = require_snapshot(
         request.source, analysis_id, request.snapshot_revision, owner_context
     )
     try:
-        if isinstance(request, RoutingBatchStartRequest):
+        parameters: dict[str, JobParameter]
+        if isinstance(request, RoutingCoverageStartRequest):
+            parameters = {"routingKey": request.routing_key}
+            operation, worker = _COVERAGE_OPERATION, execute_routing_coverage
+        elif isinstance(request, RoutingBatchStartRequest):
             for check in request.checks:
                 validate_routing_selection(snapshot.topology, check)
-            parameters: dict[str, JobParameter] = {
+            parameters = {
                 "checks": tuple(
                     {"name": check.name, **_selection_parameters(check)} for check in request.checks
                 ),
@@ -164,7 +190,7 @@ def start_routing_run(
     _query: NoQuery,
     owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
-) -> RoutingRunResponse | RoutingBatchRunResponse:
+) -> RoutingResponse:
     """Admit or replay one full-snapshot routing expectation."""
     return _start_run(request, response, owner_context, idempotency_key)
 
@@ -181,9 +207,34 @@ def start_routing_batch(
     _query: NoQuery,
     owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
-) -> RoutingRunResponse | RoutingBatchRunResponse:
+) -> RoutingResponse:
     """Admit or replay one ordered batch on the full snapshot."""
     return _start_run(request, response, owner_context, idempotency_key)
+
+
+@router.post(
+    "/routing-runs/coverage",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=RoutingCoverageRunResponse,
+)
+@blocking_route
+def start_routing_coverage(
+    request: RoutingCoverageStartRequest,
+    response: Response,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> RoutingResponse:
+    """Admit or replay coverage for every exchange in the full snapshot."""
+    return _start_run(request, response, owner_context, idempotency_key)
+
+
+def _owned_routing_run(
+    run_id: str, snapshot_revision: str, owner_context: OwnerContext
+) -> AnalysisRun:
+    return owned_run(
+        run_id, snapshot_revision, owner_context, _OPERATION, _BATCH_OPERATION, _COVERAGE_OPERATION
+    )
 
 
 @router.get("/routing-runs/{run_id}")
@@ -192,11 +243,9 @@ def get_routing_run(
     run_id: str,
     query: Annotated[SnapshotRevisionQuery, Query()],
     owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
-) -> RoutingRunResponse | RoutingBatchRunResponse:
+) -> RoutingResponse:
     """Read an owned run and renew its heartbeat or terminal retention."""
-    return _response_for_run(
-        owned_run(run_id, query.snapshot_revision, owner_context, _OPERATION, _BATCH_OPERATION)
-    )
+    return _response_for_run(_owned_routing_run(run_id, query.snapshot_revision, owner_context))
 
 
 @router.delete("/routing-runs/{run_id}")
@@ -205,12 +254,30 @@ def cancel_routing_run(
     run_id: str,
     query: Annotated[SnapshotRevisionQuery, Query()],
     owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
-) -> RoutingRunResponse | RoutingBatchRunResponse:
+) -> RoutingResponse:
     """Cancel owned work and wait for scheduler process release."""
-    current = owned_run(
-        run_id, query.snapshot_revision, owner_context, _OPERATION, _BATCH_OPERATION
-    )
+    current = _owned_routing_run(run_id, query.snapshot_revision, owner_context)
     run = get_job_scheduler().cancel_owned(current.run_id, owner_context)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Run not found.")
     return _response_for_run(run)
+
+
+@router.get("/routing-runs/{run_id}/exchanges")
+@blocking_route
+def get_routing_coverage_page(
+    run_id: str,
+    query: Annotated[RoutingCoveragePageQuery, Query()],
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+) -> RoutingCoveragePage:
+    """Page the completed result for one owned exchange coverage job."""
+    run = owned_run(run_id, query.snapshot_revision, owner_context, _COVERAGE_OPERATION)
+    if run.status is not RunStatus.SUCCEEDED:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="routing_coverage_not_succeeded")
+    try:
+        return read_routing_coverage_page(run, get_job_scheduler().result_repository, query)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The completed routing result is unavailable.",
+        ) from exc

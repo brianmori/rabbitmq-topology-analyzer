@@ -11,10 +11,14 @@ from rabbitmq_management_sdk.topology import (
 )
 
 from jobs.models import encode_result_envelope
+from routing.coverage_index import encode_routing_coverage
 from routing.schemas import (
     NamedRoutingResult,
     RoutingBatchParameters,
     RoutingBatchResult,
+    RoutingCoverageParameters,
+    RoutingCoverageResult,
+    RoutingCoverageRow,
     RoutingReason,
     RoutingResource,
     RoutingResult,
@@ -96,6 +100,28 @@ def execute_routing_batch(topology: ClusterTopology, context: ResultEnvelopeCont
     return encode_result_envelope(context, result.model_dump(mode="json", by_alias=True))
 
 
+def execute_routing_coverage(topology: ClusterTopology, context: ResultEnvelopeContext) -> bytes:
+    """Run SDK coverage once on the full snapshot and index the safe evidence."""
+    parameters = RoutingCoverageParameters.model_validate(context.parameters)
+    coverage = ClusterAuditor.from_topology(topology).exchange_routing_coverage(
+        routing_key=parameters.routing_key
+    )
+    rows = (
+        RoutingCoverageRow(
+            exchange=_resource(topology, item.exchange.id),
+            status=item.status,
+            destinations=tuple(_resource(topology, node) for node in item.destinations),
+            issues=tuple(
+                RoutingReason(resource=_resource(topology, issue.resource), reason=issue.reason)
+                for issue in item.issues
+            ),
+        )
+        for item in coverage
+    )
+    result = RoutingCoverageResult(routing_key=parameters.routing_key, exchange_count=len(coverage))
+    return encode_routing_coverage(context, result, rows)
+
+
 def _routing_contract(
     topology: ClusterTopology, selection: RoutingSelection, name: str
 ) -> RoutingContract:
@@ -105,28 +131,35 @@ def _routing_contract(
     )
 
 
-def _project_evidence(topology: ClusterTopology, evidence: RoutingContractResult) -> RoutingResult:
-    def resource(node: NodeId) -> RoutingResource:
-        return RoutingResource(
-            node_id=node_wire_id(node, is_missing=node not in topology.all_node_ids),
-            vhost=node.vhost,
-            name=node.name,
-            kind=node.kind,
-        )
+def _resource(topology: ClusterTopology, node: NodeId) -> RoutingResource:
+    return RoutingResource(
+        node_id=node_wire_id(node, is_missing=node not in topology.all_node_ids),
+        vhost=node.vhost,
+        name=node.name,
+        kind=node.kind,
+    )
 
+
+def _project_evidence(topology: ClusterTopology, evidence: RoutingContractResult) -> RoutingResult:
     (condition,) = evidence.contract.conditions
     return RoutingResult(
-        origin=resource(evidence.contract.origin),
+        origin=_resource(topology, evidence.contract.origin),
         routing_key=evidence.contract.routing_key,
         expectation=condition.kind,
-        queues=tuple(resource(node) for node in sorted(condition.queues, key=node_sort_key)),
+        queues=tuple(
+            _resource(topology, node) for node in sorted(condition.queues, key=node_sort_key)
+        ),
         verdict=evidence.verdict,
         origin_status=evidence.origin_status,
-        established_destinations=tuple(map(resource, evidence.established_destinations)),
-        conditional_destinations=tuple(map(resource, evidence.conditional_destinations)),
+        established_destinations=tuple(
+            _resource(topology, node) for node in evidence.established_destinations
+        ),
+        conditional_destinations=tuple(
+            _resource(topology, node) for node in evidence.conditional_destinations
+        ),
         open_branch=evidence.open_branch,
         issues=tuple(
-            RoutingReason(resource=resource(issue.resource), reason=issue.reason)
+            RoutingReason(resource=_resource(topology, issue.resource), reason=issue.reason)
             for issue in evidence.issues
         ),
     )

@@ -71,7 +71,8 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
         await expect(page.getByRole("button", { name: "Run cyclic components" })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Run structural cycles" })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Check a routing expectation" })).toHaveCount(0);
-        for (const operation of ["scc-runs", "cycle-runs", "routing-runs", "routing-runs/batch"]) {
+        await expect(page.getByRole("tab", { name: "Exchange routing coverage" })).toHaveCount(0);
+        for (const operation of ["scc-runs", "cycle-runs", "routing-runs", "routing-runs/batch", "routing-runs/coverage"]) {
           const denied = await context.request.post(`${basicOrigin}/api/${operation}`, {
             headers: { "X-Session-Token": randomUUID(), "Idempotency-Key": randomUUID() },
             data: {
@@ -129,6 +130,59 @@ async function chooseRoutingOrigin(panel: Locator, vhost: string, query: string,
   await panel.getByRole("combobox", { name: "Origin exchange" }).fill(query);
   await panel.getByRole("option", { name, exact: true }).click();
 }
+
+test("a Basic viewer explores exchange routing coverage and reveals an exact exchange", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    await page.getByRole("combobox", { name: "Capture" }).selectOption("static:routing-fanout");
+    const graphVhost = page.getByRole("checkbox", { name: "other", exact: true });
+    await graphVhost.uncheck();
+    await page.getByRole("button", { name: "Explore exchange routing coverage" }).click();
+    const panel = page.getByRole("tabpanel", { name: "Exchange routing coverage" });
+    const search = panel.getByRole("searchbox", { name: "Search exchanges" });
+    const run = panel.getByRole("button", { name: "Run exchange coverage" });
+    const rows = panel.getByRole("list", { name: "Exchange routing evidence" }).locator(":scope > li");
+
+    await run.click();
+    await expect(panel.getByText("Unspecified", { exact: true })).toBeVisible();
+    await search.fill("ALTERNATE-ENTRY");
+    const alternate = rows.filter({ hasText: "alternate-entry" });
+    await expect(alternate).toContainText("Undetermined");
+    await alternate.getByText("Evidence for alternate-entry · vhost /", { exact: true }).press("Enter");
+    await expect(alternate.getByText("None established")).toBeVisible();
+    await expect(alternate.getByText(/The routing key was unspecified/)).toBeVisible();
+
+    await panel.getByLabel("Routing key context").selectOption("concrete");
+    await run.click();
+    await expect(panel.getByText("Empty key", { exact: true })).toBeVisible();
+    await expect(alternate).toContainText("Destination possible");
+    await alternate.getByText("Evidence for alternate-entry · vhost /", { exact: true }).click();
+    await expect(alternate.getByRole("button", { name: "A · vhost /", exact: true })).toBeVisible();
+    await expect(alternate.getByRole("button", { name: "B · vhost /", exact: true })).toHaveCount(0);
+
+    await search.fill("PUBL");
+    await expect(rows).toHaveCount(2);
+    await panel.getByLabel("Result vhost").selectOption({ label: "other" });
+    await panel.getByLabel("Result status").selectOption("no_destination");
+    await expect(panel.getByText("No exchanges match these filters.")).toBeVisible();
+    await panel.getByLabel("Result status").selectOption("destination_possible");
+    await expect(rows).toHaveCount(1);
+    await expect(graphVhost).not.toBeChecked();
+    await panel.getByRole("button", { name: "Reveal publish · vhost other", exact: true }).click();
+    await expect(graphVhost).toBeChecked();
+    const inspector = page.getByRole("region", { name: "Resource details" });
+    await expect(inspector.getByText("publish", { exact: true })).toBeVisible();
+    await expect(inspector.getByText("other", { exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "Exchange routing coverage" }).click();
+    await expect(search).toHaveValue("PUBL");
+    await expect(rows).toHaveCount(1);
+  } finally {
+    await context.close();
+  }
+});
 
 test("a Basic viewer checks routing expectations against the complete captured configuration", async ({ browser }, testInfo) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
