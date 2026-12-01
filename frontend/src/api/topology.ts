@@ -21,6 +21,8 @@ import type {
   CyclePageOptions,
   CycleRunResponse,
   CycleSearchMode,
+  NamedRoutingSelection,
+  RoutingBatchRunResponse,
   RoutingRunResponse,
   RoutingSelection,
   SccRunResponse,
@@ -572,22 +574,23 @@ export async function cancelCycleRun(
   return response.json() as Promise<CycleRunResponse>;
 }
 
-/** Starts or idempotently replays one routing expectation on the full snapshot. */
+/** Starts or idempotently replays a routing check or batch on the full snapshot. */
 export async function startRoutingRun(
   snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
-  selection: RoutingSelection,
+  parameters: RoutingSelection | { checks: ReadonlyArray<NamedRoutingSelection> },
   idempotencyKey: string,
   signal: AbortSignal,
-): Promise<RoutingRunResponse> {
+): Promise<RoutingRunResponse | RoutingBatchRunResponse> {
   const { source, analysisId, snapshotRevision } = snapshot;
-  const response = await apiFetch("/api/routing-runs", {
+  const path = "checks" in parameters ? "/api/routing-runs/batch" : "/api/routing-runs";
+  const response = await apiFetch(path, {
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-    body: JSON.stringify({ source, analysisId, snapshotRevision, ...selection }),
+    body: JSON.stringify({ source, analysisId, snapshotRevision, ...parameters }),
   }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "routing_start_failed");
-  return response.json() as Promise<RoutingRunResponse>;
+  return response.json() as Promise<RoutingRunResponse | RoutingBatchRunResponse>;
 }
 
 /** Polls or cancels one owned routing run against its exact revision. */
@@ -596,7 +599,7 @@ export async function requestRoutingRun(
   snapshotRevision: string,
   method: "GET" | "DELETE",
   signal: AbortSignal,
-): Promise<RoutingRunResponse> {
+): Promise<RoutingRunResponse | RoutingBatchRunResponse> {
   const query = new URLSearchParams({ snapshot_revision: snapshotRevision });
   const response = await apiFetch(
     `/api/routing-runs/${encodeURIComponent(runId)}?${query}`,
@@ -604,7 +607,7 @@ export async function requestRoutingRun(
     { ownerScoped: true },
   );
   if (!response.ok) throw await apiError(response, "routing_run_unavailable");
-  return response.json() as Promise<RoutingRunResponse>;
+  return response.json() as Promise<RoutingRunResponse | RoutingBatchRunResponse>;
 }
 
 /** Reads one bounded summary page without starting or recomputing SDK work. */

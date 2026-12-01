@@ -231,6 +231,10 @@ export interface RoutingSelection {
   queueNodeIds: ReadonlyArray<string>;
 }
 
+export interface NamedRoutingSelection extends RoutingSelection {
+  name: string;
+}
+
 export interface RoutingResource {
   nodeId: string;
   name: string;
@@ -264,6 +268,15 @@ export interface RoutingResult {
 export interface RoutingRunResponse extends RunBase {
   operation: "routing_expectation";
   result: RoutingResult | null;
+}
+
+export interface NamedRoutingResult extends RoutingResult {
+  name: string;
+}
+
+export interface RoutingBatchRunResponse extends RunBase {
+  operation: "routing_expectation_batch";
+  result: { checks: ReadonlyArray<NamedRoutingResult> } | null;
 }
 
 export type CycleSort = "sdk" | "length_asc" | "length_desc";

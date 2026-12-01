@@ -1,9 +1,9 @@
 """Safe request, result, and retention DTOs for a routing expectation."""
 
 from datetime import datetime  # noqa: TC003 - Pydantic resolves this at runtime.
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, StringConstraints
 from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolves these enums at runtime.
     NodeKind,
     RoutingConditionKind,
@@ -30,6 +30,34 @@ class RoutingSelection(CamelModel):
 
 class RoutingStartRequest(RoutingSelection):
     """Evaluate the selection against one exact, authorized snapshot."""
+
+    source: AnalysisSource
+    analysis_id: str
+    snapshot_revision: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+MAX_ROUTING_CHECKS = 20
+type RoutingCheckName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
+]
+
+
+class NamedRoutingSelection(RoutingSelection):
+    """One named check in the submitted order."""
+
+    name: RoutingCheckName
+
+
+class RoutingBatchParameters(CamelModel):
+    """An ordered, bounded list of publication expectations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    checks: tuple[NamedRoutingSelection, ...] = Field(min_length=1, max_length=MAX_ROUTING_CHECKS)
+
+
+class RoutingBatchStartRequest(RoutingBatchParameters):
+    """Evaluate all checks against one exact, authorized snapshot."""
 
     source: AnalysisSource
     analysis_id: str
@@ -74,11 +102,10 @@ class RoutingRunError(CamelModel):
     message: str
 
 
-class RoutingRunResponse(CamelModel):
-    """Caller-owned routing expectation run resource."""
+class RoutingRunBase(CamelModel):
+    """Shared lifecycle fields for caller-owned routing runs."""
 
     run_id: str
-    operation: Literal[OperationKind.ROUTING_EXPECTATION]
     status: RunStatus
     source: AnalysisSource
     analysis_id: str
@@ -89,7 +116,32 @@ class RoutingRunResponse(CamelModel):
     heartbeat_expires_at: datetime | None
     result_expires_at: datetime | None
     error: RoutingRunError | None
+
+
+class RoutingRunResponse(RoutingRunBase):
+    """Caller-owned single expectation run resource."""
+
+    operation: Literal[OperationKind.ROUTING_EXPECTATION]
     result: RoutingResult | None
+
+
+class NamedRoutingResult(RoutingResult):
+    """Safe destination evidence for one named check."""
+
+    name: RoutingCheckName
+
+
+class RoutingBatchResult(CamelModel):
+    """Safe destination evidence in the order the checks were submitted."""
+
+    checks: tuple[NamedRoutingResult, ...] = Field(min_length=1, max_length=MAX_ROUTING_CHECKS)
+
+
+class RoutingBatchRunResponse(RoutingRunBase):
+    """Caller-owned batch expectation run resource."""
+
+    operation: Literal[OperationKind.ROUTING_EXPECTATION_BATCH]
+    result: RoutingBatchResult | None
 
 
 class StoredRoutingEnvelope(CamelModel):
@@ -102,3 +154,15 @@ class StoredRoutingEnvelope(CamelModel):
     snapshot_revision: str
     parameters: RoutingSelection
     result: RoutingResult
+
+
+class StoredRoutingBatchEnvelope(CamelModel):
+    """Versioned file holding the complete batch's safe evidence."""
+
+    schema_version: Literal[1]
+    operation: Literal[OperationKind.ROUTING_EXPECTATION_BATCH]
+    source: AnalysisSource
+    analysis_id: str
+    snapshot_revision: str
+    parameters: RoutingBatchParameters
+    result: RoutingBatchResult

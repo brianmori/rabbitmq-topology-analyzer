@@ -46,7 +46,10 @@ import {
   operationRecoveryInvalid,
   retryOperationRequest,
 } from "../operations/retry";
-import { clearRoutingRecovery, readRoutingRecovery } from "../operations/routing";
+import {
+  clearRoutingRecovery, EMPTY_ROUTING_SELECTION, readRoutingRecovery, routingCheckDraft,
+  type RoutingBatchDraft,
+} from "../operations/routing";
 import { useRoutingRun } from "../operations/useRoutingRun";
 import type {
   AccessResponse,
@@ -312,10 +315,13 @@ export function TopologyExplorer({
     return readRoutingRecovery(topology);
   });
   const [routingSelection, setRoutingSelection] = useState<RoutingSelection>(() =>
-    routingRecovery?.selection ?? {
-      originNodeId: "", routingKey: null, expectation: "reaches_all", queueNodeIds: [],
-    },
+    routingRecovery && "selection" in routingRecovery ? routingRecovery.selection : EMPTY_ROUTING_SELECTION,
   );
+  const [routingBatch, setRoutingBatch] = useState<RoutingBatchDraft>(() => {
+    const recovered = routingRecovery && "checks" in routingRecovery ? routingRecovery.checks : null;
+    const checks = recovered ? recovered.map(routingCheckDraft) : [routingCheckDraft()];
+    return { enabled: recovered !== null, checks, activeId: checks[0].id };
+  });
   const [startingScc, setStartingScc] = useState(false);
   const [recoveringScc, setRecoveringScc] = useState(pendingSccRecovery !== null);
   const [cycleMode, setCycleMode] = useState<CycleSearchMode>(
@@ -1469,6 +1475,7 @@ export function TopologyExplorer({
             onShowCycles={() => openDrawer("Cycles")}
             onShowRouting={() => openDrawer("Routing expectation")}
             onCancelRouting={routing.canCancel && (!drawerOpen || drawerTab !== "Routing expectation") ? routing.cancel : undefined}
+            routingBatchActive={routing.isBatch}
             onReturnToGraph={returnToGraph}
             sccRunStatus={
               cancellationPending &&
@@ -1802,6 +1809,8 @@ export function TopologyExplorer({
                         nodes={topology.nodes}
                         selection={routingSelection}
                         onSelectionChange={setRoutingSelection}
+                        batch={routingBatch}
+                        onBatchChange={setRoutingBatch}
                         run={routing}
                         computeRunActive={computeRunActive}
                         destinationVisibility={resourceVisibility}

@@ -1,12 +1,18 @@
-import { useMemo } from "react";
+import { useId, useMemo, useRef } from "react";
 import {
+  MAX_ROUTING_CHECK_NAME,
+  MAX_ROUTING_CHECKS,
   ROUTING_EXPECTATIONS,
   ROUTING_OPEN_BRANCH_MESSAGE,
   ROUTING_UNCERTAINTY_LABELS,
+  routingCheckDraft,
   routingExchangeLabel,
+  type RoutingBatchDraft,
+  validRoutingCheckName,
 } from "../operations/routing";
 import type { useRoutingRun } from "../operations/useRoutingRun";
 import type {
+  NamedRoutingSelection,
   RoutingExpectation,
   RoutingResource,
   RoutingResult,
@@ -58,10 +64,15 @@ function DestinationList({ queues, destinationVisibility, onNavigateDestination 
   );
 }
 
-function RoutingEvidence({ result, ...navigation }: DestinationNavigation & { result: RoutingResult }) {
+function RoutingEvidence({ result, showVerdict = true, ...navigation }: DestinationNavigation & {
+  result: RoutingResult;
+  showVerdict?: boolean;
+}) {
+  const verdictId = useId();
+  const uncertaintyId = useId();
   return (
-    <section className="routing-evidence" aria-labelledby="routing-verdict">
-      <h3 id="routing-verdict">Verdict: {result.verdict}</h3>
+    <section className="routing-evidence" aria-labelledby={showVerdict ? verdictId : undefined}>
+      {showVerdict && <h3 id={verdictId}>Verdict: {result.verdict}</h3>}
       <dl className="details-list">
         <div><dt>Origin exchange</dt><dd>{resourceLabel(result.origin)}</dd></div>
         <div><dt>Origin status</dt><dd>{ORIGIN_STATUS_LABELS[result.originStatus]}</dd></div>
@@ -90,8 +101,8 @@ function RoutingEvidence({ result, ...navigation }: DestinationNavigation & { re
         <p className="result-warning">{ROUTING_OPEN_BRANCH_MESSAGE}</p>
       )}
       {result.issues.length > 0 && (
-        <section aria-labelledby="routing-uncertainty">
-          <h4 id="routing-uncertainty">Uncertainty reasons</h4>
+        <section aria-labelledby={uncertaintyId}>
+          <h4 id={uncertaintyId}>Uncertainty reasons</h4>
           <ul>
             {result.issues.map(({ reason, resource }) => (
               <li key={`${resource.nodeId}:${reason}`}>
@@ -109,40 +120,143 @@ interface RoutingPanelProps extends DestinationNavigation {
   nodes: TopologyResponse["nodes"];
   selection: RoutingSelection;
   onSelectionChange: (value: RoutingSelection) => void;
+  batch: RoutingBatchDraft;
+  onBatchChange: (value: RoutingBatchDraft) => void;
   run: ReturnType<typeof useRoutingRun>;
   computeRunActive: boolean;
 }
 
-export function RoutingPanel({ nodes, selection, onSelectionChange, run, computeRunActive, ...navigation }: RoutingPanelProps) {
+function RoutingBatchEditor({
+  batch, activeIndex, onBatchChange, onNameChange,
+}: Pick<RoutingPanelProps, "batch" | "onBatchChange"> & {
+  activeIndex: number;
+  onNameChange: (name: string) => void;
+}) {
+  const nameField = useRef<HTMLInputElement>(null);
+  const draft = batch.checks[activeIndex];
+  const invalidName = draft.selection.name.trim() !== "" && !validRoutingCheckName(draft.selection.name);
+
+  function editCheck(activeId: string, checks = batch.checks) {
+    onBatchChange({ ...batch, checks, activeId });
+    nameField.current?.focus();
+  }
+
+  return (
+    <div className="routing-batch-editor">
+      <p className="field-hint">{batch.checks.length} of {MAX_ROUTING_CHECKS} checks. Give each check a name and complete its routing fields.</p>
+      <ol className="routing-check-list" aria-label="Checks in input order">
+        {batch.checks.map(({ id, selection: check }, index) => (
+          <li key={id}>
+            <button type="button" className="secondary-button" aria-current={id === draft.id || undefined}
+              onClick={() => editCheck(id)}>
+              {check.name.trim() || `Check ${index + 1}`}
+            </button>
+          </li>
+        ))}
+      </ol>
+      <div className="routing-actions">
+        <button type="button" className="secondary-button" disabled={batch.checks.length >= MAX_ROUTING_CHECKS}
+          onClick={() => {
+            const check = routingCheckDraft();
+            editCheck(check.id, [...batch.checks, check]);
+          }}>Add check</button>
+        <button type="button" className="secondary-button" disabled={batch.checks.length < 2}
+          onClick={() => {
+            const remaining = batch.checks.filter(({ id }) => id !== draft.id);
+            editCheck(remaining[Math.min(activeIndex, remaining.length - 1)].id, remaining);
+          }}>Remove check</button>
+      </div>
+      <label className="routing-field">
+        Check name
+        <input ref={nameField} type="text" value={draft.selection.name}
+          aria-invalid={invalidName || undefined}
+          aria-describedby={invalidName ? "routing-name-error" : undefined}
+          onChange={(event) => onNameChange(event.target.value)} />
+      </label>
+      {invalidName && (
+        <p id="routing-name-error" className="routing-field-hint">Use at most {MAX_ROUTING_CHECK_NAME} characters.</p>
+      )}
+    </div>
+  );
+}
+
+function queuesAreRequired(selection: RoutingSelection): boolean {
+  return selection.expectation === "reaches_all" || selection.expectation === "reaches_any";
+}
+
+export function RoutingPanel({
+  nodes, selection: singleSelection, onSelectionChange, batch, onBatchChange,
+  run, computeRunActive, ...navigation
+}: RoutingPanelProps) {
   const exchanges = useMemo(() => nodes.filter(({ data }) => data.kind === "exchange" && !data.isMissing), [nodes]);
   const queues = useMemo(() => nodes.filter(({ data }) => data.kind === "queue" && !data.isMissing), [nodes]);
+  const activeIndex = batch.checks.findIndex(({ id }) => id === batch.activeId);
+  const draft = batch.checks[activeIndex];
+  const selection = batch.enabled ? draft.selection : singleSelection;
   const origin = exchanges.find(({ id }) => id === selection.originNodeId);
   const selectedQueues = new Set(selection.queueNodeIds);
-  const queuesRequired = selection.expectation === "reaches_all" || selection.expectation === "reaches_any";
+  const queuesRequired = queuesAreRequired(selection);
   const queueHint = queuesRequired ? "Select at least one queue."
     : selection.expectation === "avoids" ? "An empty set excludes no queues."
       : selection.expectation === "only_within" ? "Any subset is allowed, including zero destinations."
         : "Every selected queue must be reached. An empty set requires zero destinations.";
-  const canStart = !computeRunActive && origin !== undefined && (!queuesRequired || selectedQueues.size > 0);
+  const canStart = !computeRunActive && (batch.enabled
+    ? batch.checks.every(({ selection: check }) =>
+      validRoutingCheckName(check.name) && exchanges.some(({ id }) => id === check.originNodeId) &&
+      (!queuesAreRequired(check) || check.queueNodeIds.length > 0))
+    : origin !== undefined && (!queuesRequired || selectedQueues.size > 0));
+  const showRunStatus = batch.enabled === run.isBatch;
+
+  function updateBatchSelection(value: NamedRoutingSelection) {
+    onBatchChange({
+      ...batch,
+      checks: batch.checks.map((check) => check.id === draft.id
+        ? { ...check, selection: value }
+        : check),
+    });
+  }
+
+  function updateSelection(value: RoutingSelection) {
+    if (batch.enabled) updateBatchSelection({ ...draft.selection, ...value });
+    else onSelectionChange(value);
+  }
 
   return (
     <section className="routing-panel" aria-labelledby="routing-heading">
       <h3 id="routing-heading">Check a routing expectation</h3>
-      <p className="field-hint">Predictions from captured configuration. The check uses the full capture.</p>
+      <p className="field-hint">Predictions from captured configuration. Each check uses the full capture.</p>
+      <label className="routing-field routing-workflow">
+        Routing workflow
+        <select value={batch.enabled ? "batch" : "single"} disabled={run.active}
+          onChange={(event) => onBatchChange({ ...batch, enabled: event.target.value === "batch" })}>
+          <option value="single">Single check</option>
+          <option value="batch">Batch checks</option>
+        </select>
+      </label>
       <form className="routing-form" onSubmit={(event) => {
         event.preventDefault();
-        if (canStart) run.start(selection);
+        if (!canStart) return;
+        if (batch.enabled) {
+          run.start({ checks: batch.checks.map(({ selection: check }) => ({ ...check, name: check.name.trim() })) });
+        } else {
+          run.start({ selection: singleSelection });
+        }
       }}>
+        {batch.enabled && (
+          <RoutingBatchEditor batch={batch} activeIndex={activeIndex} onBatchChange={onBatchChange}
+            onNameChange={(name) => updateBatchSelection({ ...draft.selection, name })} />
+        )}
         <div className="routing-fields">
           <RoutingOriginPicker
+            key={batch.enabled ? draft.id : "single"}
             exchanges={exchanges}
             selected={origin}
-            onSelect={(originNodeId) => onSelectionChange({ ...selection, originNodeId })}
+            onSelect={(originNodeId) => updateSelection({ ...selection, originNodeId })}
           />
           <label className="routing-field">
             Routing key context
             <select value={selection.routingKey === null ? "unspecified" : "concrete"} onChange={(event) =>
-              onSelectionChange({ ...selection, routingKey: event.target.value === "concrete" ? "" : null })}>
+              updateSelection({ ...selection, routingKey: event.target.value === "concrete" ? "" : null })}>
               <option value="unspecified">Key unspecified</option>
               <option value="concrete">Use a concrete key</option>
             </select>
@@ -151,14 +265,14 @@ export function RoutingPanel({ nodes, selection, onSelectionChange, run, compute
             <div className="routing-field">
               <label htmlFor="routing-key">Routing key</label>
               <input id="routing-key" type="text" value={selection.routingKey} aria-describedby="routing-key-hint" onChange={(event) =>
-                onSelectionChange({ ...selection, routingKey: event.target.value })} />
+                updateSelection({ ...selection, routingKey: event.target.value })} />
               <p id="routing-key-hint" className="routing-field-hint">Leave blank to use the empty key.</p>
             </div>
           )}
           <label className="routing-field">
             Expectation
             <select value={selection.expectation} onChange={(event) =>
-              onSelectionChange({ ...selection, expectation: event.target.value as RoutingExpectation })}>
+              updateSelection({ ...selection, expectation: event.target.value as RoutingExpectation })}>
               {Object.entries(ROUTING_EXPECTATIONS).map(([value, label]) => (
                 <option key={value} value={value}>{label}</option>
               ))}
@@ -174,7 +288,7 @@ export function RoutingPanel({ nodes, selection, onSelectionChange, run, compute
                 <input type="checkbox" checked={selectedQueues.has(id)} onChange={(event) => {
                   if (event.target.checked) selectedQueues.add(id);
                   else selectedQueues.delete(id);
-                  onSelectionChange({ ...selection, queueNodeIds: [...selectedQueues] });
+                  updateSelection({ ...selection, queueNodeIds: [...selectedQueues] });
                 }} />
                 <span>{resourceLabel(data)}</span>
               </label>
@@ -182,17 +296,33 @@ export function RoutingPanel({ nodes, selection, onSelectionChange, run, compute
           </div>
         </fieldset>
         <div className="routing-actions">
-          <button type="submit" className="primary-button" disabled={!canStart}>Run routing check</button>
+          <button type="submit" className="primary-button" disabled={!canStart}>
+            {batch.enabled ? "Run routing batch" : "Run routing check"}
+          </button>
           {run.canCancel && (
-            <button type="button" className="secondary-button" onClick={run.cancel}>Cancel routing check</button>
+            <button type="button" className="secondary-button" onClick={run.cancel}>
+              {run.isBatch ? "Cancel routing batch" : "Cancel routing check"}
+            </button>
           )}
           {run.canRetry && (
             <button type="button" className="secondary-button" onClick={run.retry}>Retry routing request</button>
           )}
         </div>
       </form>
-      <p className="operation-status">{run.statusText}</p>
-      {run.result && <RoutingEvidence result={run.result} {...navigation} />}
+      {showRunStatus && <p className="operation-status">{run.statusText}</p>}
+      {!batch.enabled && run.result && <RoutingEvidence result={run.result} {...navigation} />}
+      {batch.enabled && run.batchResults && (
+        <ol className="routing-batch-results" aria-label="Routing batch results">
+          {run.batchResults.map((result, index) => (
+            <li key={index}>
+              <details>
+                <summary><strong>{result.name}</strong> · Verdict: {result.verdict}</summary>
+                <RoutingEvidence result={result} showVerdict={false} {...navigation} />
+              </details>
+            </li>
+          ))}
+        </ol>
+      )}
     </section>
   );
 }

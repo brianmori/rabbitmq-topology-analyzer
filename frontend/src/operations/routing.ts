@@ -1,7 +1,26 @@
-import type { RoutingExpectation, RoutingSelection, RoutingUncertainty, TopologyResponse } from "../types/topology";
+import { browserUuid } from "../browserUuid";
+import type {
+  NamedRoutingSelection, RoutingExpectation, RoutingSelection, RoutingUncertainty, TopologyResponse,
+} from "../types/topology";
 
 const ROUTING_RECOVERY_KEY = "rabbitmq-topology-active-routing-run";
 const UNNAMED_DEFAULT_EXCHANGE_LABEL = "(unnamed default exchange)";
+
+export const MAX_ROUTING_CHECKS = 20;
+export const MAX_ROUTING_CHECK_NAME = 120;
+export const EMPTY_ROUTING_SELECTION: RoutingSelection = {
+  originNodeId: "", routingKey: null, expectation: "reaches_all", queueNodeIds: [],
+};
+
+export interface RoutingBatchDraft {
+  enabled: boolean;
+  checks: ReadonlyArray<{ id: string; selection: NamedRoutingSelection }>;
+  activeId: string;
+}
+
+export function routingCheckDraft(selection = { ...EMPTY_ROUTING_SELECTION, name: "" }) {
+  return { id: browserUuid(), selection };
+}
 
 export function routingExchangeLabel(name: string): string {
   if (name === "") return UNNAMED_DEFAULT_EXCHANGE_LABEL;
@@ -33,10 +52,34 @@ export const ROUTING_UNCERTAINTY_LABELS: Record<RoutingUncertainty, string> = {
   exchange_arguments_not_captured: "The capture lacks exchange arguments for an alternate route.",
 };
 
-export interface RoutingRecovery extends Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision"> {
+export type RoutingInput =
+  | { selection: RoutingSelection }
+  | { checks: ReadonlyArray<NamedRoutingSelection> };
+
+export type RoutingRecovery = Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision"> & RoutingInput & {
   idempotencyKey: string;
   runId: string | null;
-  selection: RoutingSelection;
+};
+
+export function validRoutingCheckName(name: string): boolean {
+  const length = [...name.trim()].length;
+  return length > 0 && length <= MAX_ROUTING_CHECK_NAME;
+}
+
+function isRoutingSelection(value: unknown): value is RoutingSelection {
+  if (!value || typeof value !== "object") return false;
+  const selection = value as Partial<RoutingSelection>;
+  return typeof selection.originNodeId === "string" &&
+    (selection.routingKey === null || typeof selection.routingKey === "string") &&
+    typeof selection.expectation === "string" &&
+    Object.hasOwn(ROUTING_EXPECTATIONS, selection.expectation) &&
+    Array.isArray(selection.queueNodeIds) &&
+    selection.queueNodeIds.every((id) => typeof id === "string");
+}
+
+function isNamedRoutingSelection(value: unknown): value is NamedRoutingSelection {
+  return isRoutingSelection(value) && "name" in value &&
+    typeof value.name === "string" && validRoutingCheckName(value.name);
 }
 
 export function clearRoutingRecovery(): void {
@@ -48,19 +91,16 @@ export function readStoredRoutingRecovery(): RoutingRecovery | null {
   if (!encoded) return null;
   try {
     const value = JSON.parse(encoded) as Partial<RoutingRecovery>;
-    const selection = value.selection;
     if (
       (value.source === "static" || value.source === "session") &&
       typeof value.analysisId === "string" &&
       typeof value.snapshotRevision === "string" &&
       typeof value.idempotencyKey === "string" &&
       (value.runId === null || typeof value.runId === "string") &&
-      selection &&
-      typeof selection.originNodeId === "string" &&
-      (selection.routingKey === null || typeof selection.routingKey === "string") &&
-      Object.hasOwn(ROUTING_EXPECTATIONS, selection.expectation) &&
-      Array.isArray(selection.queueNodeIds) &&
-      selection.queueNodeIds.every((id) => typeof id === "string")
+      ("checks" in value
+        ? Array.isArray(value.checks) && value.checks.length > 0 &&
+          value.checks.length <= MAX_ROUTING_CHECKS && value.checks.every(isNamedRoutingSelection)
+        : "selection" in value && isRoutingSelection(value.selection))
     ) return value as RoutingRecovery;
   } catch {
     // Malformed recovery records have no associated browser operation.

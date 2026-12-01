@@ -71,7 +71,7 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
         await expect(page.getByRole("button", { name: "Run cyclic components" })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Run structural cycles" })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Check a routing expectation" })).toHaveCount(0);
-        for (const operation of ["scc-runs", "cycle-runs", "routing-runs"]) {
+        for (const operation of ["scc-runs", "cycle-runs", "routing-runs", "routing-runs/batch"]) {
           const denied = await context.request.post(`${basicOrigin}/api/${operation}`, {
             headers: { "X-Session-Token": randomUUID(), "Idempotency-Key": randomUUID() },
             data: {
@@ -422,6 +422,105 @@ test("a routing check restores its exact capture on reload and preserves empty k
     await expect(verdict).toContainText("Empty key");
     await expect(verdict.getByRole("region", { name: "Established destinations" }).getByRole("listitem"))
       .toHaveText(["A · vhost /"]);
+    expect(starts).toBe(1);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a Basic viewer edits and recovers an ordered routing batch", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    const panel = await openRoutingCapture(page, "routing-fanout");
+    const workflow = panel.getByLabel("Routing workflow");
+    await expect(workflow).toHaveValue("single");
+    await workflow.selectOption("batch");
+    const name = panel.getByRole("textbox", { name: "Check name" });
+    const add = panel.getByRole("button", { name: "Add check" });
+    const remove = panel.getByRole("button", { name: "Remove check" });
+    const run = panel.getByRole("button", { name: "Run routing batch" });
+    await expect(run).toBeDisabled();
+
+    async function enterCheck(label: string, queue: string, concrete: boolean) {
+      await name.fill(label);
+      const host = panel.getByRole("combobox", { name: "Origin virtual host" });
+      await host.fill("/");
+      await host.press("ArrowDown");
+      await host.press("Enter");
+      const exchange = panel.getByRole("combobox", { name: "Origin exchange" });
+      await exchange.fill("keys");
+      await exchange.press("ArrowDown");
+      await exchange.press("Enter");
+      await panel.getByRole("checkbox", { name: `${queue} · vhost /`, exact: true }).press("Space");
+      if (concrete) {
+        await panel.getByLabel("Routing key context").selectOption("concrete");
+        await expect(panel.getByRole("textbox", { name: "Routing key", exact: true })).toHaveValue("");
+      }
+    }
+
+    await enterCheck("Unknown key", "A", false);
+    await add.press("Enter");
+    await expect(name).toBeFocused();
+    await enterCheck("Empty reaches A", "A", true);
+    await add.press("Enter");
+    await enterCheck("Empty reaches B", "B", true);
+    await add.press("Enter");
+    await expect(run).toBeDisabled();
+    await remove.press("Enter");
+    await expect(name).toHaveValue("Empty reaches B");
+    await panel.getByRole("button", { name: "Unknown key", exact: true }).press("Enter");
+    await expect(name).toBeFocused();
+    await name.fill("Unspecified key");
+    await expect(run).toBeEnabled();
+
+    let starts = 0;
+    await page.route("**/api/routing-runs/batch", async (route) => {
+      starts += 1;
+      expect(route.request().postDataJSON().checks.map(({ routingKey }: { routingKey: string | null }) => routingKey))
+        .toEqual([null, "", ""]);
+      await route.continue();
+    });
+    let releasePoll = () => {};
+    const heldPoll = new Promise<void>((resolve) => { releasePoll = resolve; });
+    await page.route("**/api/routing-runs/*?*", async (route) => {
+      await heldPoll;
+      await route.continue().catch(() => {});
+    }, { times: 1 });
+    await run.press("Enter");
+    const poll = await page.waitForRequest((request) =>
+      request.method() === "GET" && new URL(request.url()).pathname.startsWith("/api/routing-runs/"),
+    );
+    const sameRun = page.waitForResponse((response) => response.url() === poll.url() && response.ok());
+    await page.reload();
+    releasePoll();
+    await sameRun;
+    await expect(page.getByRole("combobox", { name: "Capture" })).toHaveValue("static:routing-fanout");
+    await expect(workflow).toHaveValue("batch");
+    await expect(name).toHaveValue("Unspecified key");
+    await expect(panel.getByLabel("Origin exchange")).toHaveValue("direct-keys");
+    const results = panel.getByRole("list", { name: "Routing batch results" });
+    const verdicts = results.locator("summary");
+    await expect(verdicts).toHaveText([
+      "Unspecified key · Verdict: undetermined",
+      "Empty reaches A · Verdict: satisfied",
+      "Empty reaches B · Verdict: violated",
+    ]);
+    for (const [index, keyLabel, category, queues] of [
+      [0, "Unspecified", "Conditional destinations", ["A · vhost /", "B · vhost /"]],
+      [1, "Empty key", "Established destinations", ["A · vhost /"]],
+      [2, "Empty key", "Established destinations", ["A · vhost /"]],
+    ] as const) {
+      await verdicts.nth(index).press("Enter");
+      const evidence = results.locator("details").nth(index);
+      await expect(evidence.getByText(keyLabel, { exact: true })).toBeVisible();
+      await expect(evidence.getByRole("region", { name: category }).getByRole("listitem"))
+        .toHaveText([...queues]);
+    }
+    await expect(page.getByRole("status", { name: "Routing operation status" }))
+      .toContainText("Routing batch complete. 3 checks.");
     expect(starts).toBe(1);
   } finally {
     await context.close();

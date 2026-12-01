@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from core.state import AnalysisSource
 
 _UUID_VERSION = 4
-type JobParameter = str | int | bool | tuple[str, ...] | None
+type JobParameter = str | int | bool | tuple[JobParameter, ...] | Mapping[str, JobParameter] | None
 
 
 class OperationKind(StrEnum):
@@ -26,6 +26,7 @@ class OperationKind(StrEnum):
     STRUCTURAL_CYCLES = "structural_cycles"
     MESSAGE_LOOP_CANDIDATES = "message_loop_candidates"
     ROUTING_EXPECTATION = "routing_expectation"
+    ROUTING_EXPECTATION_BATCH = "routing_expectation_batch"
 
     @property
     def start_route_scope(self) -> OperationKind:
