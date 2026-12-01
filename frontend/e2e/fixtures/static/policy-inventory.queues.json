@@ -1,0 +1,11 @@
+[
+  {"name": "events", "vhost": "/east", "durable": true, "auto_delete": false, "type": "classic",
+    "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"},
+    "policy": "shared", "operator_policy": "shared"},
+  {"name": "events-null", "vhost": "/east", "durable": true, "auto_delete": false, "type": "classic",
+    "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"},
+    "policy": null},
+  {"name": "events", "vhost": "/west", "durable": true, "auto_delete": false, "type": "classic",
+    "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"},
+    "policy": "shared", "operator_policy": null}
+]

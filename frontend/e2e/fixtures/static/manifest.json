@@ -42,6 +42,20 @@
       "analysisId": "queue-limits-definitions",
       "label": "Queue limits with definitions only",
       "clusters": [{"definitionsPath": "queue-limits.definitions.json"}]
+    },
+    {
+      "analysisId": "policy-inventory",
+      "label": "Policy inventory fixture",
+      "clusters": [{
+        "definitionsPath": "policy-inventory.definitions.json",
+        "queuesPath": "policy-inventory.queues.json",
+        "exchangesPath": "policy-inventory.exchanges.json"
+      }]
+    },
+    {
+      "analysisId": "policy-inventory-definitions",
+      "label": "Policy inventory with definitions only",
+      "clusters": [{"definitionsPath": "policy-inventory.definitions.json"}]
     }
   ]
 }

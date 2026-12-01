@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Browse regular and operator policies by vhost and name in Policy inventory.
+  Review declaration headers, open queues and exchanges with confirmed selections,
+  and distinguish observed absence from unavailable evidence.
 - Search the Queue limits and stream retention report by vhost and queue name.
   Review effective TTL, expiry, length, bytes, overflow, and stream retention
   with SDK evidence, including what a definitions-only capture establishes.

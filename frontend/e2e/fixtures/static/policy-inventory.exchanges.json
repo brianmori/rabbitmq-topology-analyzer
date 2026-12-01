@@ -1,0 +1,10 @@
+[
+  {"name": "events", "vhost": "/east", "type": "direct", "durable": true,
+    "auto_delete": false, "internal": false, "arguments": {}, "policy": "shared", "operator_policy": null},
+  {"name": "events-omitted", "vhost": "/east", "type": "direct", "durable": true,
+    "auto_delete": false, "internal": false, "arguments": {}, "operator_policy": null},
+  {"name": "events", "vhost": "/west", "type": "direct", "durable": true,
+    "auto_delete": false, "internal": false, "arguments": {}, "policy": null, "operator_policy": null},
+  {"name": "observation-only", "vhost": "/east", "type": "direct", "durable": true,
+    "auto_delete": false, "internal": false, "arguments": {}, "policy": "shared", "operator_policy": null}
+]

@@ -17,6 +17,11 @@ from jobs.immediate import (
 from jobs.runtime import get_job_scheduler
 from topology.processing import process_topology_read
 from topology.schemas import (
+    PolicyDeclarationRow,
+    PolicyInventoryPage,
+    PolicyInventoryQuery,
+    PolicySelectionRow,
+    PolicySelectionsQuery,
     QueueLimitsPage,
     QueueLimitsQuery,
     TopologyDirectReferencesQuery,
@@ -33,6 +38,7 @@ from topology.schemas import (
 from topology.sdk_bridge import (
     DirectReferenceResourceInvalidError,
     DirectReferenceResourceNotFoundError,
+    PolicyDeclarationNotFoundError,
     TraceResourceInvalidError,
     serialize_topology,
     serialize_topology_export,
@@ -114,6 +120,10 @@ async def _read_topology(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="direct_reference_resource_not_found"
         ) from exc
+    except PolicyDeclarationNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="policy_declaration_not_found"
+        ) from exc
     except ImmediateCapacityUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -168,6 +178,26 @@ async def get_queue_limits(
     request: Request,
 ) -> Response:
     """Return effective queue limits and stream retention for an exact capture."""
+    return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
+
+
+@router.get("/topology/policies", response_model=PolicyInventoryPage[PolicyDeclarationRow])
+async def get_policy_inventory(
+    query: Annotated[PolicyInventoryQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return a page of regular and operator policies on the exact capture."""
+    return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
+
+
+@router.get("/topology/policy-selections", response_model=PolicyInventoryPage[PolicySelectionRow])
+async def get_policy_selections(
+    query: Annotated[PolicySelectionsQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return captured selection evidence or confirmed resources for one policy."""
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 

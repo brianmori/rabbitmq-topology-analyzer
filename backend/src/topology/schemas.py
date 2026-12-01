@@ -4,12 +4,14 @@ from datetime import datetime  # noqa: TC003 - Pydantic resolves this field at r
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
     ConfigurationSource,
     ConfigurationStatus,
     ConfigurationUncertainty,
     DirectReferenceRole,
+    PolicyKind,
+    PolicySelectionStatus,
     StreamRetentionStatus,
 )
 
@@ -174,6 +176,64 @@ class QueueLimitsPage(CamelModel):
     limit: int
     total: int
     items: tuple[QueueLimitsRow, ...]
+
+
+class PolicyInventoryQuery(TopologySnapshotQuery):
+    """Read a bounded policy inventory page on one snapshot."""
+
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class PolicySelectionsQuery(PolicyInventoryQuery):
+    """Read resource observations or the selections of one exact policy."""
+
+    policy_vhost: str | None = None
+    policy_kind: PolicyKind | None = None
+    policy_name: str | None = None
+
+    @model_validator(mode="after")
+    def validate_policy_identity(self) -> PolicySelectionsQuery:
+        """Require all three coordinates when selecting a policy."""
+        fields = (self.policy_vhost, self.policy_kind, self.policy_name)
+        if any(value is not None for value in fields) and any(value is None for value in fields):
+            raise ValueError("Supply policy_vhost, policy_kind, and policy_name together.")
+        return self
+
+
+class PolicyDeclarationRow(CamelModel):
+    """Only the SDK policy identity and allowlisted declaration header."""
+
+    cluster_id: str | None
+    vhost: str
+    kind: PolicyKind
+    name: str
+    pattern: str
+    apply_to: str
+    priority: str
+    has_unique_declaration: bool
+
+
+class PolicySelectionRow(CamelModel):
+    """One observed policy selection state for a queue or exchange."""
+
+    node_id: str
+    vhost: str
+    name: str
+    resource_kind: Literal["queue", "exchange"]
+    policy_kind: PolicyKind
+    status: PolicySelectionStatus
+    policy_name: str | None
+
+
+class PolicyInventoryPage[T: CamelModel](CamelModel):
+    """One revision-bound page of declarations or selection evidence."""
+
+    snapshot_revision: str
+    offset: int
+    limit: int
+    total: int
+    items: tuple[T, ...]
 
 
 type TraceDirection = Literal["downstream", "upstream", "both"]

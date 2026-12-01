@@ -139,6 +139,40 @@ export interface QueueLimitsPage {
   items: ReadonlyArray<QueueLimitsRow>;
 }
 
+export type PolicyKind = "regular" | "operator";
+
+export interface PolicyIdentity {
+  clusterId: string | null;
+  vhost: string;
+  kind: PolicyKind;
+  name: string;
+}
+
+export interface PolicyDeclaration extends PolicyIdentity {
+  pattern: string;
+  applyTo: string;
+  priority: string;
+  hasUniqueDeclaration: boolean;
+}
+
+export interface PolicySelection {
+  nodeId: string;
+  vhost: string;
+  name: string;
+  resourceKind: "queue" | "exchange";
+  policyKind: PolicyKind;
+  status: "selected" | "no_selection" | "not_captured";
+  policyName: string | null;
+}
+
+export interface PolicyInventoryPage<Row> {
+  snapshotRevision: string;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<Row>;
+}
+
 export interface GraphPosition {
   x: number;
   y: number;

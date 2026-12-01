@@ -125,6 +125,21 @@
 
 .queue-limit-evidence { color: var(--muted); }
 
+.policy-inventory {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  align-items: start;
+  gap: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.policy-inventory h3 { margin: 0; }
+
+.details-list.policy-declaration {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  margin-block-start: 0.5rem;
+}
+
 .routing-evidence button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 
 .routing-queue-picker {

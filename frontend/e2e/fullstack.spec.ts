@@ -155,6 +155,63 @@ test("searches queue limits and shows the evidence available in each capture", a
   await expect(stream.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
 });
 
+test("inspects policy declarations and broker selections independently", async ({ page }) => {
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture" });
+  await capture.selectOption("static:policy-inventory");
+  await layoutReady(page);
+  const queues = page.getByRole("checkbox", { name: "Queues ▤" });
+  await queues.uncheck();
+  const openInventory = page.getByRole("button", { name: "Open policy inventory" });
+  await openInventory.click();
+  const panel = page.getByRole("tabpanel", { name: "Policy inventory" });
+  const declarations = panel.getByRole("region", { name: "Declared policies" });
+  const selections = panel.getByRole("region", { name: "Observed selections" });
+  const rows = selections.getByRole("list", { name: "Resource policy selections" }).getByRole("listitem");
+  const allObservations = selections.getByRole("button", { name: "View all resource observations" });
+  const selectPolicy = (label: string) => declarations.getByRole("button", { name: label, exact: true });
+
+  await allObservations.click();
+  await expect(rows.filter({ hasText: "Queue events-null · vhost /east" })).toHaveText([
+    /Regular policy · No policy selected \(observed\)/,
+    /Operator policy · Selection evidence unavailable/,
+  ]);
+  await expect(declarations.getByRole("list")).toHaveCount(0);
+
+  await declarations.getByRole("button", { name: "Load policies" }).click();
+  await expect(declarations.getByRole("listitem")).toHaveCount(4);
+  await expect(declarations.getByText("^events", { exact: true }).first()).toBeVisible();
+  await expect(declarations.getByText("opaque-policy-value")).toHaveCount(0);
+
+  await selectPolicy("Regular policy shared · vhost /east").press("Enter");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.getByRole("button", { name: "Exchange events · vhost /east", exact: true })).toBeVisible();
+  await expect(rows.filter({ hasText: "observation-only" })).toContainText("Unavailable in the current topology.");
+  await rows.getByRole("button", { name: "Reveal Queue events · vhost /east", exact: true }).press("Enter");
+  const inspector = page.getByRole("region", { name: "Resource details" });
+  await expect(inspector.getByText("/east", { exact: true })).toBeVisible();
+  await expect(queues).toBeChecked();
+
+  await page.getByRole("tab", { name: "Policy inventory" }).click();
+  await expect(rows).toHaveCount(3);
+  await selectPolicy("Operator policy shared · vhost /east").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByRole("button", { name: "Queue events · vhost /east", exact: true })).toBeVisible();
+  await selectPolicy("Regular policy shared · vhost /west").click();
+  await expect(rows.getByRole("button", { name: "Queue events · vhost /west", exact: true })).toBeVisible();
+
+  await capture.selectOption("static:policy-inventory-definitions");
+  await openInventory.click();
+  await expect(rows).toHaveCount(0);
+  await declarations.getByRole("button", { name: "Load policies" }).click();
+  await selectPolicy("Regular policy shared · vhost /east").click();
+  await expect(selections.getByRole("status")).toHaveText("No confirmed selections for this policy in this capture.");
+  await allObservations.click();
+  await expect(rows).toHaveCount(12);
+  await expect(selections.getByText(/Selection evidence unavailable/)).toHaveCount(12);
+  await expect(selections.getByText(/No policy selected/)).toHaveCount(0);
+});
+
 test("loads the catalogue and runs real analyses over plain HTTP on a private hostname", async ({
   page,
   baseURL,
