@@ -1176,6 +1176,7 @@ describe("TopologyExplorer", () => {
       20,
       expect.any(String),
       true,
+      "structural_cycles",
     );
     expect(await screen.findByRole("button", { name: /Cycle 2/ })).toBeVisible();
 
@@ -1213,6 +1214,93 @@ describe("TopologyExplorer", () => {
       1,
       topologyFixture.snapshotRevision,
     );
+  });
+
+  it("switches cycle modes without applying the previous run's pending detail", async () => {
+    const user = userEvent.setup();
+    vi.mocked(crypto.randomUUID)
+      .mockReturnValueOnce("40000000-0000-4000-8000-000000000004")
+      .mockReturnValueOnce("50000000-0000-4000-8000-000000000005");
+    const lateStructuralDetail = deferred<CycleDetail>();
+    const candidateRun = {
+      ...succeededCycleRunFixture,
+      operation: "message_loop_candidates",
+      runId: "60000000-0000-4000-8000-000000000006",
+    } as const satisfies CycleRunResponse;
+    const startRun = vi.spyOn(topologyApi, "startCycleRun")
+      .mockResolvedValueOnce(succeededCycleRunFixture)
+      .mockResolvedValueOnce(candidateRun);
+    const fetchPage = vi.spyOn(topologyApi, "fetchCyclePage").mockImplementation(async (runId) => ({
+      ...cyclePageFixture, runId,
+    }));
+    const fetchDetail = vi.spyOn(topologyApi, "fetchCycleDetail")
+      .mockReturnValueOnce(lateStructuralDetail.promise)
+      .mockResolvedValueOnce({ ...cycleDetailFixture, runId: candidateRun.runId });
+    render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
+
+    await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
+    await user.click(await screen.findByRole("button", { name: /^Cycle 2/ }));
+    const mode = screen.getByRole("combobox", { name: "Cycle search mode" });
+    await user.selectOptions(mode, "message_loop_candidates");
+    expect(screen.getByText(/configured cycle containing a republishing hop/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Cycle 2/ })).not.toBeInTheDocument();
+
+    const candidateLimit = screen.getByRole("spinbutton", { name: "Candidate limit" });
+    await user.clear(candidateLimit);
+    await user.type(candidateLimit, "2");
+    await user.click(screen.getByRole("button", { name: "Search cycles" }));
+    expect(startRun).toHaveBeenLastCalledWith(
+      topologyFixture.source, topologyFixture.analysisId, topologyFixture.snapshotRevision,
+      2, expect.any(String), undefined, "message_loop_candidates",
+    );
+    expect(startRun.mock.calls[0]?.[4]).not.toBe(startRun.mock.calls[1]?.[4]);
+    expect(await screen.findByText(/more candidates may exist/)).toBeVisible();
+    expect(fetchPage).toHaveBeenLastCalledWith(
+      candidateRun.runId, topologyFixture.snapshotRevision, expect.any(Object),
+    );
+
+    await act(async () => lateStructuralDetail.resolve(cycleDetailFixture));
+    expect(screen.queryByRole("article", { name: "Cycle 2 path" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: /^Cycle 2/ }));
+    expect(await screen.findByRole("article", { name: "Cycle 2 path" })).toBeVisible();
+    expect(fetchDetail).toHaveBeenLastCalledWith(candidateRun.runId, 1, topologyFixture.snapshotRevision);
+    expect(screen.getByText("Edge IDs: e1.2,e1.3,e1.4")).toBeVisible();
+    await user.selectOptions(mode, "structural_cycles");
+    expect(screen.queryByRole("article", { name: "Cycle 2 path" })).not.toBeInTheDocument();
+    expect(screen.getByText("Edge IDs: e1.0,e1.1,e1.2,e1.3,e1.4")).toBeVisible();
+  });
+
+  it("replays the saved candidate search and cancels its recovered run", async () => {
+    const user = userEvent.setup();
+    const candidateRun = { ...runningCycleRunFixture, operation: "message_loop_candidates" } as const;
+    const idempotencyKey = "40000000-0000-4000-8000-000000000004";
+    sessionStorage.setItem(ACTIVE_CYCLE_RUN_STORAGE_KEY, JSON.stringify({
+      operation: candidateRun.operation,
+      source: topologyFixture.source,
+      analysisId: topologyFixture.analysisId,
+      snapshotRevision: topologyFixture.snapshotRevision,
+      maxCycles: 7,
+      idempotencyKey,
+      runId: null,
+    }));
+    const startRun = vi.spyOn(topologyApi, "startCycleRun").mockResolvedValue(candidateRun);
+    vi.spyOn(topologyApi, "fetchCycleRun").mockResolvedValue(candidateRun);
+    const cancelRun = vi.spyOn(topologyApi, "cancelCycleRun").mockResolvedValue({
+      ...candidateRun, status: "cancelled",
+    });
+    render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
+
+    expect(screen.getByRole("spinbutton", { name: "Candidate limit" })).toHaveValue(7);
+    expect(screen.getByRole("combobox", { name: "Cycle search mode" })).toBeDisabled();
+    await user.click(await screen.findByRole("button", { name: "Cancel cycle search" }));
+    expect(startRun).toHaveBeenCalledExactlyOnceWith(
+      topologyFixture.source, topologyFixture.analysisId, topologyFixture.snapshotRevision,
+      7, idempotencyKey, undefined, "message_loop_candidates",
+    );
+    expect(cancelRun).toHaveBeenCalledWith(candidateRun.runId, topologyFixture.snapshotRevision);
+    await waitFor(() => expect(screen.getByRole("status", { name: "Message-loop candidate search status" }))
+      .toHaveTextContent("Message-loop candidate search cancelled."));
+    expect(sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY)).toBeNull();
   });
 
   it("moves through cycle summary pages with Next and Previous without restarting SDK work", async () => {

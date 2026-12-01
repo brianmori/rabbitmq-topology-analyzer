@@ -61,10 +61,11 @@ def owned_run(
     snapshot_revision: str,
     owner_context: OwnerContext,
     operation: OperationKind,
+    *other_operations: OperationKind,
 ) -> AnalysisRun:
     """Refresh an owned run lease and verify its operation and snapshot."""
     run = get_job_scheduler().get_owned(validated_run_id(run_id), owner_context)
-    if run is None or run.operation is not operation:
+    if run is None or run.operation not in (operation, *other_operations):
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Run not found.")
     if run.snapshot_revision != snapshot_revision:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="snapshot_revision_mismatch")

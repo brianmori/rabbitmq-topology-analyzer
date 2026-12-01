@@ -2,13 +2,26 @@ import type {
   CycleDetail,
   CyclePage,
   CycleRunResponse,
+  CycleSearchMode,
   CycleSort,
   TopologyEdge,
   TopologyNode,
 } from "../types/topology";
 
 interface CycleResultsProps {
-  canRun: boolean;
+  mode: CycleSearchMode;
+  search: {
+    busy: boolean;
+    limit: string;
+    limitError: string | null;
+    unbounded: boolean;
+    cancelling: boolean;
+    onModeChange: (mode: CycleSearchMode) => void;
+    onLimitChange: (value: string) => void;
+    onStart: () => void;
+    onCancel?: () => void;
+    onRetry?: () => void;
+  } | null;
   completedRun: CycleRunResponse | null;
   runStatusText: string;
   page: CyclePage | null;
@@ -48,7 +61,8 @@ function edgeDescription(edge: TopologyEdge | undefined, edgeId: string): string
 }
 
 export function CycleResults({
-  canRun,
+  mode,
+  search,
   completedRun,
   runStatusText,
   page,
@@ -72,23 +86,89 @@ export function CycleResults({
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
   const edgeById = new Map(edges.map((edge) => [edge.id, edge]));
   const result = completedRun?.result;
+  const candidateMode = mode === "message_loop_candidates";
   const currentEnd = page ? Math.min(page.offset + page.items.length, page.total) : 0;
   return (
     <section className="cycle-results" aria-labelledby="cycle-results-heading">
       <div className="result-heading-row">
         <div>
-          <h3 id="cycle-results-heading">Structural cycles</h3>
-          <p className="muted">
-            A structural cycle is a configured route that returns to its starting resource. If an
-            exchange routes to two queues and both queues have dead-letter routes back to it, each
-            round trip is a separate cycle. Actual message flow depends on runtime conditions.
-          </p>
+          <h3 id="cycle-results-heading">{candidateMode ? "Message-loop candidates" : "Structural cycles"}</h3>
+          {candidateMode ? (
+            <p className="muted">
+              Each candidate is a configured cycle containing a republishing hop through dead-lettering
+              or a shovel. Whether a message loops at runtime depends on the message and broker behavior.
+            </p>
+          ) : (
+            <p className="muted">
+              A structural cycle is a configured route that returns to its starting resource. If an
+              exchange routes to two queues and both queues have dead-letter routes back to it, each
+              round trip is a separate cycle. Actual message flow depends on runtime conditions.
+            </p>
+          )}
         </div>
       </div>
 
+      {search && (
+        <form className="cycle-search-form" onSubmit={(event) => {
+          event.preventDefault();
+          if (!search.busy && !search.limitError) search.onStart();
+        }}>
+          <div className="cycle-filter-grid">
+            <label>
+              Cycle search mode
+              <select
+                value={mode}
+                disabled={search.busy}
+                onChange={(event) => search.onModeChange(event.target.value as CycleSearchMode)}
+              >
+                <option value="structural_cycles">Structural cycles</option>
+                <option value="message_loop_candidates">Message-loop candidates</option>
+              </select>
+            </label>
+            <label>
+              {candidateMode ? "Candidate limit" : "Structural search limit"}
+              <input
+                type="number"
+                min="0"
+                step="1"
+                inputMode="numeric"
+                value={search.limit}
+                disabled={search.busy}
+                aria-describedby="cycle-search-limit-hint"
+                aria-invalid={search.limitError !== null}
+                onChange={(event) => search.onLimitChange(event.target.value)}
+              />
+            </label>
+          </div>
+          <p id="cycle-search-limit-hint" className="field-hint">
+            {candidateMode
+              ? "The limit applies to candidates across the full capture. Enter 0 for no limit."
+              : "The limit applies to single-vhost cycles. Cross-vhost cycles are always included. Enter 0 for no limit."}
+          </p>
+          {search.unbounded && !search.limitError && (
+            <p className="result-warning" role="alert">
+              An unlimited search may take a long time or use substantial memory. Keep this tab open.
+            </p>
+          )}
+          {search.limitError && <p className="field-error" role="alert">{search.limitError}</p>}
+          <div className="cycle-detail-actions">
+            <button type="submit" className="primary-button" disabled={search.busy || search.limitError !== null}>
+              Search cycles
+            </button>
+            {search.onCancel && (
+              <button type="button" className="text-button" disabled={search.cancelling} onClick={search.onCancel}>
+                {search.cancelling ? "Cancelling cycle search…" : "Cancel cycle search"}
+              </button>
+            )}
+            {search.onRetry && (
+              <button type="button" className="text-button" onClick={search.onRetry}>Retry cycle search recovery</button>
+            )}
+          </div>
+        </form>
+      )}
       <p className="operation-status">{runStatusText}</p>
 
-      {canRun && !completedRun && !runStatusText && (
+      {search && !candidateMode && !completedRun && !runStatusText && (
         <p className="result-empty">Choose Run structural cycles in Operations to see results here.</p>
       )}
       {result && (
@@ -96,7 +176,7 @@ export function CycleResults({
           {result.truncated && (
             <p className="result-warning">
               {result.crossVhostCount === undefined
-                ? "The SDK stopped at the configured maximum, and more cycles may exist."
+                ? `The SDK stopped at the configured maximum, and more ${candidateMode ? "candidates" : "cycles"} may exist.`
                 : "More single-vhost cycles exist. The cross-vhost results are complete."}
             </p>
           )}

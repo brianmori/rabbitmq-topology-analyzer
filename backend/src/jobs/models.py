@@ -24,7 +24,15 @@ class OperationKind(StrEnum):
 
     CYCLIC_SCC = "cyclic_scc"
     STRUCTURAL_CYCLES = "structural_cycles"
+    MESSAGE_LOOP_CANDIDATES = "message_loop_candidates"
     ROUTING_EXPECTATION = "routing_expectation"
+
+    @property
+    def start_route_scope(self) -> OperationKind:
+        """Return the common idempotency scope for operations sharing a start route."""
+        if self is self.MESSAGE_LOOP_CANDIDATES:
+            return self.STRUCTURAL_CYCLES
+        return self
 
 
 class RunStatus(StrEnum):

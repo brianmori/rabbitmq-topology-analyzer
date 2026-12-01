@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Search for Message-loop candidates in the Cycles tab to inspect configured
+  cycles with a dead-letter or shovel republishing hop. Set a limit across the
+  capture, browse the results, and focus the graph on an exact path.
 - Inspect Direct references to queues and exchanges, including missing
   endpoints. See each captured binding, dead-letter route, alternate-exchange
   route, and confirmed-local shovel reference by role, and jump to its related

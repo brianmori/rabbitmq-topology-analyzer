@@ -262,15 +262,15 @@ class JobScheduler:
     ) -> AdmissionResult:
         """Atomically replay or admit one run within owner/global bounds."""
         now = datetime.now(UTC)
-        scope = (start.owner_context, start.operation, idempotency_key)
+        scope = (start.owner_context, start.operation.start_route_scope, idempotency_key)
         with self._lock:
             self._expire_terminal_locked(now)
             existing = self._idempotency.get(scope)
             if existing is not None:
                 run_id, existing_payload = existing
-                if existing_payload != canonical_payload:
-                    raise IdempotencyConflictError
                 run = self._runs[run_id]
+                if existing_payload != canonical_payload or run.operation is not start.operation:
+                    raise IdempotencyConflictError
                 if run.status.is_terminal:
                     run = self._refresh_terminal_locked(run, now)
                 return AdmissionResult(run=run, replayed=True)

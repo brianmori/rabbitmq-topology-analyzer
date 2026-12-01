@@ -1,4 +1,4 @@
-"""Viewer-authorized structural-cycle run, page, and detail routes."""
+"""Viewer-authorized cycle run, page, and detail routes."""
 
 from typing import Annotated
 
@@ -17,12 +17,12 @@ from cycles.schemas import (
     CycleRunResponse,  # noqa: TC001 - FastAPI resolves route annotations at runtime.
     CycleStartRequest,  # noqa: TC001 - FastAPI resolves route annotations at runtime.
 )
-from cycles.sdk_bridge import execute_structural_cycles
+from cycles.sdk_bridge import execute_cycles
 from jobs.models import AnalysisRun, JobStart, OperationKind, RunStatus
 from jobs.routes import admit_run, owned_run, require_snapshot, validated_start_ids
 from jobs.runtime import get_job_scheduler
 
-router = APIRouter(tags=["structural cycles"], dependencies=[Depends(require_viewer)])
+router = APIRouter(tags=["cycles"], dependencies=[Depends(require_viewer)])
 
 
 def _owned_cycle_run(
@@ -30,7 +30,13 @@ def _owned_cycle_run(
     snapshot_revision: str,
     owner_context: OwnerContext,
 ) -> AnalysisRun:
-    return owned_run(run_id, snapshot_revision, owner_context, OperationKind.STRUCTURAL_CYCLES)
+    return owned_run(
+        run_id,
+        snapshot_revision,
+        owner_context,
+        OperationKind.STRUCTURAL_CYCLES,
+        OperationKind.MESSAGE_LOOP_CANDIDATES,
+    )
 
 
 def _response_for_run(run: AnalysisRun) -> CycleRunResponse:
@@ -60,7 +66,7 @@ def start_cycle_run(
     owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> CycleRunResponse:
-    """Atomically replay or admit one SDK structural-cycle operation."""
+    """Atomically replay or admit one SDK cycle search."""
     analysis_id, key = validated_start_ids(request.analysis_id, idempotency_key)
     snapshot = require_snapshot(
         request.source, analysis_id, request.snapshot_revision, owner_context
@@ -72,13 +78,13 @@ def start_cycle_run(
     admission = admit_run(
         JobStart(
             owner_context=owner_context,
-            operation=OperationKind.STRUCTURAL_CYCLES,
+            operation=request.mode,
             source=request.source,
             analysis_id=analysis_id,
             snapshot_revision=request.snapshot_revision,
             topology=snapshot.topology,
             parameters=parameters,
-            worker=execute_structural_cycles,
+            worker=execute_cycles,
         ),
         key,
     )

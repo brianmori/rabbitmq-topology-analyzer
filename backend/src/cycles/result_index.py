@@ -1,4 +1,4 @@
-"""Seekable single-file index for one exact structural-cycle SDK result."""
+"""Seekable single-file index for one exact SDK cycle search result."""
 
 import io
 import struct
@@ -17,6 +17,7 @@ from cycles.schemas import (
     StoredCycle,
     StoredCycleMetadataEnvelope,
     StoredCycleSummary,
+    is_cycle_operation,
 )
 from jobs.models import AnalysisRun, OperationKind, ResultEnvelopeContext, RunStatus
 
@@ -55,10 +56,13 @@ def _validate_encode_context(
     cycles: Sequence[StoredCycle],
     result: CycleRunResult,
 ) -> None:
-    if context.operation is not OperationKind.STRUCTURAL_CYCLES:
-        raise ValueError("cycle result context has the wrong operation")
     if context.parameters != _cycle_parameters(result):
         raise ValueError("cycle result parameters do not match the completed result")
+    if (
+        context.operation is OperationKind.MESSAGE_LOOP_CANDIDATES
+        and result.cross_vhost_count is not None
+    ):
+        raise ValueError("message-loop candidates use one search limit across all vhosts")
     if any(cycle.cycle_index != index for index, cycle in enumerate(cycles)):
         raise ValueError("stored cycles are not in original SDK index order")
 
@@ -79,6 +83,8 @@ def encode_cycle_result(
     cross_vhost_count: int | None = None,
 ) -> bytes:
     """Encode metadata, fixed-width indexes, and JSON records into one file."""
+    if not is_cycle_operation(context.operation):
+        raise ValueError("cycle result context has the wrong operation")
     result = CycleRunResult(
         cycle_count=len(cycles),
         truncated=truncated,
@@ -90,7 +96,7 @@ def encode_cycle_result(
     metadata = (
         StoredCycleMetadataEnvelope(
             schema_version=1,
-            operation=OperationKind.STRUCTURAL_CYCLES,
+            operation=context.operation,
             source=context.source,
             analysis_id=context.analysis_id,
             snapshot_revision=context.snapshot_revision,
@@ -211,7 +217,8 @@ def _validate_run_metadata(
     envelope: StoredCycleMetadataEnvelope,
 ) -> None:
     if (
-        envelope.source is not run.source
+        envelope.operation is not run.operation
+        or envelope.source is not run.source
         or envelope.analysis_id != run.analysis_id
         or envelope.snapshot_revision != run.snapshot_revision
         or envelope.parameters != _cycle_parameters(envelope.result)
@@ -377,6 +384,8 @@ def read_cycle_detail(
 
 def cycle_run_response(run: AnalysisRun, repository: ResultRepository) -> CycleRunResponse:
     """Adapt run metadata while reading only the small cycle metadata frame."""
+    if not is_cycle_operation(run.operation):
+        raise ValueError("cycle run has the wrong operation")
     result: CycleRunResult | None = None
     if run.status is RunStatus.SUCCEEDED:
         result = read_cycle_metadata(run, repository).result
@@ -387,7 +396,7 @@ def cycle_run_response(run: AnalysisRun, repository: ResultRepository) -> CycleR
     )
     return CycleRunResponse(
         run_id=run.run_id,
-        operation=OperationKind.STRUCTURAL_CYCLES,
+        operation=run.operation,
         status=run.status,
         source=run.source,
         analysis_id=run.analysis_id,

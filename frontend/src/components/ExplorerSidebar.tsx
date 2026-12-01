@@ -26,6 +26,7 @@ interface ExplorerSidebarProps {
   cycleMaxCyclesError: string | null;
   cycleMaxCyclesUnbounded: boolean;
   cycleRunStatus: RunStatus | null;
+  candidateMode: boolean;
   cycleCanCancel: boolean;
   cycleCanRetry: boolean;
   computeRunActive: boolean;
@@ -74,6 +75,7 @@ export function ExplorerSidebar({
   cycleMaxCyclesError,
   cycleMaxCyclesUnbounded,
   cycleRunStatus,
+  candidateMode,
   cycleCanCancel,
   cycleCanRetry,
   computeRunActive,
@@ -290,7 +292,7 @@ export function ExplorerSidebar({
               aria-disabled={computeRunActive || cycleMaxCyclesError !== null}
               onClick={onStartCycle}
             >
-              {cycleActive ? "Structural cycles running…" : "Run structural cycles"}
+              {cycleActive && !candidateMode ? "Structural cycles running…" : "Run structural cycles"}
             </button>
             <p id="run-cycles-hint" className="field-hint">
               Find individual routes that return to where they started.

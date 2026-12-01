@@ -812,7 +812,7 @@ def _install_stubborn_worker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Callable[[], None]:
     module = scc_routes if operation == "scc" else cycle_routes
-    worker_name = "execute_cyclic_scc" if operation == "scc" else "execute_structural_cycles"
+    worker_name = "execute_cyclic_scc" if operation == "scc" else "execute_cycles"
     original_worker = getattr(module, worker_name)
     monkeypatch.setattr(module, worker_name, partial(_ignore_sigterm, marker))
 
