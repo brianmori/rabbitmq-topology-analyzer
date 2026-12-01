@@ -15,16 +15,20 @@ from jobs.immediate import (
     ImmediateRequestDisconnectedError,
 )
 from jobs.runtime import get_job_scheduler
-from topology.processing import process_topology_trace
+from topology.processing import process_topology_read
 from topology.schemas import (
+    TopologyDirectReferencesQuery,
+    TopologyDirectReferencesResponse,
     TopologyExport,
-    TopologyExportQuery,
     TopologyQuery,
     TopologyResponse,
+    TopologySnapshotQuery,
     TopologyTraceQuery,
     TopologyTraceResponse,
 )
 from topology.sdk_bridge import (
+    DirectReferenceResourceInvalidError,
+    DirectReferenceResourceNotFoundError,
     TraceResourceInvalidError,
     serialize_topology,
     serialize_topology_export,
@@ -32,6 +36,7 @@ from topology.sdk_bridge import (
 
 if TYPE_CHECKING:
     from core.state import AnalysisSnapshot
+    from topology.processing import TopologyReadQuery
 
 router = APIRouter(tags=["topology"], dependencies=[Depends(require_viewer)])
 
@@ -56,6 +61,17 @@ def _resolve_topology(query: TopologyQuery, owner_context: OwnerContext | None) 
     return snapshot
 
 
+def _resolve_topology_revision(
+    query: TopologySnapshotQuery, owner_context: OwnerContext | None
+) -> AnalysisSnapshot:
+    snapshot = _resolve_topology(query, owner_context)
+    if snapshot.snapshot_revision != query.snapshot_revision:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="snapshot_revision_mismatch"
+        )
+    return snapshot
+
+
 @router.get("/topology")
 @blocking_route
 def get_topology(
@@ -66,20 +82,16 @@ def get_topology(
     return serialize_topology(_resolve_topology(query, owner_context))
 
 
-@router.get("/topology/trace", response_model=TopologyTraceResponse)
-async def get_topology_trace(
-    query: Annotated[TopologyTraceQuery, Query()],
-    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+async def _read_topology(
+    query: TopologyReadQuery,
+    owner_context: OwnerContext | None,
     request: Request,
+    *,
+    cancelled_code: str,
 ) -> Response:
-    """Return the directed trace for one captured resource in an exact revision."""
-    snapshot = await run_blocking(_resolve_topology, query, owner_context)
-    if snapshot.snapshot_revision != query.snapshot_revision:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="snapshot_revision_mismatch"
-        )
+    snapshot = await run_blocking(_resolve_topology_revision, query, owner_context)
     try:
-        trace = await process_topology_trace(
+        result = await process_topology_read(
             snapshot.topology,
             query,
             scheduler=get_job_scheduler(),
@@ -89,6 +101,15 @@ async def get_topology_trace(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="trace_resource_invalid"
         ) from exc
+    except DirectReferenceResourceInvalidError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="direct_reference_resource_invalid",
+        ) from exc
+    except DirectReferenceResourceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="direct_reference_resource_not_found"
+        ) from exc
     except ImmediateCapacityUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -96,28 +117,45 @@ async def get_topology_trace(
             headers={"Retry-After": "1"},
         ) from exc
     except ImmediateRequestDisconnectedError as exc:
-        raise HTTPException(status_code=499, detail="trace_request_cancelled") from exc
+        raise HTTPException(status_code=499, detail=cancelled_code) from exc
     except ImmediateProcessError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR) from exc
     return Response(
-        content=trace, media_type="application/json", headers={"Cache-Control": "no-store"}
+        content=result, media_type="application/json", headers={"Cache-Control": "no-store"}
     )
+
+
+@router.get("/topology/trace", response_model=TopologyTraceResponse)
+async def get_topology_trace(
+    query: Annotated[TopologyTraceQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return the directed trace for one captured resource in an exact revision."""
+    return await _read_topology(
+        query, owner_context, request, cancelled_code="trace_request_cancelled"
+    )
+
+
+@router.get("/topology/direct-references", response_model=TopologyDirectReferencesResponse)
+async def get_topology_direct_references(
+    query: Annotated[TopologyDirectReferencesQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return SDK references to a queue or exchange in an exact revision."""
+    return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 
 @router.get("/topology/export")
 @blocking_route
 def export_topology(
-    query: Annotated[TopologyExportQuery, Query()],
+    query: Annotated[TopologySnapshotQuery, Query()],
     owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
     response: Response,
 ) -> TopologyExport:
     """Download the complete safe graph for the requested capture revision."""
-    snapshot = _resolve_topology(query, owner_context)
-    if snapshot.snapshot_revision != query.snapshot_revision:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="snapshot_revision_mismatch",
-        )
+    snapshot = _resolve_topology_revision(query, owner_context)
     filename = f"{snapshot.analysis_id}.topology.json"
     response.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
     response.headers["Cache-Control"] = "no-store"

@@ -22,6 +22,7 @@ import type {
   CycleRunResponse,
   RoutingRunResponse,
   SccRunResponse,
+  TopologyDirectReferencesResponse,
   TopologyResponse,
   TopologyTraceResponse,
 } from "../types/topology";
@@ -686,6 +687,107 @@ describe("TopologyExplorer", () => {
     expect(details.getByText("Select a resource or relationship to inspect it.")).toBeVisible();
     await user.click(queues);
     expect(details.getByText("Select a resource or relationship to inspect it.")).toBeVisible();
+  });
+
+  it("lists parallel references and reveals the exact same-named endpoint by wire ID", async () => {
+    const user = userEvent.setup();
+    const missing = {
+      ...topologyFixture.nodes[0],
+      id: "m1.audit-exchange",
+      data: { ...topologyFixture.nodes[0].data, vhost: "/audit", isMissing: true },
+    };
+    const topology: TopologyResponse = { ...topologyFixture, nodes: [...topologyFixture.nodes, missing] };
+    const bind = { role: "binding_target", relatedNodeId: "n1.orders-exchange", routingKey: "orders.*" } as const;
+    const lookup = vi.spyOn(topologyApi, "fetchTopologyDirectReferences")
+      .mockResolvedValueOnce({
+        snapshotRevision: topology.snapshotRevision,
+        resourceNodeId: "n1.orders-queue",
+        isPresent: true,
+        references: [bind, bind, { role: "binding_target", relatedNodeId: missing.id, routingKey: "" }],
+      })
+      .mockResolvedValueOnce({
+        snapshotRevision: topology.snapshotRevision,
+        resourceNodeId: missing.id,
+        isPresent: false,
+        references: [{ role: "binding_source", relatedNodeId: "n1.orders-queue", routingKey: "" }],
+      });
+    render(<TopologyExplorer access={accessFixture} topology={topology} resetGeneration={0} />);
+    await user.click(screen.getByRole("checkbox", { name: "/audit" }));
+    await user.click(screen.getByRole("button", { name: "Inspect test queue" }));
+    const openReferences = () => user.click(screen.getByRole("button", { name: "Direct references" }));
+    expect(lookup).not.toHaveBeenCalled();
+    await openReferences();
+
+    const list = await screen.findByRole("list", { name: "Captured direct references" });
+    expect(within(list).getAllByText("Binding target")).toHaveLength(3);
+    expect(within(list).getAllByRole("button", { name: "exchange orders.events in vhost /orders" })).toHaveLength(2);
+    expect(within(list).getByText("Routing key (empty)")).toBeVisible();
+    await user.click(within(list).getByRole("button", { name: "Reveal MISSING exchange orders.events in vhost /audit" }));
+    const details = within(screen.getByRole("region", { name: "Resource details" }));
+    expect(details.getByText(missing.id)).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: "/audit" })).toBeChecked();
+    await openReferences();
+    expect(await details.findByText(/MISSING · Referenced in the capture/)).toBeVisible();
+    expect(details.getByText("Binding source")).toBeVisible();
+    expect(lookup).toHaveBeenLastCalledWith(topology, missing.id, expect.any(AbortSignal));
+  });
+
+  it("drops an obsolete reference request and refreshes only for a current stale revision", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<TopologyDirectReferencesResponse>();
+    const unavailable = vi.fn();
+    const stale = new topologyApi.ApiError(409, "snapshot_revision_mismatch", "Capture changed.", null);
+    const lookup = vi.spyOn(topologyApi, "fetchTopologyDirectReferences")
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(stale);
+    render(
+      <TopologyExplorer
+        access={accessFixture}
+        topology={topologyFixture}
+        resetGeneration={0}
+        onSnapshotUnavailable={unavailable}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Inspect test queue" }));
+    await user.click(screen.getByRole("button", { name: "Direct references" }));
+    expect(screen.getByText("Loading direct references…")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Inspect test exchange" }));
+    expect(lookup.mock.calls[0][2].aborted).toBe(true);
+    await act(async () => pending.reject(stale));
+    expect(unavailable).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Direct references" }));
+    await waitFor(() => expect(unavailable).toHaveBeenCalledExactlyOnceWith("changed"));
+  });
+
+  it("distinguishes an empty reference list from an unknown resource", async () => {
+    const user = userEvent.setup();
+    const unavailable = vi.fn();
+    vi.spyOn(topologyApi, "fetchTopologyDirectReferences")
+      .mockResolvedValueOnce({
+        snapshotRevision: topologyFixture.snapshotRevision,
+        resourceNodeId: "n1.orders-queue",
+        isPresent: true,
+        references: [],
+      })
+      .mockRejectedValueOnce(new topologyApi.ApiError(
+        404, "direct_reference_resource_not_found", "The resource identity is unknown in this capture.", null,
+      ));
+    render(
+      <TopologyExplorer
+        access={accessFixture}
+        topology={topologyFixture}
+        resetGeneration={0}
+        onSnapshotUnavailable={unavailable}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Inspect test queue" }));
+    await user.click(screen.getByRole("button", { name: "Direct references" }));
+    expect(await screen.findByText("No captured direct references.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Inspect test exchange" }));
+    await user.click(screen.getByRole("button", { name: "Direct references" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The resource identity is unknown in this capture.");
+    expect(unavailable).not.toHaveBeenCalled();
   });
 
   it.each([

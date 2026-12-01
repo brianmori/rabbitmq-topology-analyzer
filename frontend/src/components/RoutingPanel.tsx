@@ -1,4 +1,4 @@
-import { useId, useMemo } from "react";
+import { useMemo } from "react";
 import {
   ROUTING_EXPECTATIONS,
   ROUTING_OPEN_BRANCH_MESSAGE,
@@ -14,6 +14,7 @@ import type {
   TopologyResponse,
 } from "../types/topology";
 import { RoutingOriginPicker } from "./RoutingOriginPicker";
+import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
 
 const ORIGIN_STATUS_LABELS: Record<RoutingResult["originStatus"], string> = {
   evaluated: "Evaluated",
@@ -34,44 +35,25 @@ function QueueList({ queues }: { queues: ReadonlyArray<RoutingResource> }) {
   );
 }
 
-export type DestinationVisibility =
-  | { kind: "visible" }
-  | { kind: "hidden"; reason: string }
-  | { kind: "unavailable" };
-
 interface DestinationNavigation {
-  destinationVisibility: (id: string) => DestinationVisibility;
+  destinationVisibility: (id: string) => ResourceVisibility;
   onNavigateDestination: (id: string) => void;
 }
 
 function DestinationList({ queues, destinationVisibility, onNavigateDestination }: DestinationNavigation & {
   queues: ReadonlyArray<RoutingResource>;
 }) {
-  const listId = useId();
   return queues.length === 0 ? <p>None</p> : (
     <ul className="routing-destination-list">
-      {queues.map((queue, index) => {
-        const label = resourceLabel(queue);
-        const visibility = destinationVisibility(queue.nodeId);
-        const reasonId = `${listId}-${index}`;
-        return (
-          <li key={queue.nodeId}>
-            {visibility.kind === "unavailable" ? (
-              <>{label}<span className="muted">Unavailable in the current topology.</span></>
-            ) : (
-              <button
-                type="button"
-                className="text-button"
-                aria-describedby={visibility.kind === "hidden" ? reasonId : undefined}
-                onClick={() => onNavigateDestination(queue.nodeId)}
-              >
-                {visibility.kind === "hidden" ? `Reveal ${label}` : label}
-              </button>
-            )}
-            {visibility.kind === "hidden" && <span id={reasonId} className="muted">{visibility.reason}</span>}
-          </li>
-        );
-      })}
+      {queues.map((queue) => (
+        <li key={queue.nodeId}>
+          <ResourceNavigation
+            label={resourceLabel(queue)}
+            visibility={destinationVisibility(queue.nodeId)}
+            onNavigate={() => onNavigateDestination(queue.nodeId)}
+          />
+        </li>
+      ))}
     </ul>
   );
 }

@@ -138,9 +138,13 @@ def _definitions_fixture() -> dict[str, object]:
     }
 
 
-def _sdk_loaded_snapshot(tmp_path: Path) -> state.AnalysisSnapshot:
+def _sdk_loaded_snapshot(
+    tmp_path: Path, definitions: dict[str, object] | None = None
+) -> state.AnalysisSnapshot:
     definitions_path = tmp_path / "definitions.json"
-    definitions_path.write_text(json.dumps(_definitions_fixture()), encoding="utf-8")
+    definitions_path.write_text(
+        json.dumps(_definitions_fixture() if definitions is None else definitions), encoding="utf-8"
+    )
     auditor = ClusterAuditor.from_files(
         definitions_path=definitions_path,
         in_cluster_amqp_hosts=("secret.internal",),
@@ -386,6 +390,150 @@ def test_topology_trace_uses_exact_snapshot_and_graph_ids(
     assert missing_target["id"] in trace["nodeIds"]
     assert trace["downstreamEnds"] == []
     assert trace["downstreamCutoffs"] == [edge["target"]]
+
+
+def test_direct_references_preserve_sdk_roles_parallel_bindings_and_missing_nodes(
+    tmp_path: Path,
+) -> None:
+    definitions = _definitions_fixture()
+    vhosts, queues, bindings, parameters = (
+        definitions[key] for key in ("vhosts", "queues", "bindings", "parameters")
+    )
+    assert isinstance(vhosts, list) and isinstance(queues, list)
+    assert isinstance(bindings, list) and isinstance(parameters, list)
+    vhosts.append({"name": "archive"})
+    queues.append({**queues[0], "vhost": "archive", "arguments": {"x-queue-type": "classic"}})
+    bindings.append({**bindings[0], "destination": "missing-queue", "routing_key": ""})
+    parameters.append(
+        {
+            **parameters[0],
+            "name": "unconfirmed-shovel",
+            "value": {
+                **parameters[0]["value"],
+                "src-uri": "amqp://user:secret@outside.invalid/orders",
+                "dest-uri": "amqp://user:secret@outside.invalid/orders",
+            },
+        },
+    )
+    snapshot = _sdk_loaded_snapshot(tmp_path, definitions)
+    with TestClient(app) as client:
+        replace_static_analyses({snapshot.analysis_id: snapshot})
+        source = {"source": "static", "analysis_id": snapshot.analysis_id}
+        graph = client.get("/api/topology", params=source).json()
+        nodes = {
+            (node["data"]["vhost"], node["data"]["name"]): node["id"] for node in graph["nodes"]
+        }
+        queue = nodes["orders", "orders-q"]
+        exchange = nodes["orders", "orders-x"]
+        shovel = nodes["orders", "ship-orders"]
+        missing_exchange = nodes["orders", "missing-target"]
+        missing_queue = nodes["orders", "missing-queue"]
+        unreferenced = nodes["archive", "orders-q"]
+        query = {**source, "snapshot_revision": graph["snapshotRevision"]}
+
+        def get_references(node_id: str) -> dict[str, object]:
+            response = client.get(
+                "/api/topology/direct-references",
+                params={**query, "node_id": node_id},
+            )
+            assert response.status_code == 200, response.text
+            assert response.headers["Cache-Control"] == "no-store"
+            return response.json()
+
+        assert get_references(queue) == {
+            "snapshotRevision": graph["snapshotRevision"],
+            "resourceNodeId": queue,
+            "isPresent": True,
+            "references": [
+                {"role": "binding_target", "relatedNodeId": exchange, "routingKey": "orders.*"},
+                {"role": "binding_target", "relatedNodeId": exchange, "routingKey": "orders.*"},
+                {"role": "shovel_destination", "relatedNodeId": shovel, "routingKey": None},
+                {"role": "shovel_source", "relatedNodeId": shovel, "routingKey": None},
+            ],
+        }
+        assert get_references(exchange)["references"] == [
+            {"role": "binding_source", "relatedNodeId": missing_queue, "routingKey": ""},
+            {"role": "binding_source", "relatedNodeId": queue, "routingKey": "orders.*"},
+            {"role": "binding_source", "relatedNodeId": queue, "routingKey": "orders.*"},
+        ]
+        assert get_references(missing_exchange) == {
+            "snapshotRevision": graph["snapshotRevision"],
+            "resourceNodeId": missing_exchange,
+            "isPresent": False,
+            "references": [
+                {"role": "alternate_exchange", "relatedNodeId": exchange, "routingKey": None},
+                {"role": "dead_letter_exchange", "relatedNodeId": queue, "routingKey": None},
+            ],
+        }
+        assert get_references(unreferenced) == {
+            "snapshotRevision": graph["snapshotRevision"],
+            "resourceNodeId": unreferenced,
+            "isPresent": True,
+            "references": [],
+        }
+
+
+def test_direct_references_enforce_viewer_ownership_and_exact_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
+    snapshot = replace(_sdk_loaded_snapshot(tmp_path), source=AnalysisSource.SESSION)
+    owner = OwnerContext(principal_id="references-viewer", session_id=str(uuid4()))
+    headers = {"X-Session-Token": owner.session_id}
+    resource = next(queue.id for queue in snapshot.topology.queues if queue.id.name == "orders-q")
+    query = {
+        "source": "session",
+        "analysis_id": snapshot.analysis_id,
+        "snapshot_revision": snapshot.snapshot_revision,
+        "node_id": node_wire_id(resource),
+    }
+    path = "/api/topology/direct-references"
+
+    async def viewer() -> Principal:
+        return Principal(owner.principal_id, frozenset({AppRole.VIEWER}), AuthMode.NONE)
+
+    async def no_role() -> Principal:
+        return Principal(owner.principal_id, frozenset(), AuthMode.NONE)
+
+    with TestClient(app) as client:
+        publish_session_analysis(owner, snapshot)
+        app.dependency_overrides[get_principal] = viewer
+        valid = client.get(path, params=query, headers=headers)
+        unknown_id = node_wire_id(replace(resource, name="unknown"))
+        unknown = client.get(path, params={**query, "node_id": unknown_id}, headers=headers)
+        wrong_prefix_query = {**query, "node_id": node_wire_id(resource, is_missing=True)}
+        wrong_prefix = client.get(path, params=wrong_prefix_query, headers=headers)
+        other_owner = client.get(path, params=query, headers={"X-Session-Token": str(uuid4())})
+        missing_session = client.get(path, params=query)
+
+        scheduler = get_job_scheduler()
+        occupied = scheduler.try_acquire_immediate()
+        assert occupied is not None
+        try:
+            busy = client.get(path, params=query, headers=headers)
+            replacement = replace(snapshot, snapshot_revision="sha256:" + "b" * 64)
+            publish_session_analysis(owner, replacement)
+            stale = client.get(path, params=query, headers=headers)
+        finally:
+            scheduler.release_immediate(occupied)
+        assert scheduler.compute_slots.leased == scheduler.run_count() == 0
+
+        app.dependency_overrides[get_principal] = no_role
+        forbidden = client.get(path, params=query, headers=headers)
+
+    assert valid.status_code == 200
+    assert unknown.status_code == 404
+    assert unknown.json()["error"]["code"] == "direct_reference_resource_not_found"
+    assert wrong_prefix.status_code == 422
+    assert wrong_prefix.json()["error"]["code"] == "direct_reference_resource_invalid"
+    assert other_owner.status_code == 404
+    assert other_owner.json()["error"]["code"] == "not_found"
+    assert missing_session.status_code == 400
+    assert busy.status_code == 503
+    assert busy.headers["Retry-After"] == "1"
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+    assert forbidden.status_code == 403
 
 
 def test_topology_export_downloads_the_complete_safe_sdk_graph(tmp_path: Path) -> None:

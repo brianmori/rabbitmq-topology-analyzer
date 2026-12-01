@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { TopologyEdge, TopologyNode } from "../types/topology";
 import { safeEdgeDetailRows, safeEdgeSummary, safeNodeDetailRows } from "./details";
 
@@ -10,10 +11,11 @@ interface DetailsPanelProps {
   traceBoundary?: string;
   showOtherInputs?: boolean;
   onShowOtherInputsChange?: (show: boolean) => void;
+  children?: ReactNode;
 }
 
 export function DetailsPanel({
-  selection, nodes, edges, traceBoundary, showOtherInputs, onShowOtherInputsChange,
+  selection, nodes, edges, traceBoundary, showOtherInputs, onShowOtherInputsChange, children,
 }: DetailsPanelProps) {
   const selectedNode =
     selection?.kind === "node" ? nodes.find((node) => node.id === selection.id) : undefined;
@@ -55,6 +57,7 @@ export function DetailsPanel({
           ))}
         </dl>
       )}
+      {children}
     </section>
   );
 }

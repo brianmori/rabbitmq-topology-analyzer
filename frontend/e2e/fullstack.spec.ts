@@ -295,7 +295,7 @@ test("preserves a trace viewport when exploration filters keep the same drawing"
   expect(await transform()).toBe(zoomed);
 });
 
-test("wraps a long trace heading and reveals other inputs on a missing endpoint", async ({ page }) => {
+test("inspects direct references and traces other inputs on a missing endpoint", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
   const name = "W".repeat(250);
@@ -335,6 +335,13 @@ test("wraps a long trace heading and reveals other inputs on a missing endpoint"
   const controls = page.getByRole("form", { name: "Trace controls" });
   await missing.click();
   await expect(controls).toHaveCount(0);
+  const inspection = page.getByRole("tabpanel", { name: "Inspection" });
+  await inspection.getByRole("button", { name: "Direct references" }).click();
+  const references = inspection.getByRole("list", { name: "Captured direct references" });
+  await expect(references.getByText("Dead-letter exchange")).toBeVisible();
+  await expect(references.getByText("Alternate exchange")).toBeVisible();
+  await references.getByRole("button", { name: `queue orders-q in vhost ${vhost}` }).click();
+  await expect(inspection.getByText("orders-q", { exact: true })).toBeVisible();
   await canvas.getByRole("button", { name: `Inspect exchange ${name}, vhost ${vhost}` }).click();
   const heading = controls.getByText(`Trace from ${name} (${vhost})`);
   await expect(heading).toBeVisible();

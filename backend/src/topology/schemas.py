@@ -5,6 +5,7 @@ from enum import StrEnum
 from typing import Literal
 
 from pydantic import Field
+from rabbitmq_management_sdk.topology import DirectReferenceRole  # noqa: TC002 - Pydantic enum.
 
 from analyses.schemas import ClusterSummary  # noqa: TC001 - Pydantic resolves at runtime.
 from core.query import SnapshotRevisionQuery, StrictQuery
@@ -22,14 +23,37 @@ class TopologyQuery(StrictQuery):
     analysis_id: str
 
 
-class TopologyExportQuery(TopologyQuery, SnapshotRevisionQuery):
-    """Select the exact visible snapshot for a download."""
+class TopologySnapshotQuery(TopologyQuery, SnapshotRevisionQuery):
+    """Select the exact revision of an accessible snapshot."""
+
+
+class TopologyDirectReferencesQuery(TopologySnapshotQuery):
+    """Select a queue or exchange identity on a specific snapshot."""
+
+    node_id: str
+
+
+class TopologyDirectReference(CamelModel):
+    """One SDK reference with only its safe routing metadata and related ID."""
+
+    role: DirectReferenceRole
+    related_node_id: str
+    routing_key: str | None
+
+
+class TopologyDirectReferencesResponse(CamelModel):
+    """References to a captured resource or a known missing endpoint."""
+
+    snapshot_revision: str
+    resource_node_id: str
+    is_present: bool
+    references: tuple[TopologyDirectReference, ...]
 
 
 type TraceDirection = Literal["downstream", "upstream", "both"]
 
 
-class TopologyTraceQuery(TopologyQuery, SnapshotRevisionQuery):
+class TopologyTraceQuery(TopologySnapshotQuery):
     """Select a captured resource and direction on a specific snapshot."""
 
     node_id: str

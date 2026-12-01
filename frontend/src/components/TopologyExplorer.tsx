@@ -61,9 +61,11 @@ import type {
   TraceDirection,
 } from "../types/topology";
 import { DetailsPanel, type GraphSelection } from "./DetailsPanel";
+import { DirectReferences } from "./DirectReferences";
 import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
-import { RoutingPanel, type DestinationVisibility } from "./RoutingPanel";
+import type { ResourceVisibility } from "./ResourceNavigation";
+import { RoutingPanel } from "./RoutingPanel";
 import { SccResults } from "./SccResults";
 import { TraceControls } from "./TraceControls";
 import { TraceMembership } from "./TraceMembership";
@@ -240,7 +242,7 @@ export function TopologyExplorer({
     }
   }, []);
 
-  const focusResultResource = useCallback((id: string, kind: "trace" | "routing") => {
+  const focusResultResource = useCallback((id: string, kind: "trace" | "jump") => {
     inspect({ kind: "node", id });
     setResourceFocus({ kind, id });
     const drawing = graphDrawingRef.current;
@@ -1368,7 +1370,7 @@ export function TopologyExplorer({
     focusGraph();
   }
 
-  function routingDestinationVisibility(id: string): DestinationVisibility {
+  function resourceVisibility(id: string): ResourceVisibility {
     if (visibleNodeIds.has(id)) return { kind: "visible" };
     const node = nodesById.get(id);
     if (!node) return { kind: "unavailable" };
@@ -1382,7 +1384,7 @@ export function TopologyExplorer({
     return { kind: "hidden", reason: focus ? `${reason} Revealing it returns to Exploration view.` : reason };
   }
 
-  function navigateToRoutingDestination(id: string) {
+  function navigateToGraphResource(id: string) {
     const node = nodesById.get(id);
     if (!node) return;
     if (!visibleNodeIds.has(id)) {
@@ -1394,7 +1396,7 @@ export function TopologyExplorer({
       if (node.data.kind === "exchange" && node.data.isDefault) setHideDefaultExchanges(false);
     }
     setSearchCentering("paused");
-    focusResultResource(id, "routing");
+    focusResultResource(id, "jump");
   }
 
   const drawerTabs = DRAWER_TABS.filter((tab) =>
@@ -1675,7 +1677,20 @@ export function TopologyExplorer({
                         return next;
                       });
                     }}
-                  />
+                  >
+                    {drawerTab === "Inspection" && selectedNode && selectedNode.type !== "shovel" && (
+                      <DirectReferences
+                        key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision, selectedNode.id])}
+                        node={selectedNode}
+                        snapshot={topology}
+                        nodesById={nodesById}
+                        resourceVisibility={resourceVisibility}
+                        onNavigate={navigateToGraphResource}
+                        requestErrorMessage={requestErrorMessage}
+                        isWorkspaceCurrent={isWorkspaceCurrent}
+                      />
+                    )}
+                  </DetailsPanel>
                 </div>
                 <div
                   role="tabpanel"
@@ -1751,8 +1766,8 @@ export function TopologyExplorer({
                         onSelectionChange={setRoutingSelection}
                         run={routing}
                         computeRunActive={computeRunActive}
-                        destinationVisibility={routingDestinationVisibility}
-                        onNavigateDestination={navigateToRoutingDestination}
+                        destinationVisibility={resourceVisibility}
+                        onNavigateDestination={navigateToGraphResource}
                       />
                     )}
                   </div>
