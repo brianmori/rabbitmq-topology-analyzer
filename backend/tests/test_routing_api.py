@@ -6,20 +6,24 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from rabbitmq_management_sdk import ClusterAuditor
 
 import routing.router as routing_routes
+from jobs.models import OperationKind, ResultEnvelopeContext
 from jobs.runtime import get_job_scheduler
 from main import app
+from routing.schemas import MAX_ROUTING_CHECKS, StoredRoutingBatchEnvelope
+from routing.sdk_bridge import execute_routing_batch
+from topology.wire_ids import node_wire_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from rabbitmq_management_sdk.topology import ClusterTopology
-
-    from jobs.models import ResultEnvelopeContext
+    from rabbitmq_management_sdk.topology import ClusterTopology, RoutingContract
 
 _CAPTURES = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
 _RUNS = "/api/routing-runs"
+_BATCH = f"{_RUNS}/batch"
 
 
 @pytest.fixture
@@ -69,10 +73,14 @@ def _request(graph: dict[str, Any], origin: str = "publish", **kwargs: Any) -> d
 
 
 def _completed(
-    client: TestClient, request: dict[str, Any], headers: dict[str, str] | None = None
+    client: TestClient,
+    request: dict[str, Any],
+    headers: dict[str, str] | None = None,
+    *,
+    start_path: str = _RUNS,
 ) -> dict[str, Any]:
     headers = headers or _headers()
-    response = client.post(_RUNS, json=request, headers=headers)
+    response = client.post(start_path, json=request, headers=headers)
     assert response.status_code == 202, response.text
     path = f"{_RUNS}/{response.json()['runId']}"
     deadline = time.monotonic() + 8
@@ -85,6 +93,117 @@ def _completed(
         assert response.status_code == 200, response.text
     assert response.json()["status"] == "succeeded", response.text
     return response.json()
+
+
+def _batch_request(graph: dict[str, Any], *checks: dict[str, Any]) -> dict[str, Any]:
+    fields = ("source", "analysisId", "snapshotRevision")
+    return {
+        **{key: graph[key] for key in fields},
+        "checks": [
+            {key: value for key, value in check.items() if key not in fields} for check in checks
+        ],
+    }
+
+
+def test_batch_mixes_verdicts_in_input_order_and_uses_ordered_replay(client: TestClient) -> None:
+    graph = _topology(client)
+    a, b = (_node(graph, "queue", name) for name in ("A", "B"))
+    request = _batch_request(
+        graph,
+        _request(graph, "direct-keys", name="Unspecified", queueNodeIds=[a, b]),
+        _request(graph, "direct-keys", name=" Empty reaches A ", routingKey=""),
+        _request(graph, "direct-keys", name="Empty reaches B", routingKey="", queueNodeIds=[b]),
+    )
+    headers = _headers()
+    completed = _completed(client, request, headers, start_path=_BATCH)
+    assert completed["operation"] == "routing_expectation_batch"
+    checks = completed["result"]["checks"]
+    assert [(c["name"], c["routingKey"], c["verdict"]) for c in checks] == [
+        ("Unspecified", None, "undetermined"),
+        ("Empty reaches A", "", "satisfied"),
+        ("Empty reaches B", "", "violated"),
+    ]
+    assert [q["nodeId"] for q in checks[0]["conditionalDestinations"]] == [a, b]
+    assert checks[1]["establishedDestinations"] == checks[2]["establishedDestinations"]
+    assert [q["nodeId"] for q in checks[1]["establishedDestinations"]] == [a]
+    assert "must-not-leak" not in str(checks)
+
+    first, *others = request["checks"]
+    replay = client.post(
+        _BATCH,
+        json={**request, "checks": [{**first, "queueNodeIds": [b, a, b]}, *others]},
+        headers=headers,
+    )
+    assert replay.status_code == 200
+    assert replay.json()["runId"] == completed["runId"]
+    assert replay.json()["result"] == completed["result"]
+    for changed in (
+        [*others, first],
+        [{**first, "name": "Renamed"}, *others],
+        [{**first, "routingKey": ""}, *others],
+    ):
+        conflict = client.post(_BATCH, json={**request, "checks": changed}, headers=headers)
+        assert conflict.status_code == 409
+        assert conflict.json()["error"]["code"] == "idempotency_key_reused"
+    single = _completed(client, _request(graph), headers)
+    assert single["runId"] != completed["runId"]
+
+
+def test_batch_worker_passes_repeated_publications_in_one_sdk_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core.state import AnalysisSource
+
+    auditor = ClusterAuditor.from_files(_CAPTURES / "routing-fanout.definitions.json")
+    topology = auditor.topology
+    origin = next(node for node in topology.all_node_ids if node.name == "direct-keys")
+    calls: list[tuple[RoutingContract, ...]] = []
+    evaluate = ClusterAuditor.evaluate_routing_contracts
+
+    def record(self: ClusterAuditor, checks: list[RoutingContract]):
+        calls.append(tuple(checks))
+        return evaluate(self, checks)
+
+    monkeypatch.setattr(ClusterAuditor, "evaluate_routing_contracts", record)
+    params = {
+        "originNodeId": node_wire_id(origin),
+        "routingKey": "",
+        "expectation": "avoids",
+        "queueNodeIds": (),
+    }
+    context = ResultEnvelopeContext(
+        operation=OperationKind.ROUTING_EXPECTATION_BATCH,
+        source=AnalysisSource.STATIC,
+        analysis_id="routing-fanout",
+        snapshot_revision="sha256:" + "a" * 64,
+        parameters={"checks": ({"name": "First", **params}, {"name": "Second", **params})},
+    )
+    envelope = StoredRoutingBatchEnvelope.model_validate_json(
+        execute_routing_batch(topology, context)
+    )
+    assert [[(item.name, item.origin, item.routing_key) for item in call] for call in calls] == [
+        [("First", origin, ""), ("Second", origin, "")],
+    ]
+    assert [check.name for check in envelope.result.checks] == ["First", "Second"]
+
+
+def test_batch_validation_is_bounded_and_atomic(client: TestClient) -> None:
+    graph = _topology(client)
+    request = _batch_request(graph, _request(graph, name="Valid"))
+    (check,) = request["checks"]
+    missing_key = {key: value for key, value in check.items() if key != "routingKey"}
+    for checks in (
+        [],
+        [check] * (MAX_ROUTING_CHECKS + 1),
+        [check, {**check, "name": "  "}],
+        [check, {**check, "name": "a" * 121}],
+        [check, {**check, "queueNodeIds": []}],
+        [check, {**check, "originNodeId": check["queueNodeIds"][0]}],
+        [check, missing_key],
+    ):
+        response = client.post(_BATCH, json={**request, "checks": checks}, headers=_headers())
+        assert response.status_code == 422, response.text
+    assert get_job_scheduler().run_count() == 0
 
 
 def test_fanout_verdicts_and_wire_ids_survive_worker_transfer(client: TestClient) -> None:
@@ -240,13 +359,16 @@ def _upload(client: TestClient, headers: dict[str, str], fixture: str) -> None:
     assert response.status_code in {200, 201}, response.text
 
 
-def test_session_revision_and_owner_isolation(client: TestClient) -> None:
+@pytest.mark.parametrize("start_path", [_RUNS, _BATCH])
+def test_session_revision_and_owner_isolation(client: TestClient, start_path: str) -> None:
     owner, other = _headers(), _headers()
     _upload(client, owner, "routing-fanout.definitions.json")
     graph = _topology(client, "private-routing", source="session", headers=owner)
     request = _request(graph)
-    assert client.post(_RUNS, json=request, headers=other).status_code == 404
-    completed = _completed(client, request, owner)
+    if start_path == _BATCH:
+        request = _batch_request(graph, {**request, "name": "Batch check"})
+    assert client.post(start_path, json=request, headers=other).status_code == 404
+    completed = _completed(client, request, owner, start_path=start_path)
     path = f"{_RUNS}/{completed['runId']}"
     query = {"snapshot_revision": graph["snapshotRevision"]}
     for method in ("GET", "DELETE"):
@@ -259,7 +381,7 @@ def test_session_revision_and_owner_isolation(client: TestClient) -> None:
 
     _upload(client, owner, "routing-policy.definitions.json")
     assert client.get(path, params=query, headers=owner).status_code == 404
-    stale = client.post(_RUNS, json=request, headers=owner)
+    stale = client.post(start_path, json=request, headers=owner)
     assert stale.status_code == 409
     assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
 
@@ -272,16 +394,22 @@ def _wait_in_worker(
         time.sleep(0.1)
 
 
+@pytest.mark.parametrize("start_path", [_RUNS, _BATCH])
 def test_cancel_reaps_running_worker_and_publishes_no_result(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start_path: str
 ) -> None:
     marker = tmp_path / "running"
     monkeypatch.setattr(
-        routing_routes, "execute_routing_expectation", partial(_wait_in_worker, marker)
+        routing_routes,
+        "execute_routing_batch" if start_path == _BATCH else "execute_routing_expectation",
+        partial(_wait_in_worker, marker),
     )
-    request = _request(_topology(client))
+    graph = _topology(client)
+    request = _request(graph)
+    if start_path == _BATCH:
+        request = _batch_request(graph, {**request, "name": "Batch check"})
     owner = _headers()
-    started = client.post(_RUNS, json=request, headers=owner)
+    started = client.post(start_path, json=request, headers=owner)
     assert started.status_code == 202
     deadline = time.monotonic() + 8
     while not marker.exists():

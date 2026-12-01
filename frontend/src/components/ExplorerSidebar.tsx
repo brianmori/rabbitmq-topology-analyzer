@@ -18,6 +18,7 @@ interface ExplorerSidebarProps {
   onShowCycles: () => void;
   onShowRouting: () => void;
   onCancelRouting?: () => void;
+  routingBatchActive: boolean;
   onReturnToGraph: () => void;
   sccRunStatus: RunStatus | null;
   sccCanCancel: boolean;
@@ -67,6 +68,7 @@ export function ExplorerSidebar({
   onShowCycles,
   onShowRouting,
   onCancelRouting,
+  routingBatchActive,
   onReturnToGraph,
   sccRunStatus,
   sccCanCancel,
@@ -318,7 +320,9 @@ export function ExplorerSidebar({
             )}
             <button type="button" onClick={onShowRouting}>Check a routing expectation</button>
             {onCancelRouting && (
-              <button type="button" className="secondary-button" onClick={onCancelRouting}>Cancel routing check</button>
+              <button type="button" className="secondary-button" onClick={onCancelRouting}>
+                {routingBatchActive ? "Cancel routing batch" : "Cancel routing check"}
+              </button>
             )}
           </div>
         ) : (

@@ -12,102 +12,140 @@ from jobs.models import JobStart, OperationKind, RunStatus
 from jobs.routes import admit_run, owned_run, require_snapshot, validated_start_ids
 from jobs.runtime import get_job_scheduler
 from routing.schemas import (
+    RoutingBatchRunResponse,
+    RoutingBatchStartRequest,
+    RoutingResult,
     RoutingRunError,
     RoutingRunResponse,
+    RoutingSelection,
     RoutingStartRequest,
+    StoredRoutingBatchEnvelope,
     StoredRoutingEnvelope,
 )
 from routing.sdk_bridge import (
     InvalidRoutingSelection,
+    execute_routing_batch,
     execute_routing_expectation,
     validate_routing_selection,
 )
 
 if TYPE_CHECKING:
-    from jobs.models import AnalysisRun
+    from jobs.models import AnalysisRun, JobParameter
 
 router = APIRouter(tags=["routing expectations"], dependencies=[Depends(require_viewer)])
 _OPERATION = OperationKind.ROUTING_EXPECTATION
+_BATCH_OPERATION = OperationKind.ROUTING_EXPECTATION_BATCH
 
 
-def _response_for_run(run: AnalysisRun) -> RoutingRunResponse:
-    result = None
-    if run.status is RunStatus.SUCCEEDED:
-        try:
-            envelope = StoredRoutingEnvelope.model_validate_json(
-                get_job_scheduler().result_repository.read(run.run_id),
-            )
-            if (
-                envelope.source is not run.source
-                or envelope.analysis_id != run.analysis_id
-                or envelope.snapshot_revision != run.snapshot_revision
-                or envelope.parameters.origin_node_id != envelope.result.origin.node_id
-                or envelope.parameters.routing_key != envelope.result.routing_key
-                or envelope.parameters.expectation is not envelope.result.expectation
-                or set(envelope.parameters.queue_node_ids)
-                != {queue.node_id for queue in envelope.result.queues}
-            ):
-                raise ValueError("committed routing result does not match its run")
-            result = envelope.result
-        except (OSError, ValueError) as exc:
-            raise HTTPException(
-                status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="The completed routing result is unavailable.",
-            ) from exc
-
-    return RoutingRunResponse(
-        run_id=run.run_id,
-        operation=_OPERATION,
-        status=run.status,
-        source=run.source,
-        analysis_id=run.analysis_id,
-        snapshot_revision=run.snapshot_revision,
-        created_at=run.created_at,
-        started_at=run.started_at,
-        finished_at=run.finished_at,
-        heartbeat_expires_at=run.heartbeat_expires_at,
-        result_expires_at=run.result_expires_at,
-        error=RoutingRunError(code=run.error.code, message=run.error.message)
-        if run.error
-        else None,
-        result=result,
+def _evidence_matches(selection: RoutingSelection, result: RoutingResult) -> bool:
+    return (
+        selection.origin_node_id == result.origin.node_id
+        and selection.routing_key == result.routing_key
+        and selection.expectation is result.expectation
+        and set(selection.queue_node_ids) == {queue.node_id for queue in result.queues}
     )
 
 
-@router.post("/routing-runs", status_code=status.HTTP_202_ACCEPTED)
-@blocking_route
-def start_routing_run(
-    request: RoutingStartRequest,
+def _read_envelope(run: AnalysisRun) -> StoredRoutingEnvelope | StoredRoutingBatchEnvelope:
+    try:
+        data = get_job_scheduler().result_repository.read(run.run_id)
+        envelope: StoredRoutingEnvelope | StoredRoutingBatchEnvelope
+        if run.operation is _BATCH_OPERATION:
+            envelope = StoredRoutingBatchEnvelope.model_validate_json(data)
+            matches = len(envelope.parameters.checks) == len(envelope.result.checks) and all(
+                check.name == result.name and _evidence_matches(check, result)
+                for check, result in zip(
+                    envelope.parameters.checks, envelope.result.checks, strict=True
+                )
+            )
+        else:
+            envelope = StoredRoutingEnvelope.model_validate_json(data)
+            matches = _evidence_matches(envelope.parameters, envelope.result)
+        if (
+            not matches
+            or envelope.source is not run.source
+            or envelope.analysis_id != run.analysis_id
+            or envelope.snapshot_revision != run.snapshot_revision
+        ):
+            raise ValueError("committed routing result does not match its run")
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The completed routing result is unavailable.",
+        ) from exc
+    return envelope
+
+
+def _response_for_run(run: AnalysisRun) -> RoutingRunResponse | RoutingBatchRunResponse:
+    envelope = _read_envelope(run) if run.status is RunStatus.SUCCEEDED else None
+    response = {
+        "run_id": run.run_id,
+        "operation": run.operation,
+        "status": run.status,
+        "source": run.source,
+        "analysis_id": run.analysis_id,
+        "snapshot_revision": run.snapshot_revision,
+        "created_at": run.created_at,
+        "started_at": run.started_at,
+        "finished_at": run.finished_at,
+        "heartbeat_expires_at": run.heartbeat_expires_at,
+        "result_expires_at": run.result_expires_at,
+        "error": RoutingRunError(code=run.error.code, message=run.error.message)
+        if run.error
+        else None,
+        "result": envelope.result if envelope else None,
+    }
+    if run.operation is _BATCH_OPERATION:
+        return RoutingBatchRunResponse.model_validate(response)
+    return RoutingRunResponse.model_validate(response)
+
+
+def _selection_parameters(selection: RoutingSelection) -> dict[str, JobParameter]:
+    return {
+        "originNodeId": selection.origin_node_id,
+        "routingKey": selection.routing_key,
+        "expectation": selection.expectation.value,
+        "queueNodeIds": tuple(sorted(set(selection.queue_node_ids))),
+    }
+
+
+def _start_run(
+    request: RoutingStartRequest | RoutingBatchStartRequest,
     response: Response,
-    _query: NoQuery,
-    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
-    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
-) -> RoutingRunResponse:
-    """Admit or replay one full-snapshot routing expectation."""
+    owner_context: OwnerContext,
+    idempotency_key: str,
+) -> RoutingRunResponse | RoutingBatchRunResponse:
     analysis_id, key = validated_start_ids(request.analysis_id, idempotency_key)
     snapshot = require_snapshot(
         request.source, analysis_id, request.snapshot_revision, owner_context
     )
     try:
-        validate_routing_selection(snapshot.topology, request)
+        if isinstance(request, RoutingBatchStartRequest):
+            for check in request.checks:
+                validate_routing_selection(snapshot.topology, check)
+            parameters: dict[str, JobParameter] = {
+                "checks": tuple(
+                    {"name": check.name, **_selection_parameters(check)} for check in request.checks
+                ),
+            }
+            operation, worker = _BATCH_OPERATION, execute_routing_batch
+        else:
+            validate_routing_selection(snapshot.topology, request)
+            parameters = _selection_parameters(request)
+            operation, worker = _OPERATION, execute_routing_expectation
     except InvalidRoutingSelection as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
     admission = admit_run(
         JobStart(
             owner_context=owner_context,
-            operation=_OPERATION,
+            operation=operation,
             source=request.source,
             analysis_id=analysis_id,
             snapshot_revision=request.snapshot_revision,
             topology=snapshot.topology,
-            parameters={
-                "originNodeId": request.origin_node_id,
-                "routingKey": request.routing_key,
-                "expectation": request.expectation.value,
-                "queueNodeIds": tuple(sorted(set(request.queue_node_ids))),
-            },
-            worker=execute_routing_expectation,
+            parameters=parameters,
+            worker=worker,
         ),
         key,
     )
@@ -116,15 +154,49 @@ def start_routing_run(
     return _response_for_run(admission.run)
 
 
+@router.post(
+    "/routing-runs", status_code=status.HTTP_202_ACCEPTED, response_model=RoutingRunResponse
+)
+@blocking_route
+def start_routing_run(
+    request: RoutingStartRequest,
+    response: Response,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> RoutingRunResponse | RoutingBatchRunResponse:
+    """Admit or replay one full-snapshot routing expectation."""
+    return _start_run(request, response, owner_context, idempotency_key)
+
+
+@router.post(
+    "/routing-runs/batch",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=RoutingBatchRunResponse,
+)
+@blocking_route
+def start_routing_batch(
+    request: RoutingBatchStartRequest,
+    response: Response,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> RoutingRunResponse | RoutingBatchRunResponse:
+    """Admit or replay one ordered batch on the full snapshot."""
+    return _start_run(request, response, owner_context, idempotency_key)
+
+
 @router.get("/routing-runs/{run_id}")
 @blocking_route
 def get_routing_run(
     run_id: str,
     query: Annotated[SnapshotRevisionQuery, Query()],
     owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
-) -> RoutingRunResponse:
+) -> RoutingRunResponse | RoutingBatchRunResponse:
     """Read an owned run and renew its heartbeat or terminal retention."""
-    return _response_for_run(owned_run(run_id, query.snapshot_revision, owner_context, _OPERATION))
+    return _response_for_run(
+        owned_run(run_id, query.snapshot_revision, owner_context, _OPERATION, _BATCH_OPERATION)
+    )
 
 
 @router.delete("/routing-runs/{run_id}")
@@ -133,9 +205,11 @@ def cancel_routing_run(
     run_id: str,
     query: Annotated[SnapshotRevisionQuery, Query()],
     owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
-) -> RoutingRunResponse:
+) -> RoutingRunResponse | RoutingBatchRunResponse:
     """Cancel owned work and wait for scheduler process release."""
-    current = owned_run(run_id, query.snapshot_revision, owner_context, _OPERATION)
+    current = owned_run(
+        run_id, query.snapshot_revision, owner_context, _OPERATION, _BATCH_OPERATION
+    )
     run = get_job_scheduler().cancel_owned(current.run_id, owner_context)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Run not found.")

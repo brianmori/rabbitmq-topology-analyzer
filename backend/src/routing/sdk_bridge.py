@@ -11,11 +11,19 @@ from rabbitmq_management_sdk.topology import (
 )
 
 from jobs.models import encode_result_envelope
-from routing.schemas import RoutingReason, RoutingResource, RoutingResult, RoutingSelection
+from routing.schemas import (
+    NamedRoutingResult,
+    RoutingBatchParameters,
+    RoutingBatchResult,
+    RoutingReason,
+    RoutingResource,
+    RoutingResult,
+    RoutingSelection,
+)
 from topology.wire_ids import decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
-    from rabbitmq_management_sdk.topology import ClusterTopology, NodeId
+    from rabbitmq_management_sdk.topology import ClusterTopology, NodeId, RoutingContractResult
 
     from jobs.models import ResultEnvelopeContext
 
@@ -66,15 +74,38 @@ def validate_routing_selection(topology: ClusterTopology, selection: RoutingSele
 def execute_routing_expectation(topology: ClusterTopology, context: ResultEnvelopeContext) -> bytes:
     """Evaluate one SDK contract in the worker and retain only safe evidence."""
     selection = RoutingSelection.model_validate(context.parameters)
-    origin, condition = _routing_input(topology, selection)
-    contract = RoutingContract(
-        name="Check a routing expectation",
-        origin=origin,
-        routing_key=selection.routing_key,
-        conditions=(condition,),
-    )
+    contract = _routing_contract(topology, selection, "Check a routing expectation")
     (evidence,) = ClusterAuditor.from_topology(topology).evaluate_routing_contracts([contract])
+    result = _project_evidence(topology, evidence)
+    return encode_result_envelope(context, result.model_dump(mode="json", by_alias=True))
 
+
+def execute_routing_batch(topology: ClusterTopology, context: ResultEnvelopeContext) -> bytes:
+    """Evaluate the whole ordered batch with one SDK call and commit it together."""
+    parameters = RoutingBatchParameters.model_validate(context.parameters)
+    contracts = [_routing_contract(topology, check, check.name) for check in parameters.checks]
+    evidence = ClusterAuditor.from_topology(topology).evaluate_routing_contracts(contracts)
+    result = RoutingBatchResult(
+        checks=tuple(
+            NamedRoutingResult.model_validate(
+                {**_project_evidence(topology, item).model_dump(), "name": item.contract.name}
+            )
+            for item in evidence
+        )
+    )
+    return encode_result_envelope(context, result.model_dump(mode="json", by_alias=True))
+
+
+def _routing_contract(
+    topology: ClusterTopology, selection: RoutingSelection, name: str
+) -> RoutingContract:
+    origin, condition = _routing_input(topology, selection)
+    return RoutingContract(
+        name=name, origin=origin, routing_key=selection.routing_key, conditions=(condition,)
+    )
+
+
+def _project_evidence(topology: ClusterTopology, evidence: RoutingContractResult) -> RoutingResult:
     def resource(node: NodeId) -> RoutingResource:
         return RoutingResource(
             node_id=node_wire_id(node, is_missing=node not in topology.all_node_ids),
@@ -83,7 +114,8 @@ def execute_routing_expectation(topology: ClusterTopology, context: ResultEnvelo
             kind=node.kind,
         )
 
-    result = RoutingResult(
+    (condition,) = evidence.contract.conditions
+    return RoutingResult(
         origin=resource(evidence.contract.origin),
         routing_key=evidence.contract.routing_key,
         expectation=condition.kind,
@@ -98,4 +130,3 @@ def execute_routing_expectation(topology: ClusterTopology, context: ResultEnvelo
             for issue in evidence.issues
         ),
     )
-    return encode_result_envelope(context, result.model_dump(mode="json", by_alias=True))

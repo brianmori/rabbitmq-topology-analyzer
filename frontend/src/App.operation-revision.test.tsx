@@ -156,31 +156,40 @@ async function expectRevised(workspace: ReturnType<typeof installWorkspace>) {
 }
 
 describe("operation revision changes in a ready App", () => {
-  it.each(["start", "poll", "cancel"] as const)("reconciles a routing mismatch during %s", async (phase) => {
+  it.each(["check", "batch"].flatMap((kind) =>
+    ["start", "poll", "cancel"].map((phase) => ({ kind, phase }))))(
+    "reconciles a routing $kind mismatch during $phase", async ({ kind, phase }) => {
     const user = userEvent.setup();
     const workspace = installWorkspace();
     const path = "/api/routing-runs";
-    const running = { ...runningSccRunFixture, operation: "routing_expectation", result: null };
+    const startPath = kind === "batch" ? `${path}/batch` : path;
+    const operation = kind === "batch" ? "routing_expectation_batch" : "routing_expectation";
+    const running = { ...runningSccRunFixture, operation, result: null };
     const statusUrl = `${path}/${running.runId}?snapshot_revision=${encodeURIComponent(revision)}`;
-    workspace.routes[path] = { status: 202, body: running };
+    workspace.routes[startPath] = { status: 202, body: running };
     workspace.routes[statusUrl] = { body: running };
-    workspace.failOnce(phase === "start" ? path : statusUrl,
+    workspace.failOnce(phase === "start" ? startPath : statusUrl,
       phase === "start" ? "POST" : phase === "cancel" ? "DELETE" : "GET");
     render(<App />);
 
     await user.click(await screen.findByRole("button", { name: "Check a routing expectation" }));
+    if (kind === "batch") {
+      await user.selectOptions(screen.getByLabelText("Routing workflow"), "batch");
+      await user.type(screen.getByLabelText("Check name"), "Orders expected");
+    }
     await user.type(screen.getByLabelText("Origin virtual host"), "orders");
     await user.click(screen.getByRole("option", { name: "/orders" }));
     await user.type(screen.getByLabelText("Origin exchange"), "original");
     await user.click(screen.getByRole("option", { name: "Original orders" }));
     await user.click(screen.getByRole("checkbox", { name: /Orders.Process · vhost/ }));
-    await user.click(screen.getByRole("button", { name: "Run routing check" }));
+    await user.click(screen.getByRole("button", { name: `Run routing ${kind}` }));
     if (phase === "cancel") {
-      await user.click(await screen.findByRole("button", { name: "Cancel routing check" }));
+      await user.click(await screen.findByRole("button", { name: `Cancel routing ${kind}` }));
     }
     await expectRevised(workspace);
     expect(readStoredRoutingRecovery()).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel routing check" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: `Cancel routing ${kind}` })).not.toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Routing batch results" })).not.toBeInTheDocument();
   });
 
   it.each(operations.flatMap((operation) =>

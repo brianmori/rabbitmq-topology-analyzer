@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Run up to 20 named checks together from the Routing expectation tab.
+  Review each verdict in input order and expand it to inspect destination
+  evidence. The batch supports cancellation and reload recovery.
 - Search for Message-loop candidates in the Cycles tab to inspect configured
   cycles with a dead-letter or shovel republishing hop. Set a limit across the
   capture, browse the results, and focus the graph on an exact path.
