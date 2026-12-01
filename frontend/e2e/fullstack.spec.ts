@@ -762,7 +762,8 @@ test("serves the production app through FastAPI and completes a real SDK workflo
 
   await expect(picker).toHaveValue("session:e2e-session-cycle");
   await expect(page.locator(".topology-canvas")).toHaveAttribute("data-layout-state", "ready");
-  await expect(page.getByText("Definitions only")).toBeVisible();
+  const snapshotStatus = page.locator(".analysis-picker .snapshot-status");
+  await expect(snapshotStatus.getByText("Definitions only", { exact: true })).toBeVisible();
   const downloading = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export topology as JSON" }).click();
   const download = await downloading;
