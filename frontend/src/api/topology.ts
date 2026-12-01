@@ -23,6 +23,7 @@ import type {
   RoutingRunResponse,
   RoutingSelection,
   SccRunResponse,
+  TopologyDirectReferencesResponse,
   TopologyResponse,
   TopologyTraceResponse,
   TraceDirection,
@@ -402,6 +403,26 @@ export async function fetchTopologyTrace(
   const response = await apiFetch(`/api/topology/trace?${query}`, { signal }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "topology_trace_unavailable");
   return response.json() as Promise<TopologyTraceResponse>;
+}
+
+/** Fetches references for one resource in the exact displayed snapshot. */
+export async function fetchTopologyDirectReferences(
+  snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
+  nodeId: string,
+  signal: AbortSignal,
+): Promise<TopologyDirectReferencesResponse> {
+  const authentication = authenticationGeneration;
+  const query = new URLSearchParams({
+    source: snapshot.source,
+    analysis_id: snapshot.analysisId,
+    snapshot_revision: snapshot.snapshotRevision,
+    node_id: nodeId,
+  });
+  const response = await apiFetch(`/api/topology/direct-references?${query}`, { signal }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "topology_direct_references_unavailable");
+  const result = await response.json() as TopologyDirectReferencesResponse;
+  assertAuthenticationGeneration(authentication);
+  return result;
 }
 
 /** Fetches a versioned topology file for the exact graph the user is viewing. */

@@ -169,6 +169,20 @@
   font-size: 0.7rem;
 }
 
+.direct-references {
+  margin-block-start: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.direct-references ul {
+  margin: 0.4rem 0 0;
+  padding-inline-start: 1.2rem;
+}
+
+.direct-references li + li { margin-block-start: 0.35rem; }
+.direct-references li .muted { display: block; }
+.direct-references .text-button { text-align: start; }
+
 .scc-results {
   min-width: 0;
 }

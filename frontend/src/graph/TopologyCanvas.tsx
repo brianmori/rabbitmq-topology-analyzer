@@ -44,7 +44,7 @@ import {
 } from "./large-drawing";
 import { LargeGraphOverview } from "./LargeGraphOverview";
 
-export type ResourceFocus = { kind: "search" | "trace" | "routing"; id: string };
+export type ResourceFocus = { kind: "search" | "trace" | "jump"; id: string };
 
 interface TopologyCanvasProps {
   topology: VisibleTopology;
@@ -485,9 +485,9 @@ function CanvasInner({
   }, [draggedDrawing.nodes]);
 
   useEffect(() => {
-    // A routing jump waits for its reveal layout, then centers just once.
+    // A resource jump waits for its reveal layout, then centers just once.
     if (
-      (focusedResource?.kind === "routing" && focusedResource === lastCenteredResource.current) ||
+      (focusedResource?.kind === "jump" && focusedResource === lastCenteredResource.current) ||
       (!focusedResource && (!centerSearchMatches || searchMatchIds.size === 0)) ||
       layoutState !== "ready" ||
       completedGeneration === 0 ||

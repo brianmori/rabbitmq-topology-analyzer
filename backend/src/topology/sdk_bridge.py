@@ -24,6 +24,8 @@ from topology.schemas import (
     SafeShovelEndpoint,
     ShovelEndpointResourceKind,
     ShovelNodeData,
+    TopologyDirectReference,
+    TopologyDirectReferencesResponse,
     TopologyEdge,
     TopologyEdgeData,
     TopologyEdgeKind,
@@ -40,11 +42,19 @@ if TYPE_CHECKING:
     from rabbitmq_management_sdk.topology import ClusterTopology
 
     from core.state import AnalysisSnapshot
-    from topology.schemas import TopologyTraceQuery
+    from topology.schemas import TopologyDirectReferencesQuery, TopologyTraceQuery
 
 
 class TraceResourceInvalidError(ValueError):
     """The trace root does not identify a captured resource."""
+
+
+class DirectReferenceResourceInvalidError(ValueError):
+    """The wire ID is malformed, the wrong kind, or uses the wrong presence prefix."""
+
+
+class DirectReferenceResourceNotFoundError(LookupError):
+    """The SDK has neither a captured resource nor references to this identity."""
 
 
 def _safe_endpoint(endpoint: ResourceEndpoint) -> SafeShovelEndpoint:
@@ -202,6 +212,41 @@ def serialize_topology_trace(
         downstream_ends=tuple(map(trace_node_wire_id, trace.downstream_ends)),
         upstream_cutoffs=tuple(map(trace_node_wire_id, trace.upstream_cutoffs)),
         downstream_cutoffs=tuple(map(trace_node_wire_id, trace.downstream_cutoffs)),
+    )
+
+
+def serialize_topology_direct_references(
+    topology: ClusterTopology, query: TopologyDirectReferencesQuery
+) -> TopologyDirectReferencesResponse:
+    """Project the SDK references in their original order and multiplicity."""
+    try:
+        decoded = decode_node_wire_id(query.node_id)
+    except (ValueError, RecursionError) as exc:
+        raise DirectReferenceResourceInvalidError from exc
+    if decoded.node_id.kind not in (NodeKind.QUEUE, NodeKind.EXCHANGE):
+        raise DirectReferenceResourceInvalidError
+
+    dependencies = ClusterAuditor.from_topology(topology).direct_dependencies(decoded.node_id)
+    if dependencies is None:
+        raise DirectReferenceResourceNotFoundError
+    if decoded.is_missing == dependencies.is_present:
+        raise DirectReferenceResourceInvalidError
+
+    known_nodes = topology.all_node_ids
+    return TopologyDirectReferencesResponse(
+        snapshot_revision=query.snapshot_revision,
+        resource_node_id=query.node_id,
+        is_present=dependencies.is_present,
+        references=tuple(
+            TopologyDirectReference(
+                role=reference.role,
+                related_node_id=node_wire_id(
+                    reference.related, is_missing=reference.related not in known_nodes
+                ),
+                routing_key=reference.routing_key,
+            )
+            for reference in dependencies.references
+        ),
     )
 
 

@@ -149,6 +149,27 @@ export interface TopologyTraceResponse {
   downstreamCutoffs: ReadonlyArray<string>;
 }
 
+export type DirectReferenceRole =
+  | "binding_source"
+  | "binding_target"
+  | "dead_letter_exchange"
+  | "alternate_exchange"
+  | "shovel_source"
+  | "shovel_destination";
+
+export interface TopologyDirectReference {
+  role: DirectReferenceRole;
+  relatedNodeId: string;
+  routingKey: string | null;
+}
+
+export interface TopologyDirectReferencesResponse {
+  snapshotRevision: string;
+  resourceNodeId: string;
+  isPresent: boolean;
+  references: ReadonlyArray<TopologyDirectReference>;
+}
+
 export type RunStatus =
   | "queued"
   | "running"

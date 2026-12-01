@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Inspect Direct references to queues and exchanges, including missing
+  endpoints. See each captured binding, dead-letter route, alternate-exchange
+  route, and confirmed-local shovel reference by role, and jump to its related
+  resource.
 - Jump from established and conditional routing destinations to queue details
   on the canvas. Reveal destinations hidden by graph filters or focus, and
   return to the Routing expectation tab to review the verdict.
