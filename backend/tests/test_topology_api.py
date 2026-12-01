@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -27,7 +28,6 @@ from topology.wire_ids import decode_node_wire_id, node_wire_id
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from multiprocessing.process import BaseProcess
-    from pathlib import Path
 
     from jobs.scheduler import ComputeSlotLease
 
@@ -611,19 +611,159 @@ def test_topology_findings_page_preserves_sdk_facts_and_exact_safe_graph_ids(
     assert archive.json()["items"] == result["items"][-2:]
 
 
-def test_topology_findings_obey_viewer_ownership_revision_and_worker_capacity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    path = "/api/topology/queue-limits"
+    with TestClient(app) as client:
+        query = {"source": "static", "analysis_id": "queue-limits"}
+        graph = client.get("/api/topology", params=query).json()
+        request = {**query, "snapshot_revision": graph["snapshotRevision"]}
+        response = client.get(path, params=request)
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        assert "opaque-fixture-value" not in response.text
+        assert "opaque-invalid-duration" not in response.text
+        page = response.json()
+        assert page["total"] == 5
+        assert page["snapshotRevision"] == graph["snapshotRevision"]
+        assert set(page) == {"snapshotRevision", "offset", "limit", "total", "items"}
+        rows = {(item["vhost"], item["name"]): item for item in page["items"]}
+        assert list(rows) == [
+            ("/ops", "events"),
+            ("/ops", "opaque-retention"),
+            ("/ops", "unbounded"),
+            ("/payments", "events"),
+            ("/payments", "events-archive"),
+        ]
+        assert {key: row["nodeId"] for key, row in rows.items()} == {
+            (node["data"]["vhost"], node["data"]["name"]): node["id"]
+            for node in graph["nodes"]
+            if node["type"] == "queue"
+        }
+
+        classic = rows["/payments", "events"]
+        assert set(classic) == {
+            "nodeId",
+            "name",
+            "vhost",
+            "queueType",
+            "messageTtlMs",
+            "queueExpiryMs",
+            "maxLength",
+            "maxLengthBytes",
+            "overflow",
+            "streamMaxAgeMs",
+            "streamMaxLengthBytes",
+            "streamRetentionStatus",
+        }
+        assert classic["queueType"] == "classic"
+        assert classic["messageTtlMs"] == {
+            "status": "known",
+            "value": "1000",
+            "evidence": [
+                {
+                    "source": "effective_policy",
+                    "policyName": None,
+                    "value": "1000",
+                    "valueOmitted": False,
+                },
+                {
+                    "source": "queue_argument",
+                    "policyName": None,
+                    "value": "4000",
+                    "valueOmitted": False,
+                },
+                {
+                    "source": "regular_policy",
+                    "policyName": "short-events",
+                    "value": "1000",
+                    "valueOmitted": False,
+                },
+            ],
+            "uncertainties": [],
+        }
+        assert classic["maxLength"]["value"] == "100"
+        assert classic["queueExpiryMs"]["status"] == "unset"
+        assert classic["overflow"]["evidence"][0]["source"] == "broker_default"
+        assert classic["streamMaxAgeMs"]["status"] == "not_applicable"
+
+        quorum = rows["/ops", "events"]
+        assert quorum["queueType"] == "quorum"
+        assert quorum["queueExpiryMs"]["value"] == "30000"
+        assert quorum["maxLengthBytes"]["value"] == "8192"
+        assert quorum["overflow"]["value"] == "reject-publish"
+        stream = rows["/payments", "events-archive"]
+        assert stream["queueType"] == "stream"
+        assert stream["streamRetentionStatus"] == "configured"
+        assert stream["messageTtlMs"]["status"] == "not_applicable"
+        assert stream["streamMaxAgeMs"]["value"] == "7200000"
+        assert [item["value"] for item in stream["streamMaxAgeMs"]["evidence"]] == ["7200000", "2h"]
+        assert stream["streamMaxLengthBytes"]["value"] == "9007199254740993"
+        assert rows["/ops", "unbounded"]["streamRetentionStatus"] == "missing"
+        opaque = rows["/ops", "opaque-retention"]
+        assert opaque["streamRetentionStatus"] == "indeterminate"
+        assert opaque["streamMaxAgeMs"] == {
+            "status": "unknown",
+            "value": None,
+            "evidence": [
+                {
+                    "source": "queue_argument",
+                    "policyName": None,
+                    "value": None,
+                    "valueOmitted": True,
+                }
+            ],
+            "uncertainties": ["invalid_value"],
+        }
+
+        search = {**request, "name": "EVENTS", "vhost": "PAY", "limit": 1}
+        first = client.get(path, params=search).json()
+        assert first["items"] == [classic]
+        assert first["total"] == 2
+        second = client.get(path, params={**search, "offset": 1}).json()
+        assert second["items"] == [stream]
+        assert second["total"] == 2
+        assert client.get(path, params={**search, "limit": 101}).status_code == 422
+
+        partial = {**query, "analysis_id": "queue-limits-definitions"}
+        revision = client.get("/api/topology", params=partial).json()["snapshotRevision"]
+        response = client.get(path, params={**partial, "snapshot_revision": revision})
+        assert response.status_code == 200, response.text
+        definitions = {(row["vhost"], row["name"]): row for row in response.json()["items"]}
+        incomplete_ttl = definitions["/payments", "events"]["messageTtlMs"]
+        assert incomplete_ttl == {
+            "status": "unknown",
+            "value": None,
+            "evidence": [
+                {
+                    "source": "queue_argument",
+                    "policyName": None,
+                    "value": "4000",
+                    "valueOmitted": False,
+                }
+            ],
+            "uncertainties": ["policy_selection_not_captured"],
+        }
+        assert definitions["/ops", "events"] == quorum
+        assert definitions["/payments", "events-archive"] == stream
+
+
+@pytest.mark.parametrize("path", ["/api/topology/findings", "/api/topology/queue-limits"])
+def test_inventory_obeys_viewer_ownership_revision_and_worker_capacity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
     monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
     snapshot = replace(_sdk_loaded_snapshot(tmp_path), source=AnalysisSource.SESSION)
-    owner = OwnerContext(principal_id="findings-viewer", session_id=str(uuid4()))
+    owner = OwnerContext(principal_id="inventory-viewer", session_id=str(uuid4()))
     headers = {"X-Session-Token": owner.session_id}
     query = {
         "source": "session",
         "analysis_id": snapshot.analysis_id,
         "snapshot_revision": snapshot.snapshot_revision,
     }
-    path = "/api/topology/findings"
 
     async def viewer() -> Principal:
         return Principal(owner.principal_id, frozenset({AppRole.VIEWER}), AuthMode.NONE)

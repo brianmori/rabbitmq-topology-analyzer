@@ -95,6 +95,66 @@ test("reviews SDK dead-letter evidence and reveals captured queues", async ({ pa
   await expect(inspector.getByText("policy-source", { exact: true })).toBeVisible();
 });
 
+test("searches queue limits and shows the evidence available in each capture", async ({ page }) => {
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture" });
+  await capture.selectOption("static:queue-limits");
+  await layoutReady(page);
+  const queues = page.getByRole("checkbox", { name: "Queues ▤" });
+  await queues.uncheck();
+  await page.getByRole("button", { name: "Review queue limits and stream retention" }).click();
+  const panel = page.getByRole("tabpanel", { name: "Queue limits and stream retention" });
+  const vhost = panel.getByRole("searchbox", { name: "Vhost" });
+  const name = panel.getByRole("searchbox", { name: "Queue name" });
+  const rows = panel.getByRole("list", { name: "Captured queue limits" }).locator(":scope > li");
+  function row(queue: string, host: string) {
+    return rows.filter({ has: page.getByText(`Limits and evidence for ${queue} · vhost ${host}`, { exact: true }) });
+  }
+
+  await vhost.fill("PAY");
+  await name.fill("EVENTS");
+  await name.press("Enter");
+  await expect(panel.getByRole("status")).toHaveText("Queues 1–2 of 2");
+  const classic = row("events", "/payments");
+  await classic.locator("summary").press("Enter");
+  await expect(classic.getByText("1000 ms", { exact: true })).toBeVisible();
+  await expect(classic.getByText("Effective policy · 1000")).toBeVisible();
+  await expect(classic.getByText("Regular policy (short-events) · 1000")).toBeVisible();
+
+  const stream = row("events-archive", "/payments");
+  await stream.locator("summary").click();
+  await expect(stream.getByText(/Stream retention configured/)).toBeVisible();
+  await expect(stream.getByText("7200000 ms", { exact: true })).toBeVisible();
+  await expect(stream.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
+  await expect(stream.getByText("Queue argument · 2h")).toBeVisible();
+  await expect(stream.getByText("Inapplicable", { exact: true }).first()).toBeVisible();
+
+  await vhost.fill("OPS");
+  await panel.getByRole("button", { name: "Search queues" }).click();
+  await expect(panel.getByRole("status")).toHaveText("Queues 1–1 of 1");
+  const quorum = row("events", "/ops");
+  await quorum.locator("summary").click();
+  await expect(quorum.getByText("30000 ms", { exact: true })).toBeVisible();
+  await expect(quorum.getByText("reject-publish", { exact: true })).toBeVisible();
+  await expect(quorum.getByText("Unset", { exact: true }).first()).toBeVisible();
+  await quorum.getByRole("button", { name: "Reveal events · vhost /ops", exact: true }).press("Enter");
+  const inspector = page.getByRole("region", { name: "Resource details" });
+  await expect(inspector.getByText("/ops", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("quorum", { exact: true })).toBeVisible();
+  await expect(queues).toBeChecked();
+
+  await capture.selectOption("static:queue-limits-definitions");
+  await page.getByRole("button", { name: "Review queue limits and stream retention" }).click();
+  await expect(rows).toHaveCount(0);
+  await panel.getByRole("button", { name: "Search queues" }).click();
+  await classic.locator("summary").click();
+  await expect(classic.getByText("Unknown", { exact: true }).first()).toBeVisible();
+  await expect(classic.getByText("Queue argument · 4000")).toBeVisible();
+  await expect(classic.getByText("Selected policy missing from the capture").first()).toBeVisible();
+  await stream.locator("summary").click();
+  await expect(stream.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
+});
+
 test("loads the catalogue and runs real analyses over plain HTTP on a private hostname", async ({
   page,
   baseURL,

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Search the Queue limits and stream retention report by vhost and queue name.
+  Review effective TTL, expiry, length, bytes, overflow, and stream retention
+  with SDK evidence, including what a definitions-only capture establishes.
 - Run the paginated Dead-letter coverage report to review each queue’s effective
   exchange, routing key evidence, possible destinations, and unresolved routing.
   Open the queue and captured destinations directly in the graph.

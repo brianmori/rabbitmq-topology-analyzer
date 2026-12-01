@@ -28,6 +28,20 @@
         "queuesPath": "dead-letter.queues.json",
         "exchangesPath": "dead-letter.exchanges.json"
       }]
+    },
+    {
+      "analysisId": "queue-limits",
+      "label": "Queue limits fixture",
+      "clusters": [{
+        "definitionsPath": "queue-limits.definitions.json",
+        "queuesPath": "queue-limits.queues.json",
+        "exchangesPath": "queue-limits.exchanges.json"
+      }]
+    },
+    {
+      "analysisId": "queue-limits-definitions",
+      "label": "Queue limits with definitions only",
+      "clusters": [{"definitionsPath": "queue-limits.definitions.json"}]
     }
   ]
 }

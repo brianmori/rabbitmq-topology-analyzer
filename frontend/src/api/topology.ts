@@ -24,6 +24,8 @@ import type {
   DeadLetterCoveragePage,
   DeadLetterCoverageRunResponse,
   NamedRoutingSelection,
+  QueueLimitsFilters,
+  QueueLimitsPage,
   RoutingBatchRunResponse,
   RoutingCoverageFilters,
   RoutingCoveragePage,
@@ -453,6 +455,28 @@ export async function fetchTopologyFindings(
   const response = await apiFetch(`/api/topology/findings?${query}`, { signal }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "topology_findings_unavailable");
   const result = await response.json() as TopologyFindingsPage;
+  assertAuthenticationGeneration(authentication);
+  return result;
+}
+
+/** Fetches effective queue settings for one page of the displayed snapshot. */
+export async function fetchQueueLimits(
+  snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
+  filters: QueueLimitsFilters,
+  signal: AbortSignal,
+): Promise<QueueLimitsPage> {
+  const authentication = authenticationGeneration;
+  const query = new URLSearchParams({
+    source: snapshot.source,
+    analysis_id: snapshot.analysisId,
+    snapshot_revision: snapshot.snapshotRevision,
+    name: filters.name,
+    vhost: filters.vhost,
+    offset: String(filters.offset),
+  });
+  const response = await apiFetch(`/api/topology/queue-limits?${query}`, { signal }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "queue_limits_unavailable");
+  const result = await response.json() as QueueLimitsPage;
   assertAuthenticationGeneration(authentication);
   return result;
 }
