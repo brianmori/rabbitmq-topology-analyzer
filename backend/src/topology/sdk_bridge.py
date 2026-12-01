@@ -1,5 +1,6 @@
 """Adapt public SDK topology values to explicit safe graph DTOs."""
 
+import re
 from typing import TYPE_CHECKING
 
 from rabbitmq_management_sdk import ClusterAuditor
@@ -20,7 +21,12 @@ from topology.schemas import (
     ExchangeNodeData,
     GraphNode,
     GraphPosition,
+    QueueLimitEvidence,
+    QueueLimitSetting,
+    QueueLimitsPage,
+    QueueLimitsRow,
     QueueNodeData,
+    QueueOverflowMode,
     SafeShovelEndpoint,
     ShovelEndpointResourceKind,
     ShovelNodeData,
@@ -45,16 +51,26 @@ from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
-    from rabbitmq_management_sdk.topology import ClusterTopology
+    from rabbitmq_management_sdk.topology import (
+        ClusterTopology,
+        ConfigurationEvidence,
+        ConfigurationValue,
+        QueueLimits,
+        StreamRetention,
+    )
 
     from core.state import AnalysisSnapshot
     from topology.schemas import (
+        QueueLimitsQuery,
         TopologyDirectReferencesQuery,
         TopologyFinding,
         TopologyFindingsQuery,
         TopologyNodeFindingKind,
         TopologyTraceQuery,
     )
+
+
+_CAPTURED_STREAM_AGE = re.compile(r"[0-9]{1,4300}[YMDhms]")
 
 
 class TraceResourceInvalidError(ValueError):
@@ -322,6 +338,92 @@ def serialize_topology_findings(
         limit=query.limit,
         total=total,
         items=tuple(items),
+    )
+
+
+def _queue_limit_evidence(item: ConfigurationEvidence) -> QueueLimitEvidence:
+    value = item.value
+    safe_value: str | None
+    if isinstance(value, int):
+        safe_value = str(value)
+    elif (
+        item.key in {"max-age", "x-max-age"} and value and _CAPTURED_STREAM_AGE.fullmatch(value)
+    ) or (item.key in {"overflow", "x-overflow"} and value in QueueOverflowMode):
+        safe_value = value
+    else:
+        safe_value = None
+    return QueueLimitEvidence(
+        source=item.source,
+        policy_name=item.policy_name,
+        value=safe_value,
+        value_omitted=value is not None and safe_value is None,
+    )
+
+
+def _queue_limit_setting[T: str](
+    setting: ConfigurationValue[int] | ConfigurationValue[str], value: T | None
+) -> QueueLimitSetting[T]:
+    return QueueLimitSetting(
+        status=setting.status,
+        value=value,
+        evidence=tuple(_queue_limit_evidence(item) for item in setting.evidence),
+        uncertainties=setting.uncertainties,
+    )
+
+
+def _numeric_queue_setting(setting: ConfigurationValue[int]) -> QueueLimitSetting[str]:
+    return _queue_limit_setting(setting, None if setting.value is None else str(setting.value))
+
+
+def _queue_limits_row(item: QueueLimits, stream: StreamRetention | None) -> QueueLimitsRow:
+    limits = item.configuration
+    overflow = limits.overflow.value
+    return QueueLimitsRow(
+        node_id=node_wire_id(item.queue),
+        name=item.queue.name,
+        vhost=item.queue.vhost,
+        queue_type=item.queue_type,
+        message_ttl_ms=_numeric_queue_setting(limits.message_ttl_ms),
+        queue_expiry_ms=_numeric_queue_setting(limits.queue_expiry_ms),
+        max_length=_numeric_queue_setting(limits.max_length),
+        max_length_bytes=_numeric_queue_setting(limits.max_length_bytes),
+        overflow=_queue_limit_setting(
+            limits.overflow,
+            QueueOverflowMode(overflow)
+            if overflow is not None and overflow in QueueOverflowMode
+            else None,
+        ),
+        stream_max_age_ms=_numeric_queue_setting(
+            stream.stream_max_age_ms if stream is not None else limits.stream_max_age_ms
+        ),
+        stream_max_length_bytes=_numeric_queue_setting(
+            stream.stream_max_length_bytes if stream is not None else limits.stream_max_length_bytes
+        ),
+        stream_retention_status=stream.status if stream is not None else None,
+    )
+
+
+def serialize_queue_limits(topology: ClusterTopology, query: QueueLimitsQuery) -> QueueLimitsPage:
+    """Page SDK limits and join stream retention by the canonical queue identity."""
+    auditor = ClusterAuditor.from_topology(topology)
+    limits = auditor.queue_limits()
+    streams = {item.queue: item for item in auditor.stream_retention()}
+    name = query.name.casefold()
+    vhost = query.vhost.casefold()
+    matches = [
+        item
+        for item in limits
+        if name in item.queue.name.casefold() and vhost in item.queue.vhost.casefold()
+    ]
+    return QueueLimitsPage(
+        snapshot_revision=query.snapshot_revision,
+        offset=query.offset,
+        limit=query.limit,
+        total=len(matches),
+        items=tuple(
+            _queue_limits_row(item, streams.get(item.queue))
+            for item in matches[query.offset : query.offset + query.limit]
+        ),
     )
 
 

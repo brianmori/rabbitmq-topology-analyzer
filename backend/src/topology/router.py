@@ -17,6 +17,8 @@ from jobs.immediate import (
 from jobs.runtime import get_job_scheduler
 from topology.processing import process_topology_read
 from topology.schemas import (
+    QueueLimitsPage,
+    QueueLimitsQuery,
     TopologyDirectReferencesQuery,
     TopologyDirectReferencesResponse,
     TopologyExport,
@@ -156,6 +158,16 @@ async def get_topology_findings(
     request: Request,
 ) -> Response:
     """Return a bounded page of SDK facts on the exact snapshot."""
+    return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
+
+
+@router.get("/topology/queue-limits", response_model=QueueLimitsPage)
+async def get_queue_limits(
+    query: Annotated[QueueLimitsQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return effective queue limits and stream retention for an exact capture."""
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 

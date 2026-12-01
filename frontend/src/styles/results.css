@@ -116,6 +116,15 @@
 
 .routing-coverage-list summary { cursor: pointer; }
 
+.details-list.queue-limits-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.6rem 1rem;
+  margin-block-start: 0.5rem;
+}
+
+.queue-limit-evidence { color: var(--muted); }
+
 .routing-evidence button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 
 .routing-queue-picker {

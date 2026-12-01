@@ -5,7 +5,13 @@ from enum import StrEnum
 from typing import Literal
 
 from pydantic import Field
-from rabbitmq_management_sdk.topology import DirectReferenceRole  # noqa: TC002 - Pydantic enum.
+from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
+    ConfigurationSource,
+    ConfigurationStatus,
+    ConfigurationUncertainty,
+    DirectReferenceRole,
+    StreamRetentionStatus,
+)
 
 from analyses.schemas import ClusterSummary  # noqa: TC001 - Pydantic resolves at runtime.
 from core.query import SnapshotRevisionQuery, StrictQuery
@@ -106,6 +112,68 @@ class TopologyFindingsPage(CamelModel):
     limit: int
     total: int
     items: tuple[TopologyFinding, ...]
+
+
+class QueueLimitsQuery(TopologySnapshotQuery):
+    """Find queues by case-insensitive name and vhost substrings."""
+
+    name: str = ""
+    vhost: str = ""
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class QueueOverflowMode(StrEnum):
+    """Overflow modes that can be displayed safely."""
+
+    DROP_HEAD = "drop-head"
+    REJECT_PUBLISH = "reject-publish"
+    REJECT_PUBLISH_DLX = "reject-publish-dlx"
+
+
+class QueueLimitEvidence(CamelModel):
+    """Safe scalar input to a queue setting. Null may be explicitly captured."""
+
+    source: ConfigurationSource
+    policy_name: str | None
+    value: str | None
+    value_omitted: bool
+
+
+class QueueLimitSetting[T: str](CamelModel):
+    """One SDK setting, its resolution state, and its evidence."""
+
+    status: ConfigurationStatus
+    value: T | None
+    evidence: tuple[QueueLimitEvidence, ...]
+    uncertainties: tuple[ConfigurationUncertainty, ...]
+
+
+class QueueLimitsRow(CamelModel):
+    """Allowlisted queue settings and stream age and byte retention."""
+
+    node_id: str
+    name: str
+    vhost: str
+    queue_type: str
+    message_ttl_ms: QueueLimitSetting[str]
+    queue_expiry_ms: QueueLimitSetting[str]
+    max_length: QueueLimitSetting[str]
+    max_length_bytes: QueueLimitSetting[str]
+    overflow: QueueLimitSetting[QueueOverflowMode]
+    stream_max_age_ms: QueueLimitSetting[str]
+    stream_max_length_bytes: QueueLimitSetting[str]
+    stream_retention_status: StreamRetentionStatus | None
+
+
+class QueueLimitsPage(CamelModel):
+    """A bounded inventory page on the exact capture revision."""
+
+    snapshot_revision: str
+    offset: int
+    limit: int
+    total: int
+    items: tuple[QueueLimitsRow, ...]
 
 
 type TraceDirection = Literal["downstream", "upstream", "both"]

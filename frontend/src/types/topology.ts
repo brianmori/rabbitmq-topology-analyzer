@@ -89,6 +89,56 @@ export interface TopologyFindingsPage {
   items: ReadonlyArray<TopologyFinding>;
 }
 
+export interface QueueLimitsFilters {
+  name: string;
+  vhost: string;
+  offset: number;
+}
+
+export type QueueLimitStatus = "known" | "unset" | "unknown" | "not_applicable";
+export type QueueLimitSource =
+  | "queue_argument" | "observed_queue_argument" | "regular_policy" | "operator_policy"
+  | "effective_policy" | "broker_default" | "derived";
+export type QueueLimitUncertainty =
+  | "configuration_not_captured" | "broker_version_not_captured" | "unsupported_broker_version"
+  | "policy_selection_not_captured" | "operator_policy_selection_not_captured"
+  | "broker_default_not_captured" | "stream_creation_configuration_not_captured" | "captured_null"
+  | "invalid_value" | "conflicting_evidence" | "arguments_not_captured"
+  | "policy_definitions_not_captured" | "operator_policy_definitions_not_captured"
+  | "unsupported_queue_type";
+export type StreamRetentionStatus = "configured" | "missing" | "indeterminate";
+type QueueOverflowMode = "drop-head" | "reject-publish" | "reject-publish-dlx";
+
+export interface QueueLimitSetting<Value extends string = string> {
+  status: QueueLimitStatus;
+  value: Value | null;
+  evidence: ReadonlyArray<{ source: QueueLimitSource; policyName: string | null; value: string | null; valueOmitted: boolean }>;
+  uncertainties: ReadonlyArray<QueueLimitUncertainty>;
+}
+
+export interface QueueLimitsRow {
+  nodeId: string;
+  name: string;
+  vhost: string;
+  queueType: string;
+  messageTtlMs: QueueLimitSetting<`${bigint}`>;
+  queueExpiryMs: QueueLimitSetting<`${bigint}`>;
+  maxLength: QueueLimitSetting<`${bigint}`>;
+  maxLengthBytes: QueueLimitSetting<`${bigint}`>;
+  overflow: QueueLimitSetting<QueueOverflowMode>;
+  streamMaxAgeMs: QueueLimitSetting<`${bigint}`>;
+  streamMaxLengthBytes: QueueLimitSetting<`${bigint}`>;
+  streamRetentionStatus: StreamRetentionStatus | null;
+}
+
+export interface QueueLimitsPage {
+  snapshotRevision: string;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<QueueLimitsRow>;
+}
+
 export interface GraphPosition {
   x: number;
   y: number;

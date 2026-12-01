@@ -1,0 +1,24 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "vhosts": [{"name": "/payments"}, {"name": "/ops"}],
+  "global_parameters": [{"name": "internal_cluster_id", "value": "queue-limits-fixture"}],
+  "parameters": [],
+  "policies": [
+    {"name": "short-events", "vhost": "/payments", "pattern": "^events$", "apply-to": "classic_queues",
+      "priority": 10, "definition": {"message-ttl": 1000, "max-length": 100}}
+  ],
+  "queues": [
+    {"name": "events", "vhost": "/payments", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic", "x-message-ttl": 4000, "fixture-private": "opaque-fixture-value"}},
+    {"name": "events", "vhost": "/ops", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "quorum", "x-expires": 30000, "x-max-length-bytes": 8192, "x-overflow": "reject-publish"}},
+    {"name": "events-archive", "vhost": "/payments", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "stream", "x-max-age": "2h", "x-max-length-bytes": 9007199254740993}},
+    {"name": "opaque-retention", "vhost": "/ops", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "stream", "x-max-age": "opaque-invalid-duration"}},
+    {"name": "unbounded", "vhost": "/ops", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "stream"}}
+  ],
+  "exchanges": [],
+  "bindings": []
+}
