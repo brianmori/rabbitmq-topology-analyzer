@@ -1,0 +1,312 @@
+"""Run the public SDK comparison with definitions-backed auditors."""
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from rabbitmq_management_sdk import (
+    ClusterAuditor,
+    TopologyAnalysisError,
+    TopologyError,
+    TopologyValidationError,
+    compare_captures,
+)
+from rabbitmq_management_sdk.topology import NodeId, NodeKind, RoutingCondition, RoutingContract
+
+from comparisons.schemas import (
+    BindingRow,
+    CategorySummary,
+    ComparisonCategory,
+    ComparisonSummary,
+    DeclarationRow,
+    PolicySelectionRow,
+    ReportRow,
+    ResourceIdentity,
+    RoutingComparison,
+    RoutingOutcome,
+    SelectionObservation,
+)
+from jobs.indexed_rows import encode_row_report
+from jobs.worker import publish_worker_result
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from multiprocessing.connection import Connection
+
+    from rabbitmq_management_sdk.topology import (
+        BindingComparison,
+        CaptureComparison,
+        ComparisonEvidence,
+        DeclarationComparison,
+        PolicyId,
+        PolicySelection,
+        PolicySelectionComparison,
+    )
+    from rabbitmq_management_sdk.topology.comparison import RoutingContractOutcome
+
+    from comparisons.schemas import ExpectationInput
+    from definitions.staging import StagedCapture
+    from jobs.results import ResultWriteSpec
+
+
+# SDK 0.7.0 uses a common analysis exception for these identity rejections.
+# Match only known identity outcomes and never relay SDK exception text.
+_MISSING_ID = "A cluster_id mapping is required when either capture lacks a cluster ID"
+_IDENTITY_ERRORS = {
+    _MISSING_ID: "comparison_confirmation_required",
+    "Comparison inputs have conflicting cluster IDs": "comparison_cluster_conflict",
+    "Capture definitions contain conflicting cluster IDs": "comparison_cluster_conflict",
+    "The cluster_id mapping conflicts with a captured cluster ID": "comparison_cluster_conflict",
+}
+_DECLARATION_FIELDS = frozenset(
+    {
+        "default_queue_type",
+        "arguments",
+        "auto_delete",
+        "durable",
+        "internal",
+        "type",
+        "apply-to",
+        "definition",
+        "pattern",
+        "priority",
+        "value",
+        "reconnect-delay",
+        "dest-add-forward-headers",
+        "dest-add-timestamp-header",
+        "dest-application-properties",
+        "dest-message-annotations",
+        "dest-predeclared",
+        "dest-properties",
+        "dest-publish-properties",
+        "dest-queue-args",
+        "src-consumer-args",
+        "src-consumer-name",
+        "src-delete-after",
+        "src-delete-after-duration",
+        "src-predeclared",
+        "src-prefetch-count",
+        "src-queue-args",
+    }
+)
+
+
+class _ComparisonRejected(Exception):
+    """A validation outcome safe to carry across the child boundary."""
+
+
+@dataclass(frozen=True, slots=True)
+class ComparisonRequest:
+    """Confined worker inputs for a single pair of staged captures."""
+
+    before: StagedCapture
+    after: StagedCapture
+    before_hosts: tuple[str, ...]
+    after_hosts: tuple[str, ...]
+    confirm_same_cluster: bool
+    expectation: ExpectationInput | None
+    output: ResultWriteSpec
+
+
+def _load(staged: StagedCapture, hosts: tuple[str, ...], error_code: str) -> ClusterAuditor:
+    try:
+        return ClusterAuditor.from_files(
+            definitions_path=staged.definitions_path,
+            queues_path=staged.queues_path,
+            exchanges_path=staged.exchanges_path,
+            in_cluster_amqp_hosts=hosts,
+        )
+    except TopologyError:
+        raise _ComparisonRejected(error_code) from None
+
+
+def _contracts(selection: ExpectationInput | None) -> tuple[RoutingContract, ...]:
+    if selection is None:
+        return ()
+    queues = frozenset(
+        NodeId(queue.vhost, queue.name, NodeKind.QUEUE) for queue in selection.queues
+    )
+    try:
+        condition = RoutingCondition(selection.expectation, queues)
+    except TopologyValidationError:
+        raise _ComparisonRejected("routing_queues_required") from None
+    return (
+        RoutingContract(
+            name="Compare routing expectation",
+            origin=NodeId(selection.origin_vhost, selection.origin_exchange, NodeKind.EXCHANGE),
+            routing_key=selection.routing_key,
+            conditions=(condition,),
+        ),
+    )
+
+
+def _resource(node: NodeId) -> ResourceIdentity:
+    return ResourceIdentity(vhost=node.vhost, name=node.name, kind=node.kind)
+
+
+def _declaration_rows[T: (str, NodeId, PolicyId)](
+    change: DeclarationComparison[T],
+) -> Iterator[DeclarationRow]:
+    def identity(key: T) -> tuple[str, str | None]:
+        return (key, None) if isinstance(key, str) else (key.vhost, key.name)
+
+    for key in change.added:
+        vhost, name = identity(key)
+        yield DeclarationRow(change="added", vhost=vhost, name=name)
+    for key in change.removed:
+        vhost, name = identity(key)
+        yield DeclarationRow(change="removed", vhost=vhost, name=name)
+    for row in change.attributes:
+        vhost, name = identity(row.identity)
+        yield DeclarationRow(
+            change="attributes",
+            vhost=vhost,
+            name=name,
+            changed_fields=tuple(
+                field for field in row.changed_fields if field in _DECLARATION_FIELDS
+            ),
+            indeterminate_fields=tuple(
+                field for field in row.indeterminate_fields if field in _DECLARATION_FIELDS
+            ),
+        )
+
+
+def _binding_rows(change: BindingComparison) -> Iterator[BindingRow]:
+    for state in ("added", "removed"):
+        edges = change.added if state == "added" else change.removed
+        for edge in edges:
+            yield BindingRow(
+                change=state,
+                source=_resource(edge.source),
+                target=_resource(edge.target),
+                routing_key=edge.routing_key,
+            )
+
+
+def _observation(selection: PolicySelection) -> SelectionObservation:
+    return SelectionObservation(status=selection.status, policy_name=selection.policy_name)
+
+
+def _selection_rows(change: PolicySelectionComparison) -> Iterator[PolicySelectionRow]:
+    for state in ("changed", "unavailable"):
+        rows = change.changed if state == "changed" else change.unavailable
+        for row in rows:
+            yield PolicySelectionRow(
+                change=state,
+                resource=_resource(row.before.resource),
+                policy_kind=row.before.kind,
+                before=_observation(row.before),
+                after=_observation(row.after),
+            )
+
+
+def _outcome(outcome: RoutingContractOutcome) -> RoutingOutcome:
+    result = outcome.result
+    return RoutingOutcome(
+        verdict=outcome.verdict,
+        gaps=outcome.gaps,
+        origin_status=result.origin_status if result else None,
+        open_branch=result.open_branch if result else None,
+        uncertainties=tuple(dict.fromkeys(issue.reason for issue in result.issues))
+        if result
+        else (),
+    )
+
+
+def _category_summary(
+    category: ComparisonCategory, count: int, evidence: ComparisonEvidence, indeterminate: bool
+) -> CategorySummary:
+    return CategorySummary(
+        category=category,
+        count=count,
+        indeterminate=indeterminate,
+        before_gaps=evidence.before,
+        after_gaps=evidence.after,
+    )
+
+
+def _declaration_group[T: (str, NodeId, PolicyId)](
+    category: ComparisonCategory, change: DeclarationComparison[T]
+) -> tuple[CategorySummary, Iterator[DeclarationRow]]:
+    count = len(change.added) + len(change.removed) + len(change.attributes)
+    return (
+        _category_summary(category, count, change.evidence, change.indeterminate),
+        _declaration_rows(change),
+    )
+
+
+def _encode(comparison: CaptureComparison, *, confirmed: bool) -> bytes:
+    bindings = comparison.bindings
+    selections = comparison.policy_selections
+    groups = (
+        _declaration_group(ComparisonCategory.VHOSTS, comparison.vhosts),
+        _declaration_group(ComparisonCategory.QUEUES, comparison.queues),
+        _declaration_group(ComparisonCategory.EXCHANGES, comparison.exchanges),
+        _declaration_group(ComparisonCategory.SHOVELS, comparison.shovels),
+        _declaration_group(ComparisonCategory.REGULAR_POLICIES, comparison.regular_policies),
+        _declaration_group(ComparisonCategory.OPERATOR_POLICIES, comparison.operator_policies),
+        (
+            _category_summary(
+                ComparisonCategory.BINDINGS,
+                len(bindings.added) + len(bindings.removed),
+                bindings.evidence,
+                bindings.indeterminate,
+            ),
+            _binding_rows(bindings),
+        ),
+        (
+            _category_summary(
+                ComparisonCategory.POLICY_SELECTIONS,
+                len(selections.changed) + len(selections.unavailable),
+                selections.evidence,
+                selections.indeterminate,
+            ),
+            _selection_rows(selections),
+        ),
+    )
+    routing = None
+    if comparison.routing_contracts:
+        (contract,) = comparison.routing_contracts
+        routing = RoutingComparison(
+            before=_outcome(contract.before), after=_outcome(contract.after)
+        )
+    summary = ComparisonSummary(
+        cluster_identity="confirmed" if confirmed else "captured",
+        categories=tuple(category for category, _ in groups),
+        routing=routing,
+    )
+    return encode_row_report(
+        summary.model_dump_json(by_alias=True).encode(),
+        (ReportRow(row=row) for _, rows in groups for row in rows),
+    )
+
+
+def compare_capture_child(request: ComparisonRequest, connection: Connection) -> None:
+    """Load both uploads, compare original evidence, and spool only the safe report."""
+    try:
+        before = _load(request.before, request.before_hosts, "comparison_before_invalid")
+        after = _load(request.after, request.after_hosts, "comparison_after_invalid")
+        confirmed = request.confirm_same_cluster and not (before.cluster_id and after.cluster_id)
+        cluster_mapping = (
+            (before.cluster_id or after.cluster_id or request.output.run_id) if confirmed else None
+        )
+        try:
+            comparison = compare_captures(
+                before,
+                after,
+                cluster_id=cluster_mapping,
+                routing_contracts=_contracts(request.expectation),
+            )
+        except TopologyAnalysisError as exc:
+            code = _IDENTITY_ERRORS.get(str(exc))
+            if code is None:
+                raise
+            raise _ComparisonRejected(code) from None
+        publish_worker_result(_encode(comparison, confirmed=confirmed), request.output, connection)
+    except _ComparisonRejected as exc:
+        connection.send(("validation", str(exc)))
+    except OSError, EOFError:
+        return
+    except Exception:
+        connection.send(("failure",))
+    finally:
+        connection.close()

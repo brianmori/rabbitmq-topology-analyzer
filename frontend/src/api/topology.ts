@@ -9,6 +9,7 @@
  */
 
 import { browserUuid } from "../browserUuid";
+import type { CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage } from "../types/comparisons";
 import type {
   AccessResponse,
   AnalysisCatalogueResponse,
@@ -65,13 +66,16 @@ interface RequestPolicy {
   notifyAuthenticationFailure?: boolean;
 }
 
-export interface CaptureUploadInput {
-  analysisId: string;
-  label?: string;
+export interface CaptureFiles {
   definitionsFile: File;
   queuesFile?: File;
   exchangesFile?: File;
   inClusterAmqpHosts: ReadonlyArray<string>;
+}
+
+export interface CaptureUploadInput extends CaptureFiles {
+  analysisId: string;
+  label?: string;
 }
 
 export class ApiError extends Error {
@@ -883,12 +887,7 @@ export async function uploadCapture(input: CaptureUploadInput): Promise<UploadRe
   const formData = new FormData();
   formData.append("analysis_id", input.analysisId);
   if (input.label?.trim()) formData.append("label", input.label);
-  formData.append("definitions_file", input.definitionsFile);
-  if (input.queuesFile) formData.append("queues_file", input.queuesFile);
-  if (input.exchangesFile) formData.append("exchanges_file", input.exchangesFile);
-  for (const host of input.inClusterAmqpHosts) {
-    formData.append("in_cluster_amqp_host", host);
-  }
+  appendCaptureFiles(formData, input);
 
   const response = await apiFetch(
     "/api/definitions/upload",
@@ -899,6 +898,48 @@ export async function uploadCapture(input: CaptureUploadInput): Promise<UploadRe
     throw await apiError(response, "capture_upload_failed");
   }
   return response.json() as Promise<UploadResponse>;
+}
+
+function appendCaptureFiles(form: FormData, files: CaptureFiles, prefix = "") {
+  form.append(`${prefix}definitions_file`, files.definitionsFile);
+  if (files.queuesFile) form.append(`${prefix}queues_file`, files.queuesFile);
+  if (files.exchangesFile) form.append(`${prefix}exchanges_file`, files.exchangesFile);
+  for (const host of files.inClusterAmqpHosts) form.append(`${prefix}in_cluster_amqp_host`, host);
+}
+
+export async function compareCaptures(
+  before: CaptureFiles,
+  after: CaptureFiles,
+  confirmSameCluster: boolean,
+  expectation: ComparisonExpectation | null,
+  signal: AbortSignal,
+): Promise<CaptureComparison> {
+  const authentication = authenticationGeneration;
+  const body = new FormData();
+  appendCaptureFiles(body, before, "before_");
+  appendCaptureFiles(body, after, "after_");
+  body.append("confirm_same_cluster", String(confirmSameCluster));
+  if (expectation) body.append("routing_expectation", JSON.stringify(expectation));
+  const response = await apiFetch("/api/capture-comparisons", { method: "POST", body, signal }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "comparison_processing_failed");
+  const result = await response.json() as CaptureComparison;
+  assertAuthenticationGeneration(authentication);
+  return result;
+}
+
+export async function fetchComparisonPage(
+  comparisonId: string, category: ComparisonCategory, offset: number, signal: AbortSignal,
+): Promise<ComparisonPage> {
+  const authentication = authenticationGeneration;
+  const query = new URLSearchParams({ category, offset: String(offset) });
+  const response = await apiFetch(
+    `/api/capture-comparisons/${encodeURIComponent(comparisonId)}/changes?${query}`,
+    { signal }, { ownerScoped: true },
+  );
+  if (!response.ok) throw await apiError(response, "comparison_page_unavailable");
+  const result = await response.json() as ComparisonPage;
+  assertAuthenticationGeneration(authentication);
+  return result;
 }
 
 export async function uploadDefinitions(analysisId: string, file: File): Promise<UploadResponse> {

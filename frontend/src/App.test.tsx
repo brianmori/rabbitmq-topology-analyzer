@@ -224,8 +224,10 @@ describe("App", () => {
       }
       if (profile.capabilities.manageUploads) {
         expect(screen.getByRole("button", { name: "Upload capture" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: "Compare captures" })).toBeEnabled();
       } else {
         expect(screen.queryByRole("button", { name: "Upload capture" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Compare captures" })).not.toBeInTheDocument();
       }
       if (profile.capabilities.runGraphOperations) {
         expect(screen.getByRole("button", { name: "Run cyclic components" })).toBeEnabled();
@@ -822,6 +824,8 @@ describe("App", () => {
     expect(screen.getByText("Revision:")).toHaveFocus();
     await user.tab();
     expect(screen.getByRole("button", { name: "Upload capture" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Compare captures" })).toHaveFocus();
     await user.tab();
     expect(screen.getByRole("button", { name: "Reset layout" })).toHaveFocus();
   });

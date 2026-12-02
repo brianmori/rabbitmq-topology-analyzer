@@ -1,0 +1,167 @@
+"""Allowlisted request and report shapes for offline capture comparison."""
+
+from datetime import datetime  # noqa: TC003 - Pydantic resolves at runtime.
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import ConfigDict, Field
+from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolves at runtime.
+    ComparisonGap,
+    NodeKind,
+    PolicyKind,
+    PolicySelectionStatus,
+    RoutingConditionKind,
+    RoutingOriginStatus,
+    RoutingUncertainty,
+    RoutingVerdict,
+)
+
+from core.query import StrictQuery
+from core.schemas import CamelModel
+
+
+class ComparisonCategory(StrEnum):
+    """Stable order of the independently pageable SDK result categories."""
+
+    VHOSTS = "vhosts"
+    QUEUES = "queues"
+    EXCHANGES = "exchanges"
+    SHOVELS = "shovels"
+    REGULAR_POLICIES = "regular_policies"
+    OPERATOR_POLICIES = "operator_policies"
+    BINDINGS = "bindings"
+    POLICY_SELECTIONS = "policy_selections"
+
+
+class QueueIdentity(CamelModel):
+    """An exact queue name with its virtual host."""
+
+    model_config = ConfigDict(extra="forbid")
+    vhost: str
+    name: str
+
+
+class ExpectationInput(CamelModel):
+    """One publication and queue-set condition evaluated on both captures."""
+
+    model_config = ConfigDict(extra="forbid")
+    origin_vhost: str
+    origin_exchange: str
+    routing_key: str | None
+    expectation: RoutingConditionKind
+    queues: tuple[QueueIdentity, ...]
+
+
+class ResourceIdentity(CamelModel):
+    """Safe resource label independent of a workbench graph."""
+
+    vhost: str
+    name: str
+    kind: NodeKind
+
+
+class DeclarationRow(CamelModel):
+    """Declaration identity and allowlisted field names without field values."""
+
+    type: Literal["declaration"] = "declaration"
+    change: Literal["added", "removed", "attributes"]
+    vhost: str
+    name: str | None
+    changed_fields: tuple[str, ...] = ()
+    indeterminate_fields: tuple[str, ...] = ()
+
+
+class BindingRow(CamelModel):
+    """One binding difference with safe endpoints and routing key."""
+
+    type: Literal["binding"] = "binding"
+    change: Literal["added", "removed"]
+    source: ResourceIdentity
+    target: ResourceIdentity
+    routing_key: str | None
+
+
+class SelectionObservation(CamelModel):
+    """One observed selector, including absence and unavailable evidence."""
+
+    status: PolicySelectionStatus
+    policy_name: str | None
+
+
+class PolicySelectionRow(CamelModel):
+    """Before and after observations for the same resource and selector kind."""
+
+    type: Literal["policy_selection"] = "policy_selection"
+    change: Literal["changed", "unavailable"]
+    resource: ResourceIdentity
+    policy_kind: PolicyKind
+    before: SelectionObservation
+    after: SelectionObservation
+
+
+class ReportRow(CamelModel):
+    """One tagged row in the indexed result file."""
+
+    row: DeclarationRow | BindingRow | PolicySelectionRow = Field(discriminator="type")
+
+
+class CategorySummary(CamelModel):
+    """Count and evidence coverage for a fixed comparison category."""
+
+    category: ComparisonCategory
+    count: int
+    indeterminate: bool
+    before_gaps: tuple[ComparisonGap, ...]
+    after_gaps: tuple[ComparisonGap, ...]
+
+
+class RoutingOutcome(CamelModel):
+    """Bounded verdict evidence from one side, including missing evidence."""
+
+    verdict: RoutingVerdict
+    gaps: tuple[ComparisonGap, ...]
+    origin_status: RoutingOriginStatus | None
+    open_branch: bool | None
+    uncertainties: tuple[RoutingUncertainty, ...]
+
+
+class RoutingComparison(CamelModel):
+    """Verdicts for the same expectation on both captures."""
+
+    before: RoutingOutcome
+    after: RoutingOutcome
+
+
+class ComparisonSummary(CamelModel):
+    """Fixed-size summary persisted at the start of the indexed report."""
+
+    cluster_identity: Literal["captured", "confirmed"]
+    categories: tuple[CategorySummary, ...]
+    routing: RoutingComparison | None
+
+
+class ComparisonResponse(ComparisonSummary):
+    """New report ID and its initial expiry."""
+
+    comparison_id: str
+    expires_at: datetime
+
+
+class ComparisonPageQuery(StrictQuery):
+    """Select a category and bounded page within one comparison."""
+
+    category: ComparisonCategory
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class ComparisonPage(CamelModel):
+    """A stable page of one category in an owned comparison."""
+
+    comparison_id: str
+    category: ComparisonCategory
+    expires_at: datetime
+    offset: int
+    limit: int
+    total: int
+    items: tuple[DeclarationRow | BindingRow | PolicySelectionRow, ...]

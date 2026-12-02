@@ -42,6 +42,19 @@ async def _receive_until_disconnected(
     return receive_task.result()
 
 
+async def _wait_for_message(
+    connection: Connection,
+    process: BaseProcess,
+    is_disconnected: Callable[[], Awaitable[bool]],
+) -> None:
+    while not await is_disconnected():
+        if await run_blocking(connection.poll, _POLL_INTERVAL_SECONDS):
+            return
+        if not process.is_alive() and not connection.poll():
+            raise ImmediateProcessError
+    raise ImmediateRequestDisconnectedError
+
+
 async def _cleanup(
     *,
     scheduler: JobScheduler,
@@ -77,6 +90,7 @@ async def run_immediate_process[RequestT](
     child_target: Callable[[RequestT, Connection], None],
     process_name: str,
     process_context: SpawnContext | None = None,
+    reserve_result: Callable[[int], bool] | None = None,
 ) -> object:
     """Run one unqueued process and return its domain-specific terminal message."""
     lease: ComputeSlotLease | None = None
@@ -94,7 +108,7 @@ async def run_immediate_process[RequestT](
         await run_blocking(acquire)
         if lease is None:
             raise ImmediateCapacityUnavailableError
-        parent_connection, child_connection = context.Pipe(duplex=False)
+        parent_connection, child_connection = context.Pipe(duplex=reserve_result is not None)
         process = context.Process(
             target=child_target,
             args=(request, child_connection),
@@ -110,13 +124,18 @@ async def run_immediate_process[RequestT](
         child_connection = None
 
         while True:
+            await _wait_for_message(parent_connection, process, is_disconnected)
+            receive_task = asyncio.create_task(asyncio.to_thread(parent_connection.recv))
+            message = await _receive_until_disconnected(receive_task, is_disconnected)
             if await is_disconnected():
                 raise ImmediateRequestDisconnectedError
-            if await run_blocking(parent_connection.poll, _POLL_INTERVAL_SECONDS):
-                receive_task = asyncio.create_task(asyncio.to_thread(parent_connection.recv))
-                return await _receive_until_disconnected(receive_task, is_disconnected)
-            if not process.is_alive() and not parent_connection.poll():
-                raise ImmediateProcessError
+            match message:
+                case ("reserve", int(size)) if reserve_result is not None:
+                    reserved = await run_blocking(reserve_result, size)
+                    parent_connection.send(("reservation", reserved))
+                    reserve_result = None
+                case _:
+                    return message
     except OSError, EOFError:
         raise ImmediateProcessError from None
     finally:

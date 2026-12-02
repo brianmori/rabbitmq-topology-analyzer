@@ -171,6 +171,13 @@ class JobScheduler:
         """Expose stable result reads to operation response adapters."""
         return self._results
 
+    def commit_report(self, report_id: str, owner: OwnerContext) -> datetime:
+        """Publish a synchronous report with the normal completed-result TTL."""
+        with self._lock:
+            if not self._accepting:
+                raise SchedulerShuttingDownError
+            return self._results.commit_report(report_id, owner, self._settings.result_ttl)
+
     @property
     def compute_slots(self) -> ComputeSlotPool:
         """Expose the shared compute capacity."""
@@ -429,6 +436,7 @@ class JobScheduler:
             ]
             for run_id in owned_terminal:
                 self._remove_terminal_locked(run_id)
+            self._results.delete_reports(owner_context)
             return len(owned_run_ids)
 
     def _launch_locked(self, run_id: str, lease: ComputeSlotLease) -> None:
@@ -715,6 +723,10 @@ class JobScheduler:
     def reap_expired(self) -> None:
         """Reap each expired resource independently, retrying failures on later ticks."""
         now = datetime.now(UTC)
+        try:
+            self._results.reap_reports(now)
+        except OSError as exc:
+            _log_cleanup_failure("report_expiry", exc)
         with self._lock:
             self._expire_terminal_locked(now, background=True)
             abandoned = [
@@ -774,6 +786,7 @@ class JobScheduler:
                 lease.release()
         if reaper is not None and reaper is not current_thread():
             reaper.join(timeout=2)
+        self._results.delete_reports()
 
     def run_count(self) -> int:
         """Return retained run resources for focused capacity tests."""

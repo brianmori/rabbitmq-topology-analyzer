@@ -25,6 +25,7 @@ from auth.runtime import (
     configure_auth_runtime,
     shutdown_auth_runtime,
 )
+from comparisons.router import router as comparisons_router
 from core.deployment import validate_production_environment
 from core.errors import register_error_handlers
 from core.frontend import mount_configured_frontend
@@ -91,6 +92,7 @@ register_error_handlers(app)
 app.include_router(auth_router, prefix="/api")
 app.include_router(analyses_router, prefix="/api")
 app.include_router(definitions_router, prefix="/api")
+app.include_router(comparisons_router, prefix="/api")
 app.include_router(access_router, prefix="/api")
 app.include_router(topology_router, prefix="/api")
 app.include_router(scc_router, prefix="/api")

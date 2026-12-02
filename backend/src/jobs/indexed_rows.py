@@ -20,8 +20,15 @@ def encode_indexed_rows(
     context: ResultEnvelopeContext, summary: CamelModel, rows: Iterable[CamelModel]
 ) -> bytes:
     """Write the summary and JSON lines, followed by fixed-width row offsets."""
+    return encode_row_report(
+        encode_result_envelope(context, summary.model_dump(mode="json", by_alias=True)), rows
+    )
+
+
+def encode_row_report(header: bytes, rows: Iterable[CamelModel]) -> bytes:
+    """Index JSON lines after a caller-supplied single-line report header."""
     output = io.BytesIO()
-    output.write(encode_result_envelope(context, summary.model_dump(mode="json", by_alias=True)))
+    output.write(header)
     output.write(b"\n")
     offsets = bytearray()
     for row in rows:

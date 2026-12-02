@@ -13,6 +13,7 @@ import {
   type CaptureUploadInput,
 } from "./api/topology";
 import { CaptureManager } from "./components/CaptureManager";
+import { CompareCaptures } from "./components/CompareCaptures";
 import { TopologyExplorer } from "./components/TopologyExplorer";
 import { TopologyExportButton } from "./components/TopologyExportButton";
 import { clearSccRecovery, readStoredSccRecovery } from "./operations/scc";
@@ -212,6 +213,7 @@ function App() {
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [resetGeneration, setResetGeneration] = useState(0);
   const [captureManagerOpen, setCaptureManagerOpen] = useState(false);
+  const [comparisonOpen, setComparisonOpen] = useState(false);
   const [operationActive, setOperationActive] = useState(
     () =>
       readStoredSccRecovery() !== null ||
@@ -252,6 +254,7 @@ function App() {
     setTopologyState({ kind: "idle" });
     setResetGeneration(0);
     setCaptureManagerOpen(false);
+    setComparisonOpen(false);
   }, [clearSnapshotOperationState]);
 
   const loadAnalysis = useCallback(async (requested: AnalysisSummary): Promise<void> => {
@@ -844,6 +847,12 @@ function App() {
                 Upload capture
               </button>
             )}
+            {access.capabilities.manageUploads && (
+              <button type="button" className="secondary-button" disabled={operationActive}
+                onClick={() => setComparisonOpen(true)}>
+                Compare captures
+              </button>
+            )}
             <button
               type="button"
               className="primary-button"
@@ -935,6 +944,9 @@ function App() {
           onUpload={handleUpload}
           onDelete={handleDelete}
         />
+      )}
+      {access.capabilities.manageUploads && comparisonOpen && (
+        <CompareCaptures onClose={() => setComparisonOpen(false)} />
       )}
     </>
   );
