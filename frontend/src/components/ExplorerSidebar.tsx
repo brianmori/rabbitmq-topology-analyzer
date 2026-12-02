@@ -19,10 +19,11 @@ interface ExplorerSidebarProps {
   onShowRouting: () => void;
   onShowCoverage: () => void;
   onShowDeadLetter: () => void;
+  onShowQuorum: () => void;
   onShowQueueLimits: () => void;
   onShowPolicies: () => void;
   onShowFindings: () => void;
-  routingCancellation?: { label: string; cancel: () => void };
+  operationCancellation?: { label: string; cancel: () => void };
   onReturnToGraph: () => void;
   sccRunStatus: RunStatus | null;
   sccCanCancel: boolean;
@@ -73,10 +74,11 @@ export function ExplorerSidebar({
   onShowRouting,
   onShowCoverage,
   onShowDeadLetter,
+  onShowQuorum,
   onShowQueueLimits,
   onShowPolicies,
   onShowFindings,
-  routingCancellation,
+  operationCancellation,
   onReturnToGraph,
   sccRunStatus,
   sccCanCancel,
@@ -329,11 +331,12 @@ export function ExplorerSidebar({
             <button type="button" onClick={onShowRouting}>Check a routing expectation</button>
             <button type="button" onClick={onShowCoverage}>Explore exchange routing coverage</button>
             <button type="button" onClick={onShowDeadLetter}>Review dead-letter coverage</button>
+            <button type="button" onClick={onShowQuorum}>Review quorum resilience</button>
             <button type="button" onClick={onShowQueueLimits}>Review queue limits and stream retention</button>
             <button type="button" onClick={onShowFindings}>Review topology findings</button>
-            {routingCancellation && (
-              <button type="button" className="secondary-button" onClick={routingCancellation.cancel}>
-                {routingCancellation.label}
+            {operationCancellation && (
+              <button type="button" className="secondary-button" onClick={operationCancellation.cancel}>
+                {operationCancellation.label}
               </button>
             )}
           </div>

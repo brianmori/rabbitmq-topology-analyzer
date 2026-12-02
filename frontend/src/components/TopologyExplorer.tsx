@@ -51,6 +51,8 @@ import {
   type RoutingBatchDraft,
 } from "../operations/routing";
 import { useRoutingRun } from "../operations/useRoutingRun";
+import { clearQuorumRecovery, readQuorumRecovery } from "../operations/quorum";
+import { useQuorumRun } from "../operations/useQuorumRun";
 import type {
   AccessResponse,
   CycleDetail,
@@ -75,6 +77,7 @@ import type { ResourceVisibility } from "./ResourceNavigation";
 import { DeadLetterCoveragePanel } from "./DeadLetterCoveragePanel";
 import { PolicyInventory } from "./PolicyInventory";
 import { QueueLimitsPanel } from "./QueueLimitsPanel";
+import { QuorumResiliencePanel } from "./QuorumResiliencePanel";
 import { RoutingCoveragePanel } from "./RoutingCoveragePanel";
 import { RoutingPanel } from "./RoutingPanel";
 import { SccResults } from "./SccResults";
@@ -90,7 +93,8 @@ const DEAD_LETTER_TAB = "Dead-letter coverage";
 const QUEUE_LIMITS_TAB = "Queue limits and stream retention";
 const FINDINGS_TAB = "Topology findings";
 const POLICIES_TAB = "Policy inventory";
-const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, DEAD_LETTER_TAB, FINDINGS_TAB, QUEUE_LIMITS_TAB, POLICIES_TAB] as const;
+const QUORUM_TAB = "Quorum resilience";
+const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, DEAD_LETTER_TAB, FINDINGS_TAB, QUEUE_LIMITS_TAB, POLICIES_TAB, QUORUM_TAB] as const;
 const FILTER_LIST = new Intl.ListFormat("en");
 type DrawerTab = (typeof DRAWER_TABS)[number];
 
@@ -100,6 +104,7 @@ function drawerTabId(tab: DrawerTab): string {
   if (tab === DEAD_LETTER_TAB) return "DeadLetterCoverage";
   if (tab === QUEUE_LIMITS_TAB) return "QueueLimits";
   if (tab === POLICIES_TAB) return "PolicyInventory";
+  if (tab === QUORUM_TAB) return "QuorumResilience";
   return tab === COVERAGE_TAB ? "RoutingCoverage" : tab;
 }
 
@@ -223,9 +228,11 @@ export function TopologyExplorer({
     if (readSccRecovery(topology)) return "Components";
     if (readCycleRecovery(topology)) return "Cycles";
     const recovery = access.capabilities.runGraphOperations && readRoutingRecovery(topology);
-    if (!recovery) return "Inspection";
-    if ("deadLetterCoverage" in recovery) return DEAD_LETTER_TAB;
-    return "routingKey" in recovery ? COVERAGE_TAB : "Routing expectation";
+    if (recovery) {
+      if ("deadLetterCoverage" in recovery) return DEAD_LETTER_TAB;
+      return "routingKey" in recovery ? COVERAGE_TAB : "Routing expectation";
+    }
+    return access.capabilities.runGraphOperations && readQuorumRecovery(topology) ? QUORUM_TAB : "Inspection";
   });
   const [controlsOpen, setControlsOpen] = useState(
     () => !window.matchMedia("(max-width: 780px)").matches,
@@ -339,6 +346,14 @@ export function TopologyExplorer({
     }
     return readRoutingRecovery(topology);
   });
+  const [quorumRecovery] = useState(() => {
+    if (pendingSccRecovery || pendingCycleRecovery || routingRecovery || !access.capabilities.runGraphOperations) {
+      clearQuorumRecovery();
+      return null;
+    }
+    return readQuorumRecovery(topology);
+  });
+  const [failedBrokerNodes, setFailedBrokerNodes] = useState<ReadonlyArray<string>>(quorumRecovery?.failedNodes ?? []);
   const [routingSelection, setRoutingSelection] = useState<RoutingSelection>(() =>
     routingRecovery && "selection" in routingRecovery ? routingRecovery.selection : EMPTY_ROUTING_SELECTION,
   );
@@ -483,10 +498,11 @@ export function TopologyExplorer({
     [onSnapshotUnavailable],
   );
   const routing = useRoutingRun(topology, routingRecovery, isWorkspaceCurrent, requestErrorMessage);
+  const quorum = useQuorumRun(topology, quorumRecovery, isWorkspaceCurrent, requestErrorMessage);
   const tracePending = tracePendingRoot !== null;
   const computeRunActive =
     tracePending || findingsPending || queueLimitsPending || policyInventoryPending ||
-    routing.active ||
+    routing.active || quorum.active ||
     pendingSccRecovery !== null ||
     pendingCycleRecovery !== null ||
     startingScc ||
@@ -1499,12 +1515,13 @@ export function TopologyExplorer({
   const drawerTabs = DRAWER_TABS.filter((tab) =>
     (tab !== "Trace" || trace !== null) &&
     (tab !== POLICIES_TAB || access.capabilities.viewTopology) &&
-    ((tab !== "Routing expectation" && tab !== COVERAGE_TAB && tab !== DEAD_LETTER_TAB && tab !== FINDINGS_TAB && tab !== QUEUE_LIMITS_TAB) || access.capabilities.runGraphOperations),
+    ((tab !== "Routing expectation" && tab !== COVERAGE_TAB && tab !== DEAD_LETTER_TAB && tab !== FINDINGS_TAB && tab !== QUEUE_LIMITS_TAB && tab !== QUORUM_TAB) || access.capabilities.runGraphOperations),
   );
-  const routingCancellation = [
+  const operationCancellation = [
     { tab: COVERAGE_TAB, run: routing.coverage, label: "Cancel exchange coverage" },
     { tab: DEAD_LETTER_TAB, run: routing.deadLetter, label: "Cancel dead-letter coverage" },
     { tab: "Routing expectation", run: routing, label: routing.isBatch ? "Cancel routing batch" : "Cancel routing check" },
+    { tab: QUORUM_TAB, run: quorum, label: "Cancel quorum resilience" },
   ].find(({ tab, run }) => run.canCancel && (!drawerOpen || drawerTab !== tab));
   const emptyReason =
     !trace && !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
@@ -1545,10 +1562,11 @@ export function TopologyExplorer({
             onShowRouting={() => openDrawer("Routing expectation")}
             onShowCoverage={() => openDrawer(COVERAGE_TAB)}
             onShowDeadLetter={() => openDrawer(DEAD_LETTER_TAB)}
+            onShowQuorum={() => openDrawer(QUORUM_TAB)}
             onShowQueueLimits={() => openDrawer(QUEUE_LIMITS_TAB)}
             onShowPolicies={() => openDrawer(POLICIES_TAB)}
             onShowFindings={() => openDrawer(FINDINGS_TAB)}
-            routingCancellation={routingCancellation && { label: routingCancellation.label, cancel: routingCancellation.run.cancel }}
+            operationCancellation={operationCancellation && { label: operationCancellation.label, cancel: operationCancellation.run.cancel }}
             onReturnToGraph={returnToGraph}
             sccRunStatus={
               cancellationPending &&
@@ -1980,6 +1998,20 @@ export function TopologyExplorer({
                     />
                   </div>
                 )}
+                {access.capabilities.runGraphOperations && (
+                  <div role="tabpanel" id="panel-QuorumResilience" aria-labelledby="tab-QuorumResilience" hidden={drawerTab !== QUORUM_TAB}>
+                    <QuorumResiliencePanel
+                      run={quorum}
+                      computeRunActive={computeRunActive}
+                      failedNodes={failedBrokerNodes}
+                      onFailedNodesChange={setFailedBrokerNodes}
+                      resourceVisibility={resourceVisibility}
+                      onNavigateResource={navigateToGraphResource}
+                      isWorkspaceCurrent={isWorkspaceCurrent}
+                      requestErrorMessage={requestErrorMessage}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1996,6 +2028,9 @@ export function TopologyExplorer({
           </p>
           <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Dead-letter coverage operation status">
             {routing.deadLetter.statusText}
+          </p>
+          <p className="visually-hidden" role="status" aria-atomic="true" aria-label="Quorum resilience operation status">
+            {quorum.statusText}
           </p>
         </>
       )}

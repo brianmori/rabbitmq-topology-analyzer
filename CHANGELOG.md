@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Review captured quorum replica and leader placement, required majority, and
+  reported online loss margins in Quorum resilience. Evaluate simultaneous loss
+  of selected brokers, see below-majority and unknown outcomes, and open the
+  exact queues in the graph.
 - Browse regular and operator policies by vhost and name in Policy inventory.
   Review declaration headers, open queues and exchanges with confirmed selections,
   and distinguish observed absence from unavailable evidence.

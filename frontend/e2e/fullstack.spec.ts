@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Response } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Response } from "@playwright/test";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import type { CycleDetail, CycleRunResponse, TopologyFindingsPage, TopologyResponse } from "../src/types/topology.js";
@@ -50,6 +50,54 @@ function horizontalGraphCenterOffset(card: Element): number {
   const graph = card.closest(".topology-canvas")!.getBoundingClientRect();
   return Math.abs(resource.left + resource.width / 2 - graph.left - graph.width / 2);
 }
+
+test("reviews quorum placement and evaluates simultaneous broker loss", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:quorum-resilience");
+  await layoutReady(page);
+  const queues = page.getByRole("checkbox", { name: "Queues ▤" });
+  await queues.uncheck();
+  await page.getByRole("button", { name: "Review quorum resilience" }).press("Enter");
+  const panel = page.getByRole("tabpanel", { name: "Quorum resilience" });
+  await panel.getByRole("button", { name: "Load captured placement" }).press("Enter");
+  await expect(panel.getByText("Quorum queues 1–2 of 2")).toBeVisible();
+  const rows = panel.getByRole("list", { name: "Quorum queue evidence" }).locator(":scope > li");
+  const known = rows.filter({ hasText: "vhost /payments" });
+  const incomplete = rows.filter({ hasText: "vhost /ops" });
+  const evidence = (row: Locator, field: string) =>
+    row.getByText(field, { exact: true }).locator("..").locator("dd");
+  await known.locator("summary").press("Enter");
+  await expect(evidence(known, "Captured replica members"))
+    .toHaveText("rabbit@broker-a, rabbit@broker-b, rabbit@broker-c");
+  await expect(evidence(known, "Captured leader")).toHaveText("rabbit@broker-a");
+  await expect(evidence(known, "Required majority")).toHaveText("2");
+  await expect(evidence(known, "Reported online members that can be lost while keeping majority"))
+    .toHaveText("1");
+  await expect(known.getByText("Meets required majority", { exact: true })).toBeVisible();
+  await expect(incomplete.getByText("Unknown", { exact: true }).first()).toBeVisible();
+
+  const evaluate = panel.getByRole("button", { name: "Evaluate broker loss" });
+  await expect(evaluate).toBeDisabled();
+  await panel.getByRole("checkbox", { name: "rabbit@broker-a", exact: true }).press("Space");
+  await panel.getByRole("checkbox", { name: "rabbit@broker-b", exact: true }).press("Space");
+  await expect(panel.getByRole("checkbox", { name: "rabbit@broker-d", exact: true })).toBeVisible();
+  await evaluate.press("Enter");
+  await expect(panel.getByRole("heading", { name: "Hypothetical loss of rabbit@broker-a, rabbit@broker-b" })).toBeVisible();
+  await expect(evidence(known, "Remaining replica majority"))
+    .toHaveText("Below required majority");
+  await expect(evidence(known, "Remaining reported online majority"))
+    .toHaveText("Below required majority");
+  await expect(evidence(incomplete, "Remaining replica majority")).toHaveText("Unknown");
+  await expect(evidence(incomplete, "Remaining reported online majority")).toHaveText("Unknown");
+
+  await known.getByRole("button", { name: "Reveal orders · vhost /payments", exact: true }).press("Enter");
+  const details = page.getByRole("region", { name: "Resource details" });
+  await expect(details.getByText("orders", { exact: true })).toBeVisible();
+  await expect(details.getByText("/payments", { exact: true })).toBeVisible();
+  await expect(queues).toBeChecked();
+  await page.getByRole("tab", { name: "Quorum resilience" }).press("Enter");
+  await expect(known.getByText("Below required majority", { exact: true })).toHaveCount(2);
+});
 
 test("reviews SDK dead-letter evidence and reveals captured queues", async ({ page }) => {
   await page.goto("/");

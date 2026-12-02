@@ -18,6 +18,7 @@ import { TopologyExportButton } from "./components/TopologyExportButton";
 import { clearSccRecovery, readStoredSccRecovery } from "./operations/scc";
 import { clearCycleRecovery, readStoredCycleRecovery } from "./operations/cycles";
 import { clearRoutingRecovery, readStoredRoutingRecovery } from "./operations/routing";
+import { clearQuorumRecovery, readStoredQuorumRecovery } from "./operations/quorum";
 import type {
   AccessResponse,
   AnalysisCatalogueResponse,
@@ -104,6 +105,7 @@ function selectStartupAnalysis(catalogue: AnalysisCatalogueResponse): StartupSel
     [readStoredSccRecovery, clearSccRecovery],
     [readStoredCycleRecovery, clearCycleRecovery],
     [readStoredRoutingRecovery, clearRoutingRecovery],
+    [readStoredQuorumRecovery, clearQuorumRecovery],
   ] as const) {
     const recovery = read();
     if (!recovery) continue;
@@ -119,6 +121,7 @@ function clearOperationRecovery() {
   clearSccRecovery();
   clearCycleRecovery();
   clearRoutingRecovery();
+  clearQuorumRecovery();
 }
 
 interface AuthenticationShellProps {
@@ -213,7 +216,8 @@ function App() {
     () =>
       readStoredSccRecovery() !== null ||
       readStoredCycleRecovery() !== null ||
-      readStoredRoutingRecovery() !== null,
+      readStoredRoutingRecovery() !== null ||
+      readStoredQuorumRecovery() !== null,
   );
   const topologyRequestGeneration = useRef(0);
   const authenticationGeneration = useRef(0);

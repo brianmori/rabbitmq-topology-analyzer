@@ -1,6 +1,5 @@
 """Safe request, result, and retention DTOs for a routing expectation."""
 
-from datetime import datetime  # noqa: TC003 - Pydantic resolves this at runtime.
 from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints
@@ -18,7 +17,8 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolve
 from core.query import SnapshotRevisionQuery
 from core.schemas import CamelModel
 from core.state import AnalysisSource  # noqa: TC001 - Pydantic resolves this at runtime.
-from jobs.models import OperationKind, RunStatus  # noqa: TC001 - Pydantic resolves these enums at runtime.
+from jobs.models import OperationKind  # noqa: TC001 - Pydantic resolves this at runtime.
+from jobs.schemas import RunResponse
 
 
 class RoutingSelection(CamelModel):
@@ -99,30 +99,7 @@ class RoutingResult(CamelModel):
     issues: tuple[RoutingReason, ...]
 
 
-class RoutingRunError(CamelModel):
-    """Safe terminal worker failure."""
-
-    code: str
-    message: str
-
-
-class RoutingRunBase(CamelModel):
-    """Shared lifecycle fields for caller-owned routing runs."""
-
-    run_id: str
-    status: RunStatus
-    source: AnalysisSource
-    analysis_id: str
-    snapshot_revision: str
-    created_at: datetime
-    started_at: datetime | None
-    finished_at: datetime | None
-    heartbeat_expires_at: datetime | None
-    result_expires_at: datetime | None
-    error: RoutingRunError | None
-
-
-class RoutingRunResponse(RoutingRunBase):
+class RoutingRunResponse(RunResponse):
     """Caller-owned single expectation run resource."""
 
     operation: Literal[OperationKind.ROUTING_EXPECTATION]
@@ -141,7 +118,7 @@ class RoutingBatchResult(CamelModel):
     checks: tuple[NamedRoutingResult, ...] = Field(min_length=1, max_length=MAX_ROUTING_CHECKS)
 
 
-class RoutingBatchRunResponse(RoutingRunBase):
+class RoutingBatchRunResponse(RunResponse):
     """Caller-owned batch expectation run resource."""
 
     operation: Literal[OperationKind.ROUTING_EXPECTATION_BATCH]
@@ -195,7 +172,7 @@ class RoutingCoverageResult(CamelModel):
     exchange_count: int = Field(ge=0)
 
 
-class RoutingCoverageRunResponse(RoutingRunBase):
+class RoutingCoverageRunResponse(RunResponse):
     """Caller-owned run with the submitted key and pageable result count."""
 
     operation: Literal[OperationKind.EXCHANGE_ROUTING_COVERAGE]
@@ -276,7 +253,7 @@ class DeadLetterCoverageResult(CamelModel):
     queue_count: int = Field(ge=0)
 
 
-class DeadLetterCoverageRunResponse(RoutingRunBase):
+class DeadLetterCoverageRunResponse(RunResponse):
     """Caller-owned dead-letter coverage run."""
 
     operation: Literal[OperationKind.DEAD_LETTER_COVERAGE]

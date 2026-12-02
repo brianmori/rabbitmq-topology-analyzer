@@ -1,0 +1,11 @@
+[
+  {"name": "orders", "vhost": "/payments", "durable": true, "auto_delete": false, "type": "quorum",
+    "node": "rabbit@broker-c", "state": "running", "arguments": {"x-queue-type": "quorum"},
+    "members": ["rabbit@broker-c", "rabbit@broker-a", "rabbit@broker-b"], "leader": "rabbit@broker-a",
+    "online": ["rabbit@broker-b", "rabbit@broker-c", "rabbit@broker-a"], "policy": null},
+  {"name": "orders", "vhost": "/ops", "durable": true, "auto_delete": false, "type": "quorum",
+    "node": "rabbit@broker-c", "state": "running", "arguments": {"x-queue-type": "quorum"},
+    "online": ["rabbit@broker-d"], "policy": null},
+  {"name": "classic-orders", "vhost": "/ops", "durable": true, "auto_delete": false, "type": "classic",
+    "node": "rabbit@classic-only", "state": "running", "arguments": {"x-queue-type": "classic"}, "policy": null}
+]

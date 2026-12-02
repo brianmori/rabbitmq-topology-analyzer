@@ -56,6 +56,15 @@
       "analysisId": "policy-inventory-definitions",
       "label": "Policy inventory with definitions only",
       "clusters": [{"definitionsPath": "policy-inventory.definitions.json"}]
+    },
+    {
+      "analysisId": "quorum-resilience",
+      "label": "Quorum resilience fixture",
+      "clusters": [{
+        "definitionsPath": "quorum-resilience.definitions.json",
+        "queuesPath": "quorum-resilience.queues.json",
+        "exchangesPath": "quorum-resilience.exchanges.json"
+      }]
     }
   ]
 }

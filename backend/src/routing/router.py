@@ -11,6 +11,7 @@ from core.session import OwnerContext, require_owner_context
 from jobs.models import JobStart, OperationKind, RunStatus
 from jobs.routes import admit_run, owned_run, require_snapshot, validated_start_ids
 from jobs.runtime import get_job_scheduler
+from jobs.schemas import RunResponse
 from routing.coverage_index import read_routing_coverage_page, read_routing_coverage_summary
 from routing.dead_letter_index import (
     read_dead_letter_coverage_page,
@@ -28,7 +29,6 @@ from routing.schemas import (
     RoutingCoverageRunResponse,
     RoutingCoverageStartRequest,
     RoutingResult,
-    RoutingRunError,
     RoutingRunResponse,
     RoutingSelection,
     RoutingStartRequest,
@@ -100,22 +100,8 @@ def _read_envelope(run: AnalysisRun) -> StoredRoutingEnvelope | StoredRoutingBat
 
 
 def _response_for_run(run: AnalysisRun) -> RoutingResponse:
-    response = {
-        "run_id": run.run_id,
-        "operation": run.operation,
-        "status": run.status,
-        "source": run.source,
-        "analysis_id": run.analysis_id,
-        "snapshot_revision": run.snapshot_revision,
-        "created_at": run.created_at,
-        "started_at": run.started_at,
-        "finished_at": run.finished_at,
-        "heartbeat_expires_at": run.heartbeat_expires_at,
-        "result_expires_at": run.result_expires_at,
-        "error": RoutingRunError(code=run.error.code, message=run.error.message)
-        if run.error
-        else None,
-    }
+    response = RunResponse.model_validate(run).model_dump()
+    response["operation"] = run.operation
     if run.operation in (_COVERAGE_OPERATION, _DEAD_LETTER_OPERATION):
         read_summary = (
             read_dead_letter_coverage_summary
