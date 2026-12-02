@@ -26,6 +26,18 @@ _CODE_MESSAGES: Mapping[str, str] = {
     "authentication_capacity_unavailable": "Authentication capacity is temporarily unavailable.",
     "authentication_failed": "Authentication could not be completed.",
     "capture_upload_too_large": "The combined capture files exceed the configured limit.",
+    "comparison_after_invalid": "The After files are not a valid RabbitMQ capture.",
+    "comparison_after_observations_incomplete": "Provide both After observation files together.",
+    "comparison_before_invalid": "The Before files are not a valid RabbitMQ capture.",
+    "comparison_before_observations_incomplete": "Provide both Before observation files together.",
+    "comparison_cluster_conflict": "The captured broker cluster IDs conflict.",
+    "comparison_confirmation_required": (
+        "A broker cluster ID is missing. Confirm both captures came from the same cluster."
+    ),
+    "comparison_expectation_invalid": "The comparison routing expectation is invalid.",
+    "comparison_hosts_invalid": "Local AMQP hosts must be nonempty.",
+    "comparison_processing_failed": "The capture comparison could not be completed.",
+    "comparison_request_cancelled": "The capture comparison was cancelled.",
     "cycle_run_not_succeeded": "Cycle results are available only after a successful run.",
     "dead_letter_coverage_not_succeeded": "Dead-letter coverage requires a successful run.",
     "direct_reference_resource_invalid": "Select a queue or exchange in the current topology.",

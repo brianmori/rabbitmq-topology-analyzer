@@ -159,7 +159,14 @@ class CaptureUploadRoute(APIRoute):
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         """Wrap only this upload route, downstream of pre-body authentication."""
         handler = super().get_route_handler()
-        fields = {param.alias: param.field_info.annotation for param in self.dependant.body_params}
+        fields: dict[str, object] = {}
+        dependants = [self.dependant]
+        while dependants:
+            dependant = dependants.pop()
+            fields.update(
+                (param.alias, param.field_info.annotation) for param in dependant.body_params
+            )
+            dependants.extend(dependant.dependencies)
         allowed_fields = frozenset(fields)
         repeatable_fields = frozenset(
             name for name, annotation in fields.items() if _is_repeatable(annotation)

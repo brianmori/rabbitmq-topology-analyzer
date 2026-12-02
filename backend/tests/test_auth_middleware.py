@@ -708,7 +708,8 @@ def test_origin_canonicalization_preserves_exact_request_policy_before_body(
     assert downstream.calls == 0
 
 
-def test_viewer_upload_is_rejected_before_multipart_receive() -> None:
+@pytest.mark.parametrize("path", ["/api/definitions/upload", "/api/capture-comparisons"])
+def test_viewer_upload_is_rejected_before_multipart_receive(path: str) -> None:
     downstream = ProbeApp()
     middleware = _oidc_middleware(
         downstream,
@@ -718,7 +719,7 @@ def test_viewer_upload_is_rejected_before_multipart_receive() -> None:
     response = _request(
         middleware,
         method="POST",
-        path="/api/definitions/upload",
+        path=path,
         headers=_headers(
             cookie=f"{COOKIE_NAME}={COOKIE_VALUE}",
             origin=PUBLIC_ORIGIN,

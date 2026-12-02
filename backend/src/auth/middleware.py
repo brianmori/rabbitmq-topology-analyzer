@@ -24,7 +24,7 @@ _HTTP_UNAUTHORIZED = 401
 _HTTP_FORBIDDEN = 403
 _HTTP_SERVICE_UNAVAILABLE = 503
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-_UPLOAD_PATH = "/api/definitions/upload"
+_CAPTURE_POST_PATHS = frozenset({"/api/definitions/upload", "/api/capture-comparisons"})
 _AUTH_SESSION_PATH = "/api/auth/session"
 _ANONYMOUS_GET_PATHS = frozenset(
     {
@@ -171,7 +171,7 @@ class PreBodyAuthMiddleware:
         )
         viewer_upload = (
             method == "POST"
-            and path == _UPLOAD_PATH
+            and path in _CAPTURE_POST_PATHS
             and not authentication.principal.permits(AppRole.ANALYST)
         )
         return csrf_failed or viewer_upload

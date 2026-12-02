@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compare Before and After captures from the same RabbitMQ cluster. Page
+  declaration, binding, and observed policy-selection differences, and check
+  how an optional routing expectation changes between captures.
 - Review captured quorum replica and leader placement, required majority, and
   reported online loss margins in Quorum resilience. Evaluate simultaneous loss
   of selected brokers, see below-majority and unknown outcomes, and open the

@@ -1,7 +1,8 @@
 """Atomic quota-backed repository for opaque completed-operation results."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from stat import S_ISREG
 from threading import RLock
 from typing import TYPE_CHECKING
@@ -9,8 +10,11 @@ from uuid import uuid4
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from datetime import timedelta
     from pathlib import Path
     from typing import BinaryIO
+
+    from core.session import OwnerContext
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +24,13 @@ class ResultWriteSpec:
     run_id: str
     temporary_path: Path
     committed_path: Path
+
+
+@dataclass(frozen=True, slots=True)
+class _RetainedReport:
+    owner: OwnerContext
+    expires_at: datetime
+    ttl: timedelta
 
 
 class ResultRepository:
@@ -36,6 +47,7 @@ class ResultRepository:
         self._reservations: dict[str, int] = {}
         self._committed: dict[str, int] = {}
         self._specs: dict[str, ResultWriteSpec] = {}
+        self._reports: dict[str, _RetainedReport] = {}
         self._root.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -55,6 +67,7 @@ class ResultRepository:
             self._reservations.clear()
             self._committed.clear()
             self._specs.clear()
+            self._reports.clear()
             self._accounted_bytes = 0
             for path in self._root.iterdir():
                 if not path.is_file():
@@ -120,7 +133,46 @@ class ResultRepository:
             self._specs.pop(run_id, None)
             reserved_size = self._reservations.pop(run_id, 0)
             committed_size = self._committed.pop(run_id, 0)
+            self._reports.pop(run_id, None)
             self._accounted_bytes -= reserved_size + committed_size
+
+    def commit_report(self, report_id: str, owner: OwnerContext, ttl: timedelta) -> datetime:
+        """Make a snapshot-independent result visible to its owner."""
+        with self._lock:
+            self.commit(report_id)
+            expires_at = datetime.now(UTC) + ttl
+            self._reports[report_id] = _RetainedReport(owner, expires_at, ttl)
+            return expires_at
+
+    @contextmanager
+    def open_report(
+        self, report_id: str, owner: OwnerContext
+    ) -> Iterator[tuple[BinaryIO, datetime]]:
+        """Open an owned report and refresh its idle TTL before reading the page."""
+        with self._lock:
+            report = self._reports.get(report_id)
+            now = datetime.now(UTC)
+            if report is None or report.owner != owner or report.expires_at <= now:
+                raise FileNotFoundError(report_id)
+            result_file = (self._root / f"{report_id}.json").open("rb")
+            expires_at = now + report.ttl
+            self._reports[report_id] = replace(report, expires_at=expires_at)
+        with result_file:
+            yield result_file, expires_at
+
+    def reap_reports(self, now: datetime) -> None:
+        """Remove expired snapshot-independent reports."""
+        with self._lock:
+            for report_id, report in tuple(self._reports.items()):
+                if report.expires_at <= now:
+                    self.abort(report_id)
+
+    def delete_reports(self, owner: OwnerContext | None = None) -> None:
+        """Remove reports belonging to an owner, or all reports at shutdown."""
+        with self._lock:
+            for report_id, report in tuple(self._reports.items()):
+                if owner is None or report.owner == owner:
+                    self.abort(report_id)
 
     def read(self, run_id: str) -> bytes:
         """Read one already committed envelope."""

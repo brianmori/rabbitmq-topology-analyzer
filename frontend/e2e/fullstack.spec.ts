@@ -51,6 +51,50 @@ function horizontalGraphCenterOffset(card: Element): number {
   return Math.abs(resource.left + resource.width / 2 - graph.left - graph.width / 2);
 }
 
+test("compares offline captures and pages changes without switching the workbench", async ({ page }) => {
+  const before = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"));
+  const after = JSON.parse(before.toString());
+  after.bindings = after.bindings.filter((row: { source: string; destination: string }) =>
+    row.source !== "publish" || row.destination !== "B");
+  for (let index = 0; index < 21; index++) {
+    after.queues.push({ ...after.queues[0], name: `added-${String(index).padStart(2, "0")}` });
+  }
+
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture", exact: true });
+  await capture.selectOption("static:routing-fanout");
+  const open = page.getByRole("button", { name: "Compare captures", exact: true });
+  await open.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  await dialog.getByLabel("Before definitions export").setInputFiles({
+    name: "before.json", mimeType: "application/json", buffer: before,
+  });
+  await dialog.getByLabel("After definitions export").setInputFiles({
+    name: "after.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(after)),
+  });
+  await dialog.getByRole("checkbox", { name: "Check a routing expectation" }).check();
+  await dialog.getByLabel("Origin exchange").fill("publish");
+  await dialog.getByRole("button", { name: "Add expected queue" }).press("Enter");
+  await dialog.getByLabel("Queue name").fill("B");
+  await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
+
+  const results = dialog.getByRole("region", { name: "Comparison results" });
+  await expect(results.getByText("Before: satisfied", { exact: true })).toBeVisible();
+  await expect(results.getByText("After: violated", { exact: true })).toBeVisible();
+  await expect(results.getByRole("listitem")).toContainText("Removed exchange “publish” in / → queue “B” in /");
+  await results.getByLabel("Change category").selectOption("queues");
+  await expect(results.getByRole("status")).toHaveText("Showing 1–20 of 21");
+  await results.getByRole("button", { name: "Next", exact: true }).press("Enter");
+  await expect(results.getByRole("status")).toHaveText("Showing 21–21 of 21");
+  await expect(results.getByRole("listitem")).toContainText("added-20");
+  await results.getByLabel("Change category").selectOption("policy_selections");
+  await expect(results.getByText(/Before: observations not captured/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(open).toBeFocused();
+  await expect(capture).toHaveValue("static:routing-fanout");
+});
+
 test("reviews quorum placement and evaluates simultaneous broker loss", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("combobox", { name: "Capture" }).selectOption("static:quorum-resilience");
