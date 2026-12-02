@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, requestRoutingRun, startRoutingRun } from "../api/topology";
 import { browserUuid } from "../browserUuid";
 import type {
@@ -148,7 +148,7 @@ export function useRoutingRun(
     };
   }, [topology, pending, paused, cancelling, label, isWorkspaceCurrent, requestErrorMessage, setStatusText]);
 
-  function start(input: RoutingInput) {
+  const start = useCallback((input: RoutingInput) => {
     if (pending || !(isWorkspaceCurrent?.() ?? true)) return;
     const { source, analysisId, snapshotRevision } = topology;
     const next = { source, analysisId, snapshotRevision, ...input, idempotencyKey: browserUuid(), runId: null };
@@ -167,7 +167,7 @@ export function useRoutingRun(
       setExpectationStatus(batch ? "Starting routing batch…" : "Starting routing check…");
     }
     setPending(next);
-  }
+  }, [pending, isWorkspaceCurrent, topology]);
 
   function cancel() {
     if (!pending?.runId || cancelling) return;
@@ -209,6 +209,7 @@ export function useRoutingRun(
       retry,
     },
     deadLetter: {
+      active: isDeadLetterCoverage,
       canCancel: isDeadLetterCoverage && canCancel,
       canRetry: isDeadLetterCoverage && paused,
       statusText: deadLetterStatus,

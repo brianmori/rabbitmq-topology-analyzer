@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { fetchQueueLimits } from "../api/topology";
+import { REPORT_WAIT_MESSAGE, useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   QueueLimitSetting,
   QueueLimitSource,
@@ -87,6 +88,7 @@ function QueueSettings({ row }: { row: QueueLimitsRow }) {
 }
 
 interface QueueLimitsPanelProps {
+  active: boolean;
   snapshot: TopologyResponse;
   computeRunActive: boolean;
   onPendingChange: (pending: boolean) => void;
@@ -97,7 +99,7 @@ interface QueueLimitsPanelProps {
 }
 
 export function QueueLimitsPanel({
-  snapshot, computeRunActive, onPendingChange, resourceVisibility, onNavigateResource,
+  active, snapshot, computeRunActive, onPendingChange, resourceVisibility, onNavigateResource,
   requestErrorMessage, isWorkspaceCurrent,
 }: QueueLimitsPanelProps) {
   const [name, setName] = useState("");
@@ -108,6 +110,7 @@ export function QueueLimitsPanel({
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
+  const opening = active && !page && !error && !loading;
 
   useLayoutEffect(() => () => {
     if (request.current) {
@@ -145,6 +148,8 @@ export function QueueLimitsPanel({
     }
   }
 
+  useReportOnOpen(opening && !computeRunActive, () => void loadPage(submitted));
+
   return (
     <section className="routing-evidence" aria-label="Queue limits and stream retention report">
       <p className="field-hint">Effective settings and evidence from the selected capture, across all vhosts.</p>
@@ -172,7 +177,9 @@ export function QueueLimitsPanel({
         </div>
       </form>
       {error && <p role="alert" className="result-warning">{error}</p>}
-      {loading && <p role="status">Loading queue limits…</p>}
+      {(loading || opening) && <p role="status">
+        {opening && computeRunActive ? REPORT_WAIT_MESSAGE : "Loading queue limits…"}
+      </p>}
       {page && !loading && !error && <>
         <p role="status">{page.total === 0 ? "No captured queues match this search."
           : `Queues ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`}</p>

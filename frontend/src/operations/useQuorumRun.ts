@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, requestQuorumRun, startQuorumRun } from "../api/topology";
 import { browserUuid } from "../browserUuid";
 import type { QuorumResult, QuorumRunResponse, TopologyResponse } from "../types/topology";
@@ -7,6 +7,7 @@ import { operationRecoveryInvalid, retryOperationRequest } from "./retry";
 import { isActiveRunStatus } from "./scc";
 
 const POLL_INTERVAL_MS = 600;
+const BROKER_SELECTION_DELAY_MS = 250;
 
 export function useQuorumRun(
   topology: TopologyResponse,
@@ -15,6 +16,7 @@ export function useQuorumRun(
   requestErrorMessage: (error: unknown, fallback: string) => string,
 ) {
   const [pending, setPending] = useState(recovery);
+  const [scheduled, setScheduled] = useState<ReadonlyArray<string> | null>(null);
   const [paused, setPaused] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [completed, setCompleted] = useState<(QuorumRunResponse & { result: QuorumResult }) | null>(null);
@@ -94,13 +96,28 @@ export function useQuorumRun(
     };
   }, [topology, pending, paused, cancelling, isWorkspaceCurrent, requestErrorMessage]);
 
-  function start(failedNodes: ReadonlyArray<string>) {
+  const start = useCallback((failedNodes: ReadonlyArray<string>) => {
     if (pending || !(isWorkspaceCurrent?.() ?? true)) return;
     const { source, analysisId, snapshotRevision } = topology;
     const next = { source, analysisId, snapshotRevision, failedNodes, idempotencyKey: browserUuid(), runId: null };
     writeQuorumRecovery(next);
+    setScheduled(null);
     setPending(next);
     setStatusText(failedNodes.length ? "Evaluating hypothetical broker loss…" : "Loading captured quorum placement…");
+  }, [topology, pending, isWorkspaceCurrent]);
+
+  useEffect(() => {
+    if (scheduled === null) return;
+    const timeout = window.setTimeout(() => start(scheduled), BROKER_SELECTION_DELAY_MS);
+    return () => window.clearTimeout(timeout);
+  }, [scheduled, start]);
+
+  function scheduleBrokerSelection(failedNodes: ReadonlyArray<string>) {
+    if (pending || !(isWorkspaceCurrent?.() ?? true)) return;
+    const evaluatedNodes = completed?.result.failedNodes;
+    const matchesResult = evaluatedNodes !== undefined && evaluatedNodes.length === failedNodes.length &&
+      failedNodes.every((node) => evaluatedNodes.includes(node));
+    setScheduled(matchesResult ? null : failedNodes);
   }
 
   function cancel() {
@@ -116,6 +133,8 @@ export function useQuorumRun(
     setPaused(false);
   }
 
-  return { active: pending !== null, completed, statusText, start, cancel, retry,
+  return { active: scheduled !== null || pending !== null, scheduling: scheduled !== null, completed,
+    statusText: scheduled !== null ? "Updating quorum results…" : statusText,
+    start, scheduleBrokerSelection, cancel, retry,
     canCancel: Boolean(pending?.runId) && !cancelling, canRetry: paused };
 }

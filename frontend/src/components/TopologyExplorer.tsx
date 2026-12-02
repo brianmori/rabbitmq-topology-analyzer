@@ -53,6 +53,7 @@ import {
 import { useRoutingRun } from "../operations/useRoutingRun";
 import { clearQuorumRecovery, readQuorumRecovery } from "../operations/quorum";
 import { useQuorumRun } from "../operations/useQuorumRun";
+import { useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   AccessResponse,
   CycleDetail,
@@ -516,6 +517,17 @@ export function TopologyExplorer({
     startingCycle ||
     recoveringCycle ||
     activeCycleRun !== null;
+
+  function startDeadLetterCoverage() {
+    setDeadLetterOffset(0);
+    routing.start({ deadLetterCoverage: true });
+  }
+
+  const canOpenOperationReport = drawerOpen && access.capabilities.runGraphOperations && !computeRunActive;
+  useReportOnOpen(canOpenOperationReport && drawerTab === DEAD_LETTER_TAB && !routing.deadLetter.statusText,
+    startDeadLetterCoverage);
+  useReportOnOpen(canOpenOperationReport && drawerTab === QUORUM_TAB && !quorum.statusText,
+    () => quorum.start([]));
 
   const settleUnavailableCycleResult = useCallback(
     (run: CycleRunResponse, error: ApiError) => {
@@ -1935,6 +1947,7 @@ export function TopologyExplorer({
                 {access.capabilities.runGraphOperations && (
                   <div role="tabpanel" id="panel-TopologyFindings" aria-labelledby="tab-TopologyFindings" hidden={drawerTab !== FINDINGS_TAB}>
                     <TopologyFindings
+                      active={drawerTab === FINDINGS_TAB}
                       key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
                       snapshot={topology}
                       vhosts={vhosts}
@@ -1977,10 +1990,7 @@ export function TopologyExplorer({
                 {access.capabilities.runGraphOperations && (
                   <div role="tabpanel" id="panel-DeadLetterCoverage" aria-labelledby="tab-DeadLetterCoverage" hidden={drawerTab !== DEAD_LETTER_TAB}>
                     <DeadLetterCoveragePanel
-                      onStart={() => {
-                        setDeadLetterOffset(0);
-                        routing.start({ deadLetterCoverage: true });
-                      }}
+                      onStart={startDeadLetterCoverage}
                       run={routing.deadLetter}
                       computeRunActive={computeRunActive}
                       offset={deadLetterOffset}
@@ -1995,6 +2005,7 @@ export function TopologyExplorer({
                 {access.capabilities.runGraphOperations && (
                   <div role="tabpanel" id="panel-QueueLimits" aria-labelledby="tab-QueueLimits" hidden={drawerTab !== QUEUE_LIMITS_TAB}>
                     <QueueLimitsPanel
+                      active={drawerTab === QUEUE_LIMITS_TAB}
                       key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
                       snapshot={topology}
                       computeRunActive={computeRunActive}
@@ -2009,6 +2020,7 @@ export function TopologyExplorer({
                 {access.capabilities.viewTopology && (
                   <div role="tabpanel" id="panel-PolicyInventory" aria-labelledby="tab-PolicyInventory" hidden={drawerTab !== POLICIES_TAB}>
                     <PolicyInventory
+                      active={drawerTab === POLICIES_TAB}
                       key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
                       snapshot={topology}
                       computeRunActive={computeRunActive}
@@ -2037,6 +2049,7 @@ export function TopologyExplorer({
                 {access.capabilities.viewTopology && (
                   <div role="tabpanel" id="panel-DeclarationCompatibility" aria-labelledby="tab-DeclarationCompatibility" hidden={drawerTab !== COMPATIBILITY_TAB}>
                     <DeclarationCompatibility
+                      active={drawerTab === COMPATIBILITY_TAB}
                       key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
                       snapshot={topology}
                       nodesById={nodesById}

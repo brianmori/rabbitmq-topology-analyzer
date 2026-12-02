@@ -28,16 +28,20 @@ function brokerList(nodes: ReadonlyArray<string> | null) {
 function QuorumQueue({ row, resourceVisibility, onNavigateResource }: QueueNavigation & { row: QuorumQueueRow }) {
   const label = `${row.name} · vhost ${row.vhost}`;
   const margin = row.observedFailureMargin;
+  const { impact } = row;
+  const onlineMajority = impact ? impact.observedOnlineMajorityAfterFailure : row.observedOnlineMajority;
   return (
     <li>
       <div className="routing-coverage-row">
         <ResourceNavigation label={label} visibility={resourceVisibility(row.nodeId)}
           onNavigate={() => onNavigateResource(row.nodeId)} />
-        <span>Reported online majority · <strong>{majorityLabel(row.observedOnlineMajority)}</strong></span>
+        <span>
+          <span>{impact ? "Reported online majority after loss" : "Reported online majority at capture"}</span>
+          {" · "}<strong>{majorityLabel(onlineMajority)}</strong>
+        </span>
       </div>
-      {row.impact && <dl className="details-list" aria-label="Hypothetical majority">
-        <div><dt>Remaining replica majority</dt><dd>{majorityLabel(row.impact.memberMajorityAfterFailure)}</dd></div>
-        <div><dt>Remaining reported online majority</dt><dd>{majorityLabel(row.impact.observedOnlineMajorityAfterFailure)}</dd></div>
+      {impact && <dl className="details-list" aria-label="Replica majority after loss">
+        <div><dt>Remaining replica majority</dt><dd>{majorityLabel(impact.memberMajorityAfterFailure)}</dd></div>
       </dl>}
       <details>
         <summary>Placement evidence for {label}</summary>
@@ -45,14 +49,15 @@ function QuorumQueue({ row, resourceVisibility, onNavigateResource }: QueueNavig
           <div><dt>Captured replica members</dt><dd>{brokerList(row.members)}</dd></div>
           <div><dt>Captured leader</dt><dd>{row.leader ?? "Not captured"}</dd></div>
           <div><dt>Reported online members</dt><dd>{brokerList(row.onlineMembers)}</dd></div>
+          {impact && <div><dt>Reported online majority at capture</dt><dd>{majorityLabel(row.observedOnlineMajority)}</dd></div>}
           <div><dt>Required majority</dt><dd>{row.requiredMajority ?? "Unknown"}</dd></div>
           <div><dt>Reported online members that can be lost while keeping majority</dt>
             <dd>{margin === null ? "Unknown" : margin < 0 ? "Already below majority" : margin}</dd>
           </div>
-          {row.impact && <>
-            <div><dt>Replica members lost in scenario</dt><dd>{brokerList(row.impact.failedMembers)}</dd></div>
+          {impact && <>
+            <div><dt>Replica members lost in scenario</dt><dd>{brokerList(impact.failedMembers)}</dd></div>
             <div><dt>Captured leader lost in scenario</dt>
-              <dd>{row.impact.leaderFailed === null ? "Unknown" : row.impact.leaderFailed ? "Yes" : "No"}</dd></div>
+              <dd>{impact.leaderFailed === null ? "Unknown" : impact.leaderFailed ? "Yes" : "No"}</dd></div>
           </>}
         </dl>
       </details>
@@ -60,13 +65,14 @@ function QuorumQueue({ row, resourceVisibility, onNavigateResource }: QueueNavig
   );
 }
 
-function QuorumResults({ run, isWorkspaceCurrent, requestErrorMessage, ...navigation }: ResultProps) {
+function QuorumResults({ run, onRestart, computeRunActive, isWorkspaceCurrent, requestErrorMessage, ...navigation }:
+  ResultProps & { onRestart: () => void; computeRunActive: boolean }) {
   const [offset, setOffset] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [response, setResponse] = useState<{
     offset: number;
     attempt: number;
-    value: { page: QuorumPage } | { error: string };
+    value: { page: QuorumPage } | { error: string; reportUnavailable: boolean };
   } | null>(null);
   const current = response?.offset === offset && response.attempt === attempt ? response.value : null;
   const page = current && "page" in current ? current.page : null;
@@ -86,7 +92,8 @@ function QuorumResults({ run, isWorkspaceCurrent, requestErrorMessage, ...naviga
       .catch((error: unknown) => {
         if (!isCurrent()) return;
         const message = requestErrorMessage(error, "The quorum results could not be loaded.");
-        setResponse({ offset, attempt, value: { error: message } });
+        const reportUnavailable = error instanceof ApiError && (error.status === 404 || error.status === 500);
+        setResponse({ offset, attempt, value: { error: message, reportUnavailable } });
       });
     return () => controller.abort();
   }, [run, offset, attempt, isWorkspaceCurrent, requestErrorMessage]);
@@ -95,13 +102,16 @@ function QuorumResults({ run, isWorkspaceCurrent, requestErrorMessage, ...naviga
     <section className="routing-evidence" aria-label="Quorum queue results">
       {run.result.failedNodes.length > 0 && <div>
         <h4>Hypothetical loss of {run.result.failedNodes.join(", ")}</h4>
-        <p className="field-hint">Both outcomes use the original required majority. Remaining replicas describe placement. Remaining reported online members describe the capture's online evidence after the selected loss.</p>
+        <p className="field-hint">
+          The report compares the replicas that remain and those still reported online with the queue’s original required majority.
+        </p>
       </div>}
       {!current && <p role="status">Loading quorum queue results…</p>}
       {current && "error" in current && <div className="routing-actions">
         <p role="alert">{current.error}</p>
-        <button type="button" className="secondary-button" onClick={() => setAttempt((value) => value + 1)}>
-          Retry loading results
+        <button type="button" className="secondary-button" disabled={current.reportUnavailable && computeRunActive}
+          onClick={current.reportUnavailable ? onRestart : () => setAttempt((value) => value + 1)}>
+          {current.reportUnavailable ? "Run quorum evaluation again" : "Retry loading results"}
         </button>
       </div>}
       {page && <>
@@ -131,37 +141,47 @@ interface QuorumResiliencePanelProps extends Omit<ResultProps, "run"> {
 export function QuorumResiliencePanel({ run, computeRunActive, failedNodes, onFailedNodesChange,
   ...resultsProps }: QuorumResiliencePanelProps) {
   const brokers = run.completed?.result.brokerNodes ?? [];
+  const evaluatedNodes = run.completed?.result.failedNodes ?? [];
+  const selectionChanged = failedNodes.length !== evaluatedNodes.length ||
+    failedNodes.some((node) => !evaluatedNodes.includes(node));
+  const pickerBusy = computeRunActive && !run.scheduling;
   return (
     <section className="routing-panel" aria-labelledby="quorum-resilience-heading">
       <h3 id="quorum-resilience-heading">Quorum resilience</h3>
       <p className="field-hint">Review replica placement and majority from the selected capture. Broker loss scenarios use that captured evidence. Live availability can differ.</p>
       <div className="routing-actions">
-        <button type="button" className="primary-button" disabled={computeRunActive} onClick={() => run.start([])}>
-          Load captured placement
-        </button>
+        {run.statusText && !run.active && (!run.completed || selectionChanged) && (
+          <button type="button" className="secondary-button" disabled={computeRunActive}
+            onClick={() => run.start(failedNodes)}>Retry quorum evaluation</button>
+        )}
         {run.canCancel && <button type="button" className="secondary-button" onClick={run.cancel}>Cancel quorum resilience</button>}
         {run.canRetry && <button type="button" className="secondary-button" onClick={run.retry}>Retry quorum request</button>}
       </div>
-      {run.statusText && <p className="operation-status">{run.statusText}</p>}
-      {brokers.length > 0 && <fieldset className="routing-queue-picker" disabled={computeRunActive}>
+      <p className="operation-status">
+        {run.statusText || (computeRunActive ? "Waiting for the current analysis to finish…" : "Loading captured quorum placement…")}
+      </p>
+      {brokers.length > 0 && <fieldset className="routing-queue-picker">
         <legend>Captured broker nodes to lose hypothetically</legend>
         <div className="routing-queue-options">
           {brokers.map((broker) => <label key={broker}>
-            <input type="checkbox" checked={failedNodes.includes(broker)} onChange={(event) => {
-              onFailedNodesChange(event.target.checked
+            <input type="checkbox" aria-disabled={pickerBusy} checked={failedNodes.includes(broker)} onChange={(event) => {
+              if (pickerBusy) return;
+              const next = event.target.checked
                 ? [...failedNodes, broker]
-                : failedNodes.filter((name) => name !== broker));
+                : failedNodes.filter((name) => name !== broker);
+              onFailedNodesChange(next);
+              run.scheduleBrokerSelection(next);
             }} />
             {broker}
           </label>)}
         </div>
-        <button type="button" className="secondary-button" disabled={failedNodes.length === 0}
-          onClick={() => run.start(failedNodes)}>Evaluate broker loss</button>
+        {selectionChanged && <p className="field-hint">Showing the previous evaluation.</p>}
       </fieldset>}
       {run.completed && brokers.length === 0 && run.completed.result.queueCount > 0 && (
         <p>No broker node names were captured for these quorum queues.</p>
       )}
-      {run.completed && <QuorumResults key={run.completed.runId} run={run.completed} {...resultsProps} />}
+      {run.completed && <QuorumResults key={run.completed.runId} run={run.completed}
+        onRestart={() => run.start(failedNodes)} computeRunActive={computeRunActive} {...resultsProps} />}
     </section>
   );
 }

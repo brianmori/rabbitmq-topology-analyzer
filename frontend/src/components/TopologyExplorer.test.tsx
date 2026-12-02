@@ -212,6 +212,48 @@ describe("TopologyExplorer", () => {
     }
   });
 
+  it("starts dead-letter coverage on open and offers a new run if its results expire", async () => {
+    vi.useFakeTimers();
+    const run: DeadLetterCoverageRunResponse = {
+      ...succeededSccRunFixture, operation: "dead_letter_coverage", result: { queueCount: 0 },
+    };
+    const replacement = { ...run, runId: "replacement-run" };
+    const start = vi.spyOn(topologyApi, "startRoutingRun")
+      .mockResolvedValueOnce(run).mockResolvedValueOnce(replacement);
+    vi.spyOn(topologyApi, "fetchDeadLetterCoveragePage")
+      .mockRejectedValueOnce(new topologyApi.ApiError(404, "not_found", "Run not found.", null))
+      .mockResolvedValueOnce({
+        runId: replacement.runId, snapshotRevision: replacement.snapshotRevision, offset: 0, limit: 20, total: 0, items: [],
+      });
+    const view = render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
+    const tab = screen.getByRole("tab", { name: "Dead-letter coverage" });
+    const inspection = screen.getByRole("tab", { name: "Inspection" });
+    try {
+      fireEvent.click(tab);
+      fireEvent.click(inspection);
+      await advance(500);
+      expect(start).not.toHaveBeenCalled();
+
+      fireEvent.click(tab);
+      await advance(500);
+      await advance(0);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("alert")).toHaveTextContent("The analysis or retained result is no longer available.");
+
+      fireEvent.click(inspection);
+      fireEvent.click(tab);
+      await advance(500);
+      expect(start).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("button", { name: "Run dead-letter coverage again" }));
+      await advance(0);
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("No captured queues.")).toBeVisible();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["failed", "cancelled"] as const)(
     "hides the previous verdict for a %s follow-up routing check",
     async (status) => {
@@ -864,16 +906,16 @@ describe("TopologyExplorer", () => {
     const unavailable = vi.fn();
     const { rerender } = render(<TopologyExplorer access={accessFixture} topology={topologyFixture}
       resetGeneration={0} onSnapshotUnavailable={unavailable} />);
-    await user.click(screen.getByRole("tab", { name: "Topology findings" }));
-    screen.getByRole("button", { name: "Load findings" }).focus();
-    await user.keyboard("{Enter}");
-    expect(screen.getByText("Loading topology findings…")).toHaveFocus();
+    const tab = screen.getByRole("tab", { name: "Topology findings" });
+    await user.click(tab);
+    await waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+    expect(tab).toHaveFocus();
     rerender(<TopologyExplorer access={accessFixture} topology={next}
       resetGeneration={0} onSnapshotUnavailable={unavailable} />);
     expect(lookup.mock.calls[0][2].aborted).toBe(true);
 
-    await user.click(screen.getByRole("button", { name: "Load findings" }));
-    expect(await screen.findByText("No findings match these filters.")).toHaveFocus();
+    expect(await screen.findByText("No findings match these filters.")).toBeVisible();
+    expect(tab).toHaveFocus();
     await act(async () => pending.resolve({ ...page, snapshotRevision: topologyFixture.snapshotRevision,
       total: 1, items: [{ kind: "queue_without_declared_ingress", nodeId: "n1.orders-queue" }],
     }));
@@ -894,14 +936,13 @@ describe("TopologyExplorer", () => {
       ] })
       .mockReturnValueOnce(pendingPage.promise);
     render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
-    await user.click(screen.getByRole("tab", { name: panelName }));
+    const tab = screen.getByRole("tab", { name: panelName });
+    await user.click(tab);
     const panel = within(screen.getByRole("tabpanel", { name: panelName }));
-    panel.getByRole("button", { name: "Load findings" }).focus();
-    await user.keyboard("{Enter}");
-    expect(await panel.findByText("Topology findings could not be loaded.")).toHaveFocus();
+    expect(await panel.findByText("Topology findings could not be loaded.")).toBeVisible();
+    expect(tab).toHaveFocus();
 
-    await user.tab();
-    expect(panel.getByRole("button", { name: "Retry loading findings" })).toHaveFocus();
+    panel.getByRole("button", { name: "Retry loading findings" }).focus();
     await user.keyboard("{Enter}");
     expect(await panel.findByText("Findings 1–1 of 2")).toHaveFocus();
 

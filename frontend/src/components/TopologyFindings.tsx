@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { fetchTopologyFindings } from "../api/topology";
+import { REPORT_WAIT_MESSAGE, useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   SafeShovelEndpoint,
   TopologyEdge,
@@ -23,6 +24,7 @@ const FINDING_LABELS: Record<TopologyFindingKind, string> = {
 };
 
 interface TopologyFindingsProps {
+  active: boolean;
   snapshot: TopologyResponse;
   vhosts: ReadonlyArray<string>;
   nodesById: ReadonlyMap<string, TopologyNode>;
@@ -43,7 +45,7 @@ function endpointEvidence(endpoint: SafeShovelEndpoint | null): string {
 }
 
 export function TopologyFindings({
-  snapshot, vhosts, nodesById, edgesById, computeRunActive, onPendingChange,
+  active, snapshot, vhosts, nodesById, edgesById, computeRunActive, onPendingChange,
   resourceVisibility, edgeVisibility, onNavigateResource, onNavigateEdge,
   requestErrorMessage, isWorkspaceCurrent,
 }: TopologyFindingsProps) {
@@ -53,6 +55,7 @@ export function TopologyFindings({
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const opening = active && !page && !error && !loading;
 
   useLayoutEffect(() => () => {
     if (request.current) {
@@ -91,6 +94,8 @@ export function TopologyFindings({
     }
   }
 
+  useReportOnOpen(opening && !computeRunActive, () => void loadPage(filters));
+
   function changeFilters(next: TopologyFindingFilters) {
     if (page || error) void loadPage(next);
     else setFilters(next);
@@ -120,17 +125,17 @@ export function TopologyFindings({
       </div>
       <p ref={statusRef} role="status" tabIndex={-1}
         className={error ? "report-status result-warning" : "report-status"}>
-        {loading ? "Loading topology findings…" : (error ?? (page && (
+        {loading || opening ? (opening && computeRunActive ? REPORT_WAIT_MESSAGE : "Loading topology findings…") : (error ?? (page && (
           page.total === 0 ? "No findings match these filters."
             : `Findings ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`
         )))}
       </p>
-      {(!page || error) && !loading && <div>
+      {error && !loading && <div>
         <button type="button" className="secondary-button" disabled={computeRunActive} onClick={() => {
           statusRef.current?.focus();
           void loadPage(filters);
         }}>
-          {error ? "Retry loading findings" : "Load findings"}
+          Retry loading findings
         </button>
       </div>}
       {page && !loading && !error && page.items.length > 0 && (

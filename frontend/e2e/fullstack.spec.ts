@@ -161,21 +161,30 @@ test("guides an analyst through missing capture inputs and cluster confirmation"
   await expect(dialog.getByLabel("After definitions export")).toHaveValue(/after\.json$/);
 });
 
-test("reviews quorum placement and evaluates simultaneous broker loss", async ({ page }) => {
+test("reviews quorum placement and applies broker loss from the checkboxes", async ({ page }) => {
+  const scenarios: string[][] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/quorum-runs") {
+      scenarios.push(request.postDataJSON().failedNodes);
+    }
+  });
   await page.goto("/");
   await page.getByRole("combobox", { name: "Capture" }).selectOption("static:quorum-resilience");
   await layoutReady(page);
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();
+  expect(scenarios).toEqual([]);
   await page.getByRole("button", { name: "Review quorum resilience" }).press("Enter");
   const panel = page.getByRole("tabpanel", { name: "Quorum resilience" });
-  await panel.getByRole("button", { name: "Load captured placement" }).press("Enter");
   await expect(panel.getByText("Quorum queues 1–2 of 2")).toBeVisible();
+  expect(scenarios).toEqual([[]]);
   const rows = panel.getByRole("list", { name: "Quorum queue evidence" }).locator(":scope > li");
   const known = rows.filter({ hasText: "vhost /payments" });
   const incomplete = rows.filter({ hasText: "vhost /ops" });
   const evidence = (row: Locator, field: string) =>
     row.getByText(field, { exact: true }).locator("..").locator("dd");
+  const afterLoss = (row: Locator) =>
+    row.getByText("Reported online majority after loss", { exact: true }).locator("..").locator("strong");
   await known.locator("summary").press("Enter");
   await expect(evidence(known, "Captured replica members"))
     .toHaveText("rabbit@broker-a, rabbit@broker-b, rabbit@broker-c");
@@ -183,22 +192,28 @@ test("reviews quorum placement and evaluates simultaneous broker loss", async ({
   await expect(evidence(known, "Required majority")).toHaveText("2");
   await expect(evidence(known, "Reported online members that can be lost while keeping majority"))
     .toHaveText("1");
+  await expect(known.getByText("Reported online majority at capture", { exact: true })).toBeVisible();
   await expect(known.getByText("Meets required majority", { exact: true })).toBeVisible();
   await expect(incomplete.getByText("Unknown", { exact: true }).first()).toBeVisible();
 
-  const evaluate = panel.getByRole("button", { name: "Evaluate broker loss" });
-  await expect(evaluate).toBeDisabled();
-  await panel.getByRole("checkbox", { name: "rabbit@broker-a", exact: true }).press("Space");
-  await panel.getByRole("checkbox", { name: "rabbit@broker-b", exact: true }).press("Space");
-  await expect(panel.getByRole("checkbox", { name: "rabbit@broker-d", exact: true })).toBeVisible();
-  await evaluate.press("Enter");
+  const picker = panel.getByRole("group", { name: "Captured broker nodes to lose hypothetically" });
+  const brokerA = picker.getByRole("checkbox", { name: "rabbit@broker-a", exact: true });
+  await brokerA.press("Space");
+  await expect(panel.getByRole("heading", { name: "Hypothetical loss of rabbit@broker-a", exact: true })).toBeVisible();
+  await expect(afterLoss(known)).toHaveText("Meets required majority");
+  await expect(brokerA).toBeFocused();
+
+  await picker.getByRole("checkbox", { name: "rabbit@broker-b", exact: true }).press("Space");
+  await expect(picker.getByRole("checkbox", { name: "rabbit@broker-d", exact: true })).toBeVisible();
   await expect(panel.getByRole("heading", { name: "Hypothetical loss of rabbit@broker-a, rabbit@broker-b" })).toBeVisible();
   await expect(evidence(known, "Remaining replica majority"))
     .toHaveText("Below required majority");
-  await expect(evidence(known, "Remaining reported online majority"))
-    .toHaveText("Below required majority");
+  await expect(afterLoss(known)).toHaveText("Below required majority");
+  await expect(known.getByText("Reported online majority at capture", { exact: true })).toBeHidden();
+  await known.locator("summary").press("Enter");
+  await expect(evidence(known, "Reported online majority at capture")).toHaveText("Meets required majority");
   await expect(evidence(incomplete, "Remaining replica majority")).toHaveText("Unknown");
-  await expect(evidence(incomplete, "Remaining reported online majority")).toHaveText("Unknown");
+  await expect(afterLoss(incomplete)).toHaveText("Unknown");
 
   await known.getByRole("button", { name: "Reveal orders · vhost /payments", exact: true }).press("Enter");
   const details = page.getByRole("region", { name: "Resource details" });
@@ -207,6 +222,18 @@ test("reviews quorum placement and evaluates simultaneous broker loss", async ({
   await expect(queues).toBeChecked();
   await page.getByRole("tab", { name: "Quorum resilience" }).press("Enter");
   await expect(known.getByText("Below required majority", { exact: true })).toHaveCount(2);
+
+  // Apply both quick edits as one scenario with no simulated loss.
+  await picker.evaluate((element) => {
+    for (const checkbox of element.querySelectorAll<HTMLInputElement>("input:checked")) checkbox.click();
+  });
+  await expect(panel.getByRole("heading", { name: /^Hypothetical loss of/ })).toHaveCount(0);
+  await expect(known.getByText("Reported online majority at capture", { exact: true })).toBeVisible();
+  await expect(known.getByText("Meets required majority", { exact: true })).toBeVisible();
+  await expect(incomplete.getByText("Reported online majority at capture", { exact: true }).locator("..").locator("strong"))
+    .toHaveText("Unknown");
+  await expect(panel.getByText("Showing the previous evaluation.", { exact: true })).toHaveCount(0);
+  expect(scenarios).toEqual([[], ["rabbit@broker-a"], ["rabbit@broker-a", "rabbit@broker-b"], []]);
 });
 
 test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targets", async ({ page }) => {
@@ -225,8 +252,12 @@ test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targe
   const tab = "RabbitMQ 4.3 declaration compatibility";
   await page.getByRole("button", { name: `Review ${tab}` }).click();
   const panel = page.getByRole("tabpanel", { name: tab });
-  await expect(panel.getByText("deprecated_features.permit.transient_nonexcl_queues = false", { exact: true })).toBeVisible();
-  await panel.getByRole("button", { name: "Load report" }).click();
+  const setting = panel.getByText("deprecated_features.permit.transient_nonexcl_queues = false", { exact: true });
+  await expect(setting).toBeVisible();
+  expect(await setting.evaluate((code) =>
+    code.previousElementSibling?.tagName === "P" &&
+    code.previousElementSibling.getBoundingClientRect().bottom <= code.getBoundingClientRect().top,
+  )).toBe(true);
   const rows = panel.getByRole("list", { name: "Compatibility results" }).getByRole("listitem");
   const shared = rows.filter({ hasText: "queue shared in vhost /compatibility" });
   await expect(shared.getByText("Rejected by default")).toBeVisible();
@@ -242,6 +273,7 @@ test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targe
   await page.getByRole("tab", { name: tab }).click();
   await expect(shared.getByText("Rejected by default")).toBeVisible();
   await panel.getByRole("combobox", { name: "Compatibility rule" }).selectOption("binding_durability");
+  await expect(setting).toHaveCount(0);
   await expect(panel.getByText("Semi-durable", { exact: true })).toBeVisible();
   const dangling = rows.filter({ hasText: "MISSING queue missing in vhost /compatibility" });
   await expect(dangling).toHaveCount(2);
@@ -258,15 +290,22 @@ test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targe
 });
 
 test("reviews SDK dead-letter evidence and reveals captured queues", async ({ page }) => {
+  let starts = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/routing-runs/dead-letter-coverage") {
+      starts += 1;
+    }
+  });
   await page.goto("/");
   await page.getByRole("combobox", { name: "Capture" }).selectOption("static:routing-dead-letter");
   await layoutReady(page);
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();
+  expect(starts).toBe(0);
   await page.getByRole("button", { name: "Review dead-letter coverage" }).click();
   const panel = page.getByRole("tabpanel", { name: "Dead-letter coverage" });
-  await panel.getByRole("button", { name: "Run dead-letter coverage" }).click();
   await expect(panel.getByText("Queues 1–7 of 7")).toBeVisible();
+  expect(starts).toBe(1);
   const rows = panel.getByRole("list", { name: "Queue dead-letter evidence" }).locator(":scope > li");
   function row(queue: string) {
     return rows.filter({ has: page.getByText(`Evidence for ${queue} · vhost /`, { exact: true }) });
@@ -297,6 +336,7 @@ test("reviews SDK dead-letter evidence and reveals captured queues", async ({ pa
   await expect(queues).toBeChecked();
   await page.getByRole("tab", { name: "Dead-letter coverage" }).click();
   await expect(policy.getByText("Empty key", { exact: true })).toBeVisible();
+  expect(starts).toBe(1);
   await policy.getByRole("button", { name: "policy-source · vhost /", exact: true }).click();
   await expect(inspector.getByText("policy-source", { exact: true })).toBeVisible();
 });
@@ -317,6 +357,7 @@ test("searches queue limits and shows the evidence available in each capture", a
     return rows.filter({ has: page.getByText(`Limits and evidence for ${queue} · vhost ${host}`, { exact: true }) });
   }
 
+  await expect(panel.getByRole("status")).toHaveText("Queues 1–5 of 5");
   await vhost.fill("PAY");
   await name.fill("EVENTS");
   await name.press("Enter");
@@ -351,8 +392,6 @@ test("searches queue limits and shows the evidence available in each capture", a
 
   await capture.selectOption("static:queue-limits-definitions");
   await page.getByRole("button", { name: "Review queue limits and stream retention" }).click();
-  await expect(rows).toHaveCount(0);
-  await panel.getByRole("button", { name: "Search queues" }).click();
   await classic.locator("summary").click();
   await expect(classic.getByText("Unknown", { exact: true }).first()).toBeVisible();
   await expect(classic.getByText("Queue argument · 4000")).toBeVisible();
@@ -378,17 +417,15 @@ test("inspects policy declarations and broker selections independently", async (
   const allObservations = selections.getByRole("button", { name: "View all resource observations" });
   const selectPolicy = (label: string) => declarations.getByRole("button", { name: label, exact: true });
 
+  await expect(declarations.getByRole("listitem")).toHaveCount(4);
+  await expect(page.getByRole("tab", { name: "Policy inventory", exact: true })).toBeFocused();
+  await expect(rows).toHaveCount(0);
   expect(await textContrast(allObservations)).toBeGreaterThanOrEqual(4.5);
   await allObservations.click();
   await expect(rows.filter({ hasText: "Queue events-null · vhost /east" })).toHaveText([
     /Regular policy · No policy selected \(observed\)/,
     /Operator policy · Selection evidence unavailable/,
   ]);
-  await expect(declarations.getByRole("list")).toHaveCount(0);
-
-  await declarations.getByRole("button", { name: "Load policies" }).press("Enter");
-  await expect(declarations.getByRole("listitem")).toHaveCount(4);
-  await expect(declarations.getByRole("status")).toBeFocused();
   const pattern = declarations.getByText("^events", { exact: true }).first();
   await expect(pattern).toBeVisible();
   expect(await pattern.evaluate((code) => {
@@ -417,7 +454,6 @@ test("inspects policy declarations and broker selections independently", async (
   await capture.selectOption("static:policy-inventory-definitions");
   await openInventory.click();
   await expect(rows).toHaveCount(0);
-  await declarations.getByRole("button", { name: "Load policies" }).click();
   await selectPolicy("Regular policy shared · vhost /east").click();
   await expect(selections.getByRole("status")).toHaveText("No confirmed selections for this policy in this capture.");
   await allObservations.click();
@@ -770,15 +806,12 @@ test("navigates topology findings to exact parallel edges and shows shovel evide
   const graph: TopologyResponse = await (await graphResponse).json();
   await layoutReady(page);
   await page.getByRole("checkbox", { name: "Queues ▤" }).uncheck();
-  await page.getByRole("button", { name: "Review topology findings" }).click();
-  const panel = page.getByRole("tabpanel", { name: "Topology findings" });
   const findingsResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology/findings"));
-  const loadFindings = panel.getByRole("button", { name: "Load findings" });
-  expect(await textContrast(loadFindings)).toBeGreaterThanOrEqual(4.5);
-  await loadFindings.press("Enter");
+  await page.getByRole("button", { name: "Review topology findings" }).press("Enter");
+  const panel = page.getByRole("tabpanel", { name: "Topology findings" });
   const findings: TopologyFindingsPage = await (await findingsResponse).json();
   expect(findings.snapshotRevision).toBe(graph.snapshotRevision);
-  await expect(panel.getByRole("status")).toBeFocused();
+  await expect(page.getByRole("tab", { name: "Topology findings", exact: true })).toBeFocused();
   await expect(panel.getByText("The default exchange can still route messages to this queue by name.")).toBeVisible();
 
   const category = panel.getByRole("combobox", { name: "Finding category" });
