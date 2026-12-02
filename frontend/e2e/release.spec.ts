@@ -729,11 +729,24 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
     const state = createState();
     await openReadyApp(page, state);
     const sidebar = page.getByRole("complementary", { name: "Topology exploration controls" });
+    const sidebarColumn = page.locator(".controls-disclosure");
+    const resultsDrawer = page.locator(".results-drawer");
+    const expectAlignedColumns = async () => {
+      const [left, right, controls] = await Promise.all([
+        sidebarColumn.boundingBox(), resultsDrawer.boundingBox(), sidebar.boundingBox(),
+      ]);
+      expect(left!.y + left!.height).toBeCloseTo(right!.y + right!.height, 0);
+      expect(controls!.y + controls!.height).toBeCloseTo(left!.y + left!.height - 1, 0);
+    };
+    await expect(sidebarColumn).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(sidebar).toHaveCSS("overflow-y", "auto");
+    await expectAlignedColumns();
     await expect(sidebar.getByRole("button", { name: "Return to graph", exact: true })).toHaveCount(0);
     const generation = await completedLayoutGeneration(page);
     const transform = await viewportTransform(page);
     const toggle = page.getByRole("button", { name: "Results & inspection" });
     await toggle.click();
+    await expectAlignedColumns();
     const resource = page.getByRole("button", { name: "Inspect queue Orders.Process, vhost /orders", exact: true });
     await resource.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -784,6 +797,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
     await expect(page.getByRole("region", { name: "Cyclic components" })).toContainText("2 cyclic components found.");
     await page.keyboard.press("ArrowRight");
     await expect(page.getByRole("region", { name: "Structural cycles" })).toContainText("52 structural cycles found.");
+    await expectAlignedColumns();
     expect(await completedLayoutGeneration(page)).toBe(generation);
     await expectViewportUnchanged(page, transform);
     expect(state.topologyRequests).toHaveLength(1);
