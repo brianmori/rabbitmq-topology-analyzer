@@ -52,9 +52,13 @@ function horizontalGraphCenterOffset(card: Element): number {
 }
 
 test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targets", async ({ page }) => {
+  const analysisId = "rabbitmq-43-compatibility";
   await page.goto("/");
-  const graphResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology"));
-  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:declaration-compatibility");
+  const graphResponse = page.waitForResponse((response) =>
+    isApiResponse(response, "GET", "/api/topology") &&
+    new URL(response.url()).searchParams.get("analysis_id") === analysisId,
+  );
+  await page.getByRole("combobox", { name: "Capture" }).selectOption(`static:${analysisId}`);
   const graph: TopologyResponse = await (await graphResponse).json();
   await layoutReady(page);
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });

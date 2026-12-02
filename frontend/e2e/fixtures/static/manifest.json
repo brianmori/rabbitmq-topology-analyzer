@@ -58,7 +58,7 @@
       "clusters": [{"definitionsPath": "policy-inventory.definitions.json"}]
     },
     {
-      "analysisId": "declaration-compatibility",
+      "analysisId": "rabbitmq-43-compatibility",
       "label": "Declaration compatibility fixture",
       "clusters": [{
         "definitionsPath": "declaration-compatibility.definitions.json",

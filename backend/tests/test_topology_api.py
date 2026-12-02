@@ -926,7 +926,7 @@ def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
     monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
     path = "/api/topology/declaration-compatibility"
     with TestClient(app) as client:
-        source = {"source": "static", "analysis_id": "declaration-compatibility"}
+        source = {"source": "static", "analysis_id": "rabbitmq-43-compatibility"}
         graph = client.get("/api/topology", params=source).json()
         query = {**source, "snapshot_revision": graph["snapshotRevision"]}
         queues = client.get(path, params=query)
