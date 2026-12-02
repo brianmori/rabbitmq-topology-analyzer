@@ -719,22 +719,19 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
             "uncertainties": ["invalid_value"],
         }
 
-        search = {**request, "name": "EVENTS", "vhost": "PAY", "limit": 1}
-        first = client.get(path, params=search).json()
-        assert first["items"] == [classic]
-        assert first["total"] == 2
-        second = client.get(path, params={**search, "offset": 1}).json()
-        assert second["items"] == [stream]
-        assert second["total"] == 2
-        assert client.get(path, params={**search, "limit": 101}).status_code == 422
-
         partial = {**query, "analysis_id": "queue-limits-definitions"}
-        revision = client.get("/api/topology", params=partial).json()["snapshotRevision"]
-        response = client.get(path, params={**partial, "snapshot_revision": revision})
+        response = client.get(
+            path,
+            params={
+                **partial,
+                "snapshot_revision": client.get("/api/topology", params=partial).json()[
+                    "snapshotRevision"
+                ],
+            },
+        )
         assert response.status_code == 200, response.text
         definitions = {(row["vhost"], row["name"]): row for row in response.json()["items"]}
-        incomplete_ttl = definitions["/payments", "events"]["messageTtlMs"]
-        assert incomplete_ttl == {
+        assert definitions["/payments", "events"]["messageTtlMs"] == {
             "status": "unknown",
             "value": None,
             "evidence": [
@@ -751,7 +748,186 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
         assert definitions["/payments", "events-archive"] == stream
 
 
-@pytest.mark.parametrize("path", ["/api/topology/findings", "/api/topology/queue-limits"])
+def test_queue_limits_search_filters_before_paging(monkeypatch: pytest.MonkeyPatch) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    path = "/api/topology/queue-limits"
+    with TestClient(app) as client:
+        source = {"source": "static", "analysis_id": "queue-limits"}
+        revision = client.get("/api/topology", params=source).json()["snapshotRevision"]
+        search = {
+            **source,
+            "snapshot_revision": revision,
+            "name": "EVENTS",
+            "vhost": "PAY",
+            "limit": 1,
+        }
+        first = client.get(path, params=search).json()
+        assert [(row["vhost"], row["name"]) for row in first["items"]] == [("/payments", "events")]
+        assert first["total"] == 2
+        second = client.get(path, params={**search, "offset": 1}).json()
+        assert [(row["vhost"], row["name"]) for row in second["items"]] == [
+            ("/payments", "events-archive")
+        ]
+        assert second["total"] == 2
+        assert client.get(path, params={**search, "limit": 101}).status_code == 422
+
+
+def test_policy_inventory_preserves_sdk_identity_and_confirmed_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    policies = "/api/topology/policies"
+    selections = "/api/topology/policy-selections"
+    with TestClient(app) as client:
+        source = {"source": "static", "analysis_id": "policy-inventory"}
+        graph = client.get("/api/topology", params=source).json()
+        query = {**source, "snapshot_revision": graph["snapshotRevision"]}
+        nodes = {
+            (node["data"]["vhost"], node["type"], node["data"]["name"]): node["id"]
+            for node in graph["nodes"]
+        }
+
+        response = client.get(policies, params=query)
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        assert "opaque-policy-value" not in response.text
+        page = response.json()
+        assert page["snapshotRevision"] == graph["snapshotRevision"]
+        assert page["total"] == 4
+        rows = page["items"]
+        assert [(row["vhost"], row["kind"], row["name"]) for row in rows] == [
+            ("/east", "operator", "shared"),
+            ("/east", "regular", "shared"),
+            ("/east", "regular", "unused"),
+            ("/west", "regular", "shared"),
+        ]
+        assert rows[0] == {
+            "clusterId": "policy-inventory-fixture",
+            "vhost": "/east",
+            "kind": "operator",
+            "name": "shared",
+            "pattern": "^events$",
+            "applyTo": "queues",
+            "priority": "20",
+            "hasUniqueDeclaration": True,
+        }
+        next_page = client.get(policies, params={**query, "limit": 2, "offset": 2}).json()
+        assert next_page["total"] == 4
+        assert next_page["items"] == rows[2:]
+
+        for vhost, kind, name, expected in [
+            ("/east", "operator", "shared", [nodes["/east", "queue", "events"]]),
+            (
+                "/east",
+                "regular",
+                "shared",
+                [
+                    nodes["/east", "exchange", "events"],
+                    nodes["/east", "queue", "events"],
+                    node_wire_id(
+                        NodeId(
+                            "/east",
+                            "observation-only",
+                            NodeKind.EXCHANGE,
+                            "policy-inventory-fixture",
+                        ),
+                        is_missing=True,
+                    ),
+                ],
+            ),
+            ("/west", "regular", "shared", [nodes["/west", "queue", "events"]]),
+            ("/east", "regular", "unused", []),
+        ]:
+            scoped = {"policy_vhost": vhost, "policy_kind": kind, "policy_name": name}
+            result = client.get(selections, params={**query, **scoped})
+            assert result.status_code == 200, result.text
+            assert result.headers["Cache-Control"] == "no-store"
+            assert result.json()["total"] == len(expected)
+            assert [item["nodeId"] for item in result.json()["items"]] == expected
+            assert all(
+                item["status"] == "selected" and item["policyName"] == name
+                for item in result.json()["items"]
+            )
+
+        unknown = client.get(
+            selections,
+            params={
+                **query,
+                "policy_vhost": "/west",
+                "policy_kind": "operator",
+                "policy_name": "shared",
+            },
+        )
+        assert unknown.status_code == 404
+        assert unknown.json()["error"]["code"] == "policy_declaration_not_found"
+        assert client.get(selections, params={**query, "policy_name": "shared"}).status_code == 422
+        assert client.get(policies, params={**query, "limit": 101}).status_code == 422
+
+
+def test_policy_inventory_distinguishes_absent_and_unavailable_observations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    policies = "/api/topology/policies"
+    selections = "/api/topology/policy-selections"
+    with TestClient(app) as client:
+        source = {"source": "static", "analysis_id": "policy-inventory"}
+        graph = client.get("/api/topology", params=source).json()
+        query = {**source, "snapshot_revision": graph["snapshotRevision"]}
+        absent_queue = next(
+            node for node in graph["nodes"] if node["data"]["name"] == "events-null"
+        )
+        response = client.get(selections, params=query)
+        assert response.status_code == 200, response.text
+        evidence = response.json()
+        assert evidence["total"] == 14
+        by_resource_kind = {
+            (row["vhost"], row["resourceKind"], row["name"], row["policyKind"]): row
+            for row in evidence["items"]
+        }
+        assert by_resource_kind["/east", "queue", "events-null", "regular"] == {
+            "nodeId": absent_queue["id"],
+            "name": "events-null",
+            "vhost": "/east",
+            "resourceKind": "queue",
+            "policyKind": "regular",
+            "status": "no_selection",
+            "policyName": None,
+        }
+        unavailable = by_resource_kind["/east", "queue", "events-null", "operator"]
+        assert (unavailable["status"], unavailable["policyName"]) == ("not_captured", None)
+        assert by_resource_kind["/east", "exchange", "events-omitted", "regular"]["status"] == (
+            "not_captured"
+        )
+        observed_page = client.get(selections, params={**query, "limit": 2, "offset": 4}).json()
+        assert observed_page["items"] == evidence["items"][4:6]
+        definitions = {**source, "analysis_id": "policy-inventory-definitions"}
+        revision = client.get("/api/topology", params=definitions).json()["snapshotRevision"]
+        partial = {**definitions, "snapshot_revision": revision}
+        declared = client.get(policies, params=partial).json()["items"]
+        assert len(declared) == 4
+        assert declared == client.get(policies, params=query).json()["items"]
+        result = client.get(selections, params=partial).json()
+        assert result["total"] == 12
+        assert {(row["status"], row["policyName"]) for row in result["items"]} == {
+            ("not_captured", None)
+        }
+        scoped = {"policy_vhost": "/east", "policy_kind": "regular", "policy_name": "shared"}
+        assert client.get(selections, params={**partial, **scoped}).json()["items"] == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/topology/findings",
+        "/api/topology/queue-limits",
+        "/api/topology/policies",
+        "/api/topology/policy-selections",
+    ],
+)
 def test_inventory_obeys_viewer_ownership_revision_and_worker_capacity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:

@@ -32,6 +32,7 @@ _CODE_MESSAGES: Mapping[str, str] = {
     "direct_reference_resource_not_found": "The resource identity is unknown in this capture.",
     "idempotency_key_reused": "The idempotency key was already used for another request.",
     "owner_has_active_run": "This browser session already has an active analysis run.",
+    "policy_declaration_not_found": "This capture has no unique declaration for the policy.",
     "routing_coverage_not_succeeded": "Exchange coverage is available only after a successful run.",
     "result_storage_full": "The completed-result storage quota is full.",
     "session_analysis_limit_reached": "This browser session reached its retained-capture limit.",

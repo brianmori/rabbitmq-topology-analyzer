@@ -1,0 +1,35 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "vhosts": [{"name": "/east"}, {"name": "/west"}],
+  "global_parameters": [{"name": "internal_cluster_id", "value": "policy-inventory-fixture"}],
+  "parameters": [
+    {"component": "operator_policy", "vhost": "/east", "name": "shared",
+      "value": {"pattern": "^events$", "apply-to": "queues", "priority": 20,
+        "definition": {"max-length": 50}}}
+  ],
+  "policies": [
+    {"vhost": "/west", "name": "shared", "pattern": "^events$", "apply-to": "all",
+      "priority": 5, "definition": {"max-length": 500}},
+    {"vhost": "/east", "name": "shared", "pattern": "^events", "apply-to": "all",
+      "priority": 10, "definition": {"max-length": 100, "fixture-private": "opaque-policy-value"}},
+    {"vhost": "/east", "name": "unused", "pattern": "^events", "apply-to": "all",
+      "priority": 0, "definition": {"max-length": 200}}
+  ],
+  "queues": [
+    {"name": "events", "vhost": "/east", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}},
+    {"name": "events-null", "vhost": "/east", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}},
+    {"name": "events", "vhost": "/west", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}}
+  ],
+  "exchanges": [
+    {"name": "events", "vhost": "/east", "type": "direct", "durable": true,
+      "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "events-omitted", "vhost": "/east", "type": "direct", "durable": true,
+      "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "events", "vhost": "/west", "type": "direct", "durable": true,
+      "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "bindings": []
+}

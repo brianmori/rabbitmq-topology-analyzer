@@ -24,6 +24,10 @@ import type {
   DeadLetterCoveragePage,
   DeadLetterCoverageRunResponse,
   NamedRoutingSelection,
+  PolicyDeclaration,
+  PolicyIdentity,
+  PolicyInventoryPage,
+  PolicySelection,
   QueueLimitsFilters,
   QueueLimitsPage,
   RoutingBatchRunResponse,
@@ -479,6 +483,46 @@ export async function fetchQueueLimits(
   const result = await response.json() as QueueLimitsPage;
   assertAuthenticationGeneration(authentication);
   return result;
+}
+
+type SnapshotIdentity = Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">;
+
+async function fetchPolicyPage<Row>(
+  path: "policies" | "policy-selections",
+  snapshot: SnapshotIdentity,
+  offset: number,
+  signal: AbortSignal,
+  policy?: PolicyIdentity,
+): Promise<PolicyInventoryPage<Row>> {
+  const authentication = authenticationGeneration;
+  const query = new URLSearchParams({
+    source: snapshot.source,
+    analysis_id: snapshot.analysisId,
+    snapshot_revision: snapshot.snapshotRevision,
+    offset: String(offset),
+  });
+  if (policy) {
+    query.set("policy_vhost", policy.vhost);
+    query.set("policy_kind", policy.kind);
+    query.set("policy_name", policy.name);
+  }
+  const response = await apiFetch(`/api/topology/${path}?${query}`, { signal }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "policy_inventory_unavailable");
+  const result = await response.json() as PolicyInventoryPage<Row>;
+  assertAuthenticationGeneration(authentication);
+  return result;
+}
+
+/** Fetches the policy declarations for the exact displayed snapshot. */
+export function fetchPolicyDeclarations(snapshot: SnapshotIdentity, offset: number, signal: AbortSignal) {
+  return fetchPolicyPage<PolicyDeclaration>("policies", snapshot, offset, signal);
+}
+
+/** Fetches resource observations or the confirmed selections of one policy. */
+export function fetchPolicySelections(
+  snapshot: SnapshotIdentity, offset: number, signal: AbortSignal, policy?: PolicyIdentity,
+) {
+  return fetchPolicyPage<PolicySelection>("policy-selections", snapshot, offset, signal, policy);
 }
 
 /** Fetches a versioned topology file for the exact graph the user is viewing. */

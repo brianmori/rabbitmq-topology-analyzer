@@ -8,6 +8,8 @@ from rabbitmq_management_sdk.topology import ExchangeNode as SdkExchangeNode
 from rabbitmq_management_sdk.topology import (
     NodeId,
     NodeKind,
+    PolicyId,
+    PolicySelectionStatus,
     ResourceEndpoint,
     edge_sort_key,
     node_sort_key,
@@ -21,6 +23,9 @@ from topology.schemas import (
     ExchangeNodeData,
     GraphNode,
     GraphPosition,
+    PolicyDeclarationRow,
+    PolicyInventoryPage,
+    PolicySelectionRow,
     QueueLimitEvidence,
     QueueLimitSetting,
     QueueLimitsPage,
@@ -55,12 +60,15 @@ if TYPE_CHECKING:
         ClusterTopology,
         ConfigurationEvidence,
         ConfigurationValue,
+        PolicyKind,
         QueueLimits,
         StreamRetention,
     )
 
     from core.state import AnalysisSnapshot
     from topology.schemas import (
+        PolicyInventoryQuery,
+        PolicySelectionsQuery,
         QueueLimitsQuery,
         TopologyDirectReferencesQuery,
         TopologyFinding,
@@ -83,6 +91,10 @@ class DirectReferenceResourceInvalidError(ValueError):
 
 class DirectReferenceResourceNotFoundError(LookupError):
     """The SDK has neither a captured resource nor references to this identity."""
+
+
+class PolicyDeclarationNotFoundError(LookupError):
+    """The SDK has no unique declaration for the requested policy identity."""
 
 
 def _safe_endpoint(endpoint: ResourceEndpoint) -> SafeShovelEndpoint:
@@ -424,6 +436,91 @@ def serialize_queue_limits(topology: ClusterTopology, query: QueueLimitsQuery) -
             _queue_limits_row(item, streams.get(item.queue))
             for item in matches[query.offset : query.offset + query.limit]
         ),
+    )
+
+
+def serialize_policy_inventory(
+    topology: ClusterTopology, query: PolicyInventoryQuery
+) -> PolicyInventoryPage[PolicyDeclarationRow]:
+    """Page the SDK policy headers without sending their definition values."""
+    inventory = ClusterAuditor.from_topology(topology).policy_inventory()
+    rows = []
+    for coverage in inventory.policies[query.offset : query.offset + query.limit]:
+        declaration = coverage.declaration
+        policy = declaration.id
+        rows.append(
+            PolicyDeclarationRow(
+                cluster_id=policy.cluster_id,
+                vhost=policy.vhost,
+                name=policy.name,
+                kind=policy.kind,
+                pattern=declaration.pattern,
+                apply_to=declaration.apply_to,
+                priority=str(declaration.priority),
+                has_unique_declaration=policy in inventory.by_policy,
+            )
+        )
+    return PolicyInventoryPage[PolicyDeclarationRow](
+        snapshot_revision=query.snapshot_revision,
+        offset=query.offset,
+        limit=query.limit,
+        total=len(inventory.policies),
+        items=tuple(rows),
+    )
+
+
+def serialize_policy_selections(
+    topology: ClusterTopology, query: PolicySelectionsQuery
+) -> PolicyInventoryPage[PolicySelectionRow]:
+    """Project all SDK observations or the SDK-confirmed membership of one policy."""
+    auditor = ClusterAuditor.from_topology(topology)
+    window = slice(query.offset, query.offset + query.limit)
+
+    def row(
+        resource: NodeId,
+        kind: PolicyKind,
+        status: PolicySelectionStatus,
+        policy_name: str | None,
+    ) -> PolicySelectionRow:
+        return PolicySelectionRow(
+            node_id=node_wire_id(resource, is_missing=resource not in topology.all_node_ids),
+            vhost=resource.vhost,
+            name=resource.name,
+            resource_kind="queue" if resource.kind is NodeKind.QUEUE else "exchange",
+            policy_kind=kind,
+            status=status,
+            policy_name=policy_name,
+        )
+
+    if (
+        query.policy_vhost is not None
+        and query.policy_kind is not None
+        and query.policy_name is not None
+    ):
+        policy = PolicyId(
+            query.policy_vhost, query.policy_name, query.policy_kind, topology.cluster_id
+        )
+        coverage = auditor.policy_lookup(policy)
+        if coverage is None:
+            raise PolicyDeclarationNotFoundError
+        total = len(coverage.selected_resources)
+        items = tuple(
+            row(resource, policy.kind, PolicySelectionStatus.SELECTED, policy.name)
+            for resource in coverage.selected_resources[window]
+        )
+    else:
+        observations = auditor.policy_inventory().selections
+        total = len(observations)
+        items = tuple(
+            row(observation.resource, observation.kind, observation.status, observation.policy_name)
+            for observation in observations[window]
+        )
+    return PolicyInventoryPage[PolicySelectionRow](
+        snapshot_revision=query.snapshot_revision,
+        offset=query.offset,
+        limit=query.limit,
+        total=total,
+        items=items,
     )
 
 

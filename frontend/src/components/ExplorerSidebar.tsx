@@ -20,6 +20,7 @@ interface ExplorerSidebarProps {
   onShowCoverage: () => void;
   onShowDeadLetter: () => void;
   onShowQueueLimits: () => void;
+  onShowPolicies: () => void;
   onShowFindings: () => void;
   routingCancellation?: { label: string; cancel: () => void };
   onReturnToGraph: () => void;
@@ -73,6 +74,7 @@ export function ExplorerSidebar({
   onShowCoverage,
   onShowDeadLetter,
   onShowQueueLimits,
+  onShowPolicies,
   onShowFindings,
   routingCancellation,
   onReturnToGraph,
@@ -337,6 +339,11 @@ export function ExplorerSidebar({
           </div>
         ) : (
           <p className="field-hint">Your current access cannot run graph operations.</p>
+        )}
+        {access.capabilities.viewTopology && (
+          <div className="operation-controls">
+            <button type="button" onClick={onShowPolicies}>Open policy inventory</button>
+          </div>
         )}
       </section>
     </aside>

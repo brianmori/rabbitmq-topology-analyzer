@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 
 from jobs.immediate import ImmediateProcessError, run_immediate_process
 from topology.schemas import (
+    PolicyInventoryQuery,
+    PolicySelectionsQuery,
     QueueLimitsQuery,
     TopologyDirectReferencesQuery,
     TopologyFindingsQuery,
@@ -13,7 +15,10 @@ from topology.schemas import (
 from topology.sdk_bridge import (
     DirectReferenceResourceInvalidError,
     DirectReferenceResourceNotFoundError,
+    PolicyDeclarationNotFoundError,
     TraceResourceInvalidError,
+    serialize_policy_inventory,
+    serialize_policy_selections,
     serialize_queue_limits,
     serialize_topology_direct_references,
     serialize_topology_findings,
@@ -28,6 +33,9 @@ if TYPE_CHECKING:
 
     from jobs.scheduler import JobScheduler
     from topology.schemas import (
+        PolicyDeclarationRow,
+        PolicyInventoryPage,
+        PolicySelectionRow,
         QueueLimitsPage,
         TopologyDirectReferencesResponse,
         TopologyFindingsPage,
@@ -36,7 +44,11 @@ if TYPE_CHECKING:
 
 
 type TopologyReadQuery = (
-    TopologyTraceQuery | TopologyDirectReferencesQuery | TopologyFindingsQuery | QueueLimitsQuery
+    TopologyTraceQuery
+    | TopologyDirectReferencesQuery
+    | TopologyFindingsQuery
+    | QueueLimitsQuery
+    | PolicyInventoryQuery
 )
 
 _PROCESS_NAMES = {
@@ -44,6 +56,8 @@ _PROCESS_NAMES = {
     TopologyDirectReferencesQuery: "analysis-topology-direct-references",
     TopologyFindingsQuery: "analysis-topology-findings",
     QueueLimitsQuery: "analysis-queue-limits",
+    PolicyInventoryQuery: "analysis-policy-inventory",
+    PolicySelectionsQuery: "analysis-policy-selections",
 }
 
 
@@ -61,6 +75,8 @@ def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:
             | TopologyDirectReferencesResponse
             | TopologyFindingsPage
             | QueueLimitsPage
+            | PolicyInventoryPage[PolicyDeclarationRow]
+            | PolicyInventoryPage[PolicySelectionRow]
         )
         match request.query:
             case TopologyTraceQuery() as query:
@@ -71,6 +87,10 @@ def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:
                 result = serialize_topology_findings(request.topology, query)
             case QueueLimitsQuery() as query:
                 result = serialize_queue_limits(request.topology, query)
+            case PolicySelectionsQuery() as query:
+                result = serialize_policy_selections(request.topology, query)
+            case PolicyInventoryQuery() as query:
+                result = serialize_policy_inventory(request.topology, query)
         connection.send(("success", result.model_dump_json(by_alias=True).encode()))
     except TraceResourceInvalidError:
         connection.send(("invalid_trace_resource",))
@@ -78,6 +98,8 @@ def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:
         connection.send(("invalid_reference_resource",))
     except DirectReferenceResourceNotFoundError:
         connection.send(("unknown_reference_resource",))
+    except PolicyDeclarationNotFoundError:
+        connection.send(("unknown_policy_declaration",))
     except BaseException:
         connection.send(("failure",))
     finally:
@@ -108,5 +130,7 @@ async def process_topology_read(
             raise DirectReferenceResourceInvalidError
         case ("unknown_reference_resource",):
             raise DirectReferenceResourceNotFoundError
+        case ("unknown_policy_declaration",):
+            raise PolicyDeclarationNotFoundError
         case _:
             raise ImmediateProcessError
