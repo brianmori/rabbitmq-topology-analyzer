@@ -89,6 +89,33 @@ export interface TopologyFindingsPage {
   items: ReadonlyArray<TopologyFinding>;
 }
 
+export type DeclarationCompatibilityRule = "rabbitmq_4_3_queue_declaration" | "binding_durability";
+export type QueueDeclarationStatus = "rejected_by_default" | "not_affected" | "indeterminate";
+export type BindingDurabilityKind =
+  | "fully_durable" | "semi_durable" | "fully_transient" | "unclassified" | "unknown";
+
+export interface QueueDeclarationRow {
+  nodeId: string;
+  exclusive: boolean | null;
+  status: QueueDeclarationStatus;
+}
+
+export interface BindingDurabilityRow {
+  edgeId: string;
+  sourceDurable: boolean | null;
+  targetDurable: boolean | null;
+  classification: BindingDurabilityKind;
+}
+
+export interface DeclarationCompatibilityPage {
+  snapshotRevision: string;
+  rule: DeclarationCompatibilityRule;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<QueueDeclarationRow | BindingDurabilityRow>;
+}
+
 export interface QueueLimitsFilters {
   name: string;
   vhost: string;

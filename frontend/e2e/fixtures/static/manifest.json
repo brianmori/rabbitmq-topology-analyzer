@@ -65,6 +65,15 @@
         "queuesPath": "quorum-resilience.queues.json",
         "exchangesPath": "quorum-resilience.exchanges.json"
       }]
+    },
+    {
+      "analysisId": "rabbitmq-43-compatibility",
+      "label": "Declaration compatibility fixture",
+      "clusters": [{
+        "definitionsPath": "declaration-compatibility.definitions.json",
+        "queuesPath": "declaration-compatibility.queues.json",
+        "exchangesPath": "declaration-compatibility.exchanges.json"
+      }]
     }
   ]
 }

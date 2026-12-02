@@ -1,0 +1,10 @@
+[
+  {"name": "shared", "vhost": "/compatibility", "type": "classic", "durable": false, "exclusive": false,
+    "auto_delete": false, "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}},
+  {"name": "exclusive", "vhost": "/compatibility", "type": "classic", "durable": false, "exclusive": true,
+    "auto_delete": true, "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}},
+  {"name": "unknown", "vhost": "/compatibility", "type": "classic", "durable": false,
+    "auto_delete": false, "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}},
+  {"name": "durable", "vhost": "/compatibility", "type": "classic", "durable": true, "exclusive": false,
+    "auto_delete": false, "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}}
+]

@@ -23,6 +23,8 @@ import type {
   CycleSearchMode,
   DeadLetterCoveragePage,
   DeadLetterCoverageRunResponse,
+  DeclarationCompatibilityPage,
+  DeclarationCompatibilityRule,
   NamedRoutingSelection,
   PolicyDeclaration,
   PolicyIdentity,
@@ -488,6 +490,28 @@ export async function fetchQueueLimits(
 }
 
 type SnapshotIdentity = Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">;
+
+/** Fetches one SDK compatibility results page for the exact displayed snapshot. */
+export async function fetchDeclarationCompatibility(
+  snapshot: SnapshotIdentity,
+  rule: DeclarationCompatibilityRule,
+  offset: number,
+  signal: AbortSignal,
+): Promise<DeclarationCompatibilityPage> {
+  const authentication = authenticationGeneration;
+  const query = new URLSearchParams({
+    source: snapshot.source,
+    analysis_id: snapshot.analysisId,
+    snapshot_revision: snapshot.snapshotRevision,
+    rule,
+    offset: String(offset),
+  });
+  const response = await apiFetch(`/api/topology/declaration-compatibility?${query}`, { signal }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "declaration_compatibility_unavailable");
+  const result = await response.json() as DeclarationCompatibilityPage;
+  assertAuthenticationGeneration(authentication);
+  return result;
+}
 
 async function fetchPolicyPage<Row>(
   path: "policies" | "policy-selections",
