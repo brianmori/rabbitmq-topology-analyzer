@@ -1,0 +1,17 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "vhosts": [{"name": "/payments"}, {"name": "/ops"}],
+  "global_parameters": [{"name": "internal_cluster_id", "value": "quorum-resilience-fixture"}],
+  "parameters": [],
+  "policies": [],
+  "queues": [
+    {"name": "orders", "vhost": "/payments", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "quorum", "fixture-private": "opaque-placement-fixture"}},
+    {"name": "orders", "vhost": "/ops", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "quorum"}},
+    {"name": "classic-orders", "vhost": "/ops", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}}
+  ],
+  "exchanges": [],
+  "bindings": []
+}

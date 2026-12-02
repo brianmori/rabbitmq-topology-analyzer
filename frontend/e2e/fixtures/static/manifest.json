@@ -58,6 +58,15 @@
       "clusters": [{"definitionsPath": "policy-inventory.definitions.json"}]
     },
     {
+      "analysisId": "quorum-resilience",
+      "label": "Quorum resilience fixture",
+      "clusters": [{
+        "definitionsPath": "quorum-resilience.definitions.json",
+        "queuesPath": "quorum-resilience.queues.json",
+        "exchangesPath": "quorum-resilience.exchanges.json"
+      }]
+    },
+    {
       "analysisId": "rabbitmq-43-compatibility",
       "label": "Declaration compatibility fixture",
       "clusters": [{

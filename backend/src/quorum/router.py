@@ -1,0 +1,157 @@
+"""Viewer-authorized quorum runs and snapshot-scoped result pages."""
+
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Annotated
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+
+from core.concurrency import blocking_route
+from core.query import NoQuery, SnapshotRevisionQuery  # noqa: TC001 - FastAPI resolves at runtime.
+from core.security import require_viewer
+from core.session import OwnerContext, require_owner_context
+from jobs.indexed_rows import read_indexed_rows
+from jobs.models import JobStart, OperationKind, RunStatus
+from jobs.routes import admit_run, owned_run, require_snapshot, validated_start_ids
+from jobs.runtime import get_job_scheduler
+from quorum.schemas import (
+    QuorumPage,
+    QuorumPageQuery,
+    QuorumQueueRow,
+    QuorumResult,
+    QuorumRunResponse,
+    QuorumStartRequest,
+    StoredQuorumMetadata,
+)
+from quorum.sdk_bridge import captured_broker_nodes, execute_quorum_resilience
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from typing import BinaryIO
+
+    from jobs.models import AnalysisRun
+
+router = APIRouter(
+    prefix="/quorum-runs", tags=["quorum resilience"], dependencies=[Depends(require_viewer)]
+)
+_OPERATION = OperationKind.QUORUM_RESILIENCE
+
+
+@contextmanager
+def _open_result(run: AnalysisRun) -> Iterator[tuple[QuorumResult, BinaryIO]]:
+    try:
+        with get_job_scheduler().result_repository.open_reader(run.run_id) as result_file:
+            metadata = StoredQuorumMetadata.model_validate_json(result_file.readline())
+            if (
+                metadata.source is not run.source
+                or metadata.analysis_id != run.analysis_id
+                or metadata.snapshot_revision != run.snapshot_revision
+                or metadata.result.failed_nodes != metadata.parameters.failed_nodes
+            ):
+                raise ValueError("committed quorum evidence does not match its run")
+            yield metadata.result, result_file
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The completed quorum result is unavailable.",
+        ) from exc
+
+
+def _response_for_run(run: AnalysisRun) -> QuorumRunResponse:
+    response = QuorumRunResponse.model_validate(run)
+    if run.status is RunStatus.SUCCEEDED:
+        with _open_result(run) as (summary, _):
+            response.result = summary
+    return response
+
+
+@router.post("", status_code=status.HTTP_202_ACCEPTED)
+@blocking_route
+def start_quorum_run(
+    request: QuorumStartRequest,
+    response: Response,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> QuorumRunResponse:
+    """Admit a baseline or explicit loss scenario on the full authorized snapshot."""
+    analysis_id, key = validated_start_ids(request.analysis_id, idempotency_key)
+    snapshot = require_snapshot(
+        request.source, analysis_id, request.snapshot_revision, owner_context
+    )
+    failed_nodes = tuple(sorted(set(request.failed_nodes)))
+    if failed_nodes and not captured_broker_nodes(snapshot.topology).issuperset(failed_nodes):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="quorum_broker_invalid")
+    admission = admit_run(
+        JobStart(
+            owner_context=owner_context,
+            operation=_OPERATION,
+            source=request.source,
+            analysis_id=analysis_id,
+            snapshot_revision=request.snapshot_revision,
+            topology=snapshot.topology,
+            parameters={"failedNodes": failed_nodes},
+            worker=execute_quorum_resilience,
+        ),
+        key,
+    )
+    if admission.replayed and admission.run.status.is_terminal:
+        response.status_code = status.HTTP_200_OK
+    response.headers["Cache-Control"] = "no-store"
+    return _response_for_run(admission.run)
+
+
+@router.get("/{run_id}")
+@blocking_route
+def get_quorum_run(
+    run_id: str,
+    query: Annotated[SnapshotRevisionQuery, Query()],
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    response: Response,
+) -> QuorumRunResponse:
+    """Read the current run and renew its heartbeat or result retention."""
+    response.headers["Cache-Control"] = "no-store"
+    return _response_for_run(owned_run(run_id, query.snapshot_revision, owner_context, _OPERATION))
+
+
+@router.delete("/{run_id}")
+@blocking_route
+def cancel_quorum_run(
+    run_id: str,
+    query: Annotated[SnapshotRevisionQuery, Query()],
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    response: Response,
+) -> QuorumRunResponse:
+    """Cancel an owned run and await process release."""
+    current = owned_run(run_id, query.snapshot_revision, owner_context, _OPERATION)
+    run = get_job_scheduler().cancel_owned(current.run_id, owner_context)
+    if run is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Run not found.")
+    response.headers["Cache-Control"] = "no-store"
+    return _response_for_run(run)
+
+
+@router.get("/{run_id}/queues")
+@blocking_route
+def get_quorum_page(
+    run_id: str,
+    query: Annotated[QuorumPageQuery, Query()],
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    response: Response,
+) -> QuorumPage:
+    """Page the exact completed result without repeating the SDK analysis."""
+    run = owned_run(run_id, query.snapshot_revision, owner_context, _OPERATION)
+    if run.status is not RunStatus.SUCCEEDED:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="quorum_run_not_succeeded")
+    with _open_result(run) as (summary, result_file):
+        items = read_indexed_rows(
+            result_file, QuorumQueueRow, summary.queue_count, query.offset, query.limit
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return QuorumPage(
+        run_id=run.run_id,
+        snapshot_revision=run.snapshot_revision,
+        offset=query.offset,
+        limit=query.limit,
+        total=summary.queue_count,
+        items=items,
+    )

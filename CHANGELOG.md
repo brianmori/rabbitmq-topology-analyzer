@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Review captured quorum replica and leader placement, required majority, and
+  reported online loss margins in Quorum resilience. Evaluate simultaneous loss
+  of selected brokers, see below-majority and unknown outcomes, and open the
+  exact queues in the graph.
 - Review RabbitMQ 4.3 declaration compatibility for non-durable classic
   queues and inspect SDK binding durability classifications. Missing
   exclusivity evidence produces an indeterminate verdict, and each finding

@@ -29,6 +29,7 @@ class OperationKind(StrEnum):
     ROUTING_EXPECTATION_BATCH = "routing_expectation_batch"
     EXCHANGE_ROUTING_COVERAGE = "exchange_routing_coverage"
     DEAD_LETTER_COVERAGE = "dead_letter_coverage"
+    QUORUM_RESILIENCE = "quorum_resilience"
 
     @property
     def start_route_scope(self) -> OperationKind:

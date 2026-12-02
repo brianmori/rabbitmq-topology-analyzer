@@ -32,6 +32,8 @@ import type {
   PolicySelection,
   QueueLimitsFilters,
   QueueLimitsPage,
+  QuorumPage,
+  QuorumRunResponse,
   RoutingBatchRunResponse,
   RoutingCoverageFilters,
   RoutingCoveragePage,
@@ -774,6 +776,58 @@ export async function fetchDeadLetterCoveragePage(
   );
   if (!response.ok) throw await apiError(response, "dead_letter_coverage_page_unavailable");
   return response.json() as Promise<DeadLetterCoveragePage>;
+}
+
+/** Starts or replays a captured quorum report or hypothetical broker loss. */
+export async function startQuorumRun(
+  snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
+  failedNodes: ReadonlyArray<string>,
+  idempotencyKey: string,
+  signal: AbortSignal,
+): Promise<QuorumRunResponse> {
+  const { source, analysisId, snapshotRevision } = snapshot;
+  const response = await apiFetch("/api/quorum-runs", {
+    method: "POST",
+    signal,
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify({ source, analysisId, snapshotRevision, failedNodes }),
+  }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "quorum_start_failed");
+  return response.json() as Promise<QuorumRunResponse>;
+}
+
+/** Polls or cancels the caller's quorum resilience run. */
+export async function requestQuorumRun(
+  runId: string,
+  snapshotRevision: string,
+  method: "GET" | "DELETE",
+  signal: AbortSignal,
+): Promise<QuorumRunResponse> {
+  const query = new URLSearchParams({ snapshot_revision: snapshotRevision });
+  const response = await apiFetch(
+    `/api/quorum-runs/${encodeURIComponent(runId)}?${query}`,
+    { method, signal },
+    { ownerScoped: true },
+  );
+  if (!response.ok) throw await apiError(response, "quorum_run_unavailable");
+  return response.json() as Promise<QuorumRunResponse>;
+}
+
+/** Pages retained quorum evidence in SDK queue order. */
+export async function fetchQuorumPage(
+  runId: string,
+  snapshotRevision: string,
+  offset: number,
+  signal: AbortSignal,
+): Promise<QuorumPage> {
+  const query = new URLSearchParams({ snapshot_revision: snapshotRevision, offset: String(offset) });
+  const response = await apiFetch(
+    `/api/quorum-runs/${encodeURIComponent(runId)}/queues?${query}`,
+    { signal },
+    { ownerScoped: true },
+  );
+  if (!response.ok) throw await apiError(response, "quorum_page_unavailable");
+  return response.json() as Promise<QuorumPage>;
 }
 
 /** Reads one bounded summary page without starting or recomputing SDK work. */

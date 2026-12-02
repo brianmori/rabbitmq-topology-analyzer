@@ -479,6 +479,44 @@ export interface DeadLetterCoveragePage {
   items: ReadonlyArray<DeadLetterCoverageRow>;
 }
 
+export interface QuorumResult {
+  queueCount: number;
+  brokerNodes: ReadonlyArray<string>;
+  failedNodes: ReadonlyArray<string>;
+}
+
+export interface QuorumRunResponse extends RunBase {
+  operation: "quorum_resilience";
+  result: QuorumResult | null;
+}
+
+export interface QuorumQueueRow {
+  nodeId: string;
+  name: string;
+  vhost: string;
+  members: ReadonlyArray<string> | null;
+  leader: string | null;
+  onlineMembers: ReadonlyArray<string> | null;
+  requiredMajority: number | null;
+  observedOnlineMajority: boolean | null;
+  observedFailureMargin: number | null;
+  impact: {
+    leaderFailed: boolean | null;
+    failedMembers: ReadonlyArray<string> | null;
+    memberMajorityAfterFailure: boolean | null;
+    observedOnlineMajorityAfterFailure: boolean | null;
+  } | null;
+}
+
+export interface QuorumPage {
+  runId: string;
+  snapshotRevision: string;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<QuorumQueueRow>;
+}
+
 export type CycleSort = "sdk" | "length_asc" | "length_desc";
 
 export interface CycleSummary {
