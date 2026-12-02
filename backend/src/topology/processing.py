@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from jobs.immediate import ImmediateProcessError, run_immediate_process
 from topology.schemas import (
+    DeclarationCompatibilityQuery,
     PolicyInventoryQuery,
     PolicySelectionsQuery,
     QueueLimitsQuery,
@@ -17,6 +18,7 @@ from topology.sdk_bridge import (
     DirectReferenceResourceNotFoundError,
     PolicyDeclarationNotFoundError,
     TraceResourceInvalidError,
+    serialize_declaration_compatibility,
     serialize_policy_inventory,
     serialize_policy_selections,
     serialize_queue_limits,
@@ -31,22 +33,15 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import ClusterTopology
 
+    from core.schemas import CamelModel
     from jobs.scheduler import JobScheduler
-    from topology.schemas import (
-        PolicyDeclarationRow,
-        PolicyInventoryPage,
-        PolicySelectionRow,
-        QueueLimitsPage,
-        TopologyDirectReferencesResponse,
-        TopologyFindingsPage,
-        TopologyTraceResponse,
-    )
 
 
 type TopologyReadQuery = (
     TopologyTraceQuery
     | TopologyDirectReferencesQuery
     | TopologyFindingsQuery
+    | DeclarationCompatibilityQuery
     | QueueLimitsQuery
     | PolicyInventoryQuery
 )
@@ -55,6 +50,7 @@ _PROCESS_NAMES = {
     TopologyTraceQuery: "analysis-topology-trace",
     TopologyDirectReferencesQuery: "analysis-topology-direct-references",
     TopologyFindingsQuery: "analysis-topology-findings",
+    DeclarationCompatibilityQuery: "analysis-declaration-compatibility",
     QueueLimitsQuery: "analysis-queue-limits",
     PolicyInventoryQuery: "analysis-policy-inventory",
     PolicySelectionsQuery: "analysis-policy-selections",
@@ -67,30 +63,31 @@ class _TopologyReadRequest:
     query: TopologyReadQuery
 
 
+def _project_topology_read(topology: ClusterTopology, query: TopologyReadQuery) -> CamelModel:
+    """Select the safe SDK projection for the requested read."""
+    result: CamelModel
+    match query:
+        case TopologyTraceQuery():
+            result = serialize_topology_trace(topology, query)
+        case TopologyDirectReferencesQuery():
+            result = serialize_topology_direct_references(topology, query)
+        case TopologyFindingsQuery():
+            result = serialize_topology_findings(topology, query)
+        case DeclarationCompatibilityQuery():
+            result = serialize_declaration_compatibility(topology, query)
+        case QueueLimitsQuery():
+            result = serialize_queue_limits(topology, query)
+        case PolicySelectionsQuery():
+            result = serialize_policy_selections(topology, query)
+        case PolicyInventoryQuery():
+            result = serialize_policy_inventory(topology, query)
+    return result
+
+
 def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:
     """Run the SDK lookup and encode the safe response in the spawned worker."""
     try:
-        result: (
-            TopologyTraceResponse
-            | TopologyDirectReferencesResponse
-            | TopologyFindingsPage
-            | QueueLimitsPage
-            | PolicyInventoryPage[PolicyDeclarationRow]
-            | PolicyInventoryPage[PolicySelectionRow]
-        )
-        match request.query:
-            case TopologyTraceQuery() as query:
-                result = serialize_topology_trace(request.topology, query)
-            case TopologyDirectReferencesQuery() as query:
-                result = serialize_topology_direct_references(request.topology, query)
-            case TopologyFindingsQuery() as query:
-                result = serialize_topology_findings(request.topology, query)
-            case QueueLimitsQuery() as query:
-                result = serialize_queue_limits(request.topology, query)
-            case PolicySelectionsQuery() as query:
-                result = serialize_policy_selections(request.topology, query)
-            case PolicyInventoryQuery() as query:
-                result = serialize_policy_inventory(request.topology, query)
+        result = _project_topology_read(request.topology, request.query)
         connection.send(("success", result.model_dump_json(by_alias=True).encode()))
     except TraceResourceInvalidError:
         connection.send(("invalid_trace_resource",))

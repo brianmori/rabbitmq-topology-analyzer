@@ -20,12 +20,16 @@ from rabbitmq_management_sdk.topology import TopologyNode as SdkTopologyNode
 
 from analyses.schemas import cluster_summary
 from topology.schemas import (
+    BindingDurabilityRow,
+    DeclarationCompatibilityPage,
+    DeclarationCompatibilityRule,
     ExchangeNodeData,
     GraphNode,
     GraphPosition,
     PolicyDeclarationRow,
     PolicyInventoryPage,
     PolicySelectionRow,
+    QueueDeclarationRow,
     QueueLimitEvidence,
     QueueLimitSetting,
     QueueLimitsPage,
@@ -67,6 +71,7 @@ if TYPE_CHECKING:
 
     from core.state import AnalysisSnapshot
     from topology.schemas import (
+        DeclarationCompatibilityQuery,
         PolicyInventoryQuery,
         PolicySelectionsQuery,
         QueueLimitsQuery,
@@ -350,6 +355,45 @@ def serialize_topology_findings(
         limit=query.limit,
         total=total,
         items=tuple(items),
+    )
+
+
+def serialize_declaration_compatibility(
+    topology: ClusterTopology, query: DeclarationCompatibilityQuery
+) -> DeclarationCompatibilityPage:
+    """Page SDK queue declaration or binding durability evidence in SDK order."""
+    auditor = ClusterAuditor.from_topology(topology)
+    window = slice(query.offset, query.offset + query.limit)
+    items: tuple[QueueDeclarationRow | BindingDurabilityRow, ...]
+    if query.rule is DeclarationCompatibilityRule.QUEUE_DECLARATION:
+        queues = auditor.queue_declaration_compatibility()
+        total = len(queues)
+        items = tuple(
+            QueueDeclarationRow(
+                node_id=node_wire_id(row.queue), exclusive=row.exclusive, status=row.status
+            )
+            for row in queues[window]
+        )
+    else:
+        bindings = auditor.binding_durability()
+        total = len(bindings)
+        wire_ids = TopologyWireIds.from_topology(topology)
+        items = tuple(
+            BindingDurabilityRow(
+                edge_id=wire_ids.edge_id(row.binding),
+                source_durable=row.source_durable,
+                target_durable=row.target_durable,
+                classification=row.classification,
+            )
+            for row in bindings[window]
+        )
+    return DeclarationCompatibilityPage(
+        snapshot_revision=query.snapshot_revision,
+        rule=query.rule,
+        offset=query.offset,
+        limit=query.limit,
+        total=total,
+        items=items,
     )
 
 

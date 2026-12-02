@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Review RabbitMQ 4.3 declaration compatibility for non-durable classic
+  queues and inspect SDK binding durability classifications. Missing
+  exclusivity evidence produces an indeterminate verdict, and each finding
+  links to its exact queue or binding in the graph.
 - Browse regular and operator policies by vhost and name in Policy inventory.
   Review declaration headers, open queues and exchanges with confirmed selections,
   and distinguish observed absence from unavailable evidence.

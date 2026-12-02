@@ -21,6 +21,7 @@ interface ExplorerSidebarProps {
   onShowDeadLetter: () => void;
   onShowQueueLimits: () => void;
   onShowPolicies: () => void;
+  onShowDeclarationCompatibility: () => void;
   onShowFindings: () => void;
   routingCancellation?: { label: string; cancel: () => void };
   onReturnToGraph: () => void;
@@ -75,6 +76,7 @@ export function ExplorerSidebar({
   onShowDeadLetter,
   onShowQueueLimits,
   onShowPolicies,
+  onShowDeclarationCompatibility,
   onShowFindings,
   routingCancellation,
   onReturnToGraph,
@@ -343,6 +345,7 @@ export function ExplorerSidebar({
         {access.capabilities.viewTopology && (
           <div className="operation-controls">
             <button type="button" onClick={onShowPolicies}>Open policy inventory</button>
+            <button type="button" onClick={onShowDeclarationCompatibility}>Review RabbitMQ 4.3 declaration compatibility</button>
           </div>
         )}
       </section>

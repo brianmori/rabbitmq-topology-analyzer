@@ -1,0 +1,30 @@
+{
+  "vhosts": [{"name": "/compatibility", "metadata": {"default_queue_type": "classic"}}],
+  "global_parameters": [{"name": "internal_cluster_id", "value": "compatibility-fixture"}],
+  "queues": [
+    {"name": "shared", "vhost": "/compatibility", "durable": false, "auto_delete": false, "arguments": {}},
+    {"name": "exclusive", "vhost": "/compatibility", "durable": false, "auto_delete": true, "arguments": {}},
+    {"name": "unknown", "vhost": "/compatibility", "durable": false, "auto_delete": false, "arguments": {}},
+    {"name": "durable", "vhost": "/compatibility", "durable": true, "auto_delete": false, "arguments": {}}
+  ],
+  "exchanges": [
+    {"name": "durable-entry", "vhost": "/compatibility", "type": "direct", "durable": true,
+      "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "transient-entry", "vhost": "/compatibility", "type": "direct", "durable": false,
+      "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "bindings": [
+    {"source": "durable-entry", "vhost": "/compatibility", "destination": "durable", "destination_type": "queue",
+      "routing_key": "orders", "arguments": {}},
+    {"source": "durable-entry", "vhost": "/compatibility", "destination": "shared", "destination_type": "queue",
+      "routing_key": "orders", "arguments": {}},
+    {"source": "transient-entry", "vhost": "/compatibility", "destination": "exclusive", "destination_type": "queue",
+      "routing_key": "orders", "arguments": {}},
+    {"source": "transient-entry", "vhost": "/compatibility", "destination": "durable", "destination_type": "queue",
+      "routing_key": "orders", "arguments": {}},
+    {"source": "durable-entry", "vhost": "/compatibility", "destination": "missing", "destination_type": "queue",
+      "routing_key": "orders", "arguments": {"opaque": "private-binding-one"}},
+    {"source": "durable-entry", "vhost": "/compatibility", "destination": "missing", "destination_type": "queue",
+      "routing_key": "orders", "arguments": {"opaque": "private-binding-two"}}
+  ]
+}
