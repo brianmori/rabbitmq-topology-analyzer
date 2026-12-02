@@ -250,6 +250,7 @@ function App() {
     clearSnapshotOperationState();
     setAccess(null);
     setCatalogue(null);
+    setStartupError(null);
     setSelectedAnalysis(null);
     setTopologyState({ kind: "idle" });
     setResetGeneration(0);
@@ -408,12 +409,14 @@ function App() {
           clearOperationRecovery();
           setOperationActive(false);
           setCatalogue({ static: [], session: [] });
+          setStartupError(null);
           setAuthRetryPending(false);
           return;
         }
         const nextCatalogue = await fetchAnalyses();
         if (!active || authentication !== authenticationGeneration.current) return;
         setCatalogue(nextCatalogue);
+        setStartupError(null);
         if (!nextAccess.capabilities.runGraphOperations) clearOperationRecovery();
         const startupSelection = selectStartupAnalysis(nextCatalogue);
         setOperationActive(startupSelection.recovering);
@@ -441,7 +444,6 @@ function App() {
 
   const handleAuthRetry = useCallback(() => {
     setAuthRetryPending(true);
-    setStartupError(null);
     setLogoutError(null);
     setAuthRetryGeneration((generation) => generation + 1);
   }, []);
@@ -681,13 +683,29 @@ function App() {
 
   if (startupError) {
     return (
-      <main className="startup-state" role="alert">
+      <main className="startup-state auth-shell">
         <span className="brand-mark" aria-hidden="true">
           RMQ
         </span>
         <h1>RabbitMQ Topology Analyzer</h1>
-        <p>Could not load the application catalogue.</p>
-        <p>{startupError}</p>
+        {authRetryPending ? (
+          <p role="status">Loading analysis catalogue…</p>
+        ) : (
+          <div role="alert">
+            <p>Could not load the application catalogue.</p>
+            <p>{startupError}</p>
+          </div>
+        )}
+        <button
+          className="primary-button auth-shell__action"
+          type="button"
+          aria-disabled={authRetryPending}
+          onClick={() => {
+            if (!authRetryPending) handleAuthRetry();
+          }}
+        >
+          Retry
+        </button>
       </main>
     );
   }
@@ -844,7 +862,7 @@ function App() {
                 disabled={operationActive}
                 onClick={() => setCaptureManagerOpen(true)}
               >
-                Upload capture
+                Manage captures
               </button>
             )}
             {access.capabilities.manageUploads && (

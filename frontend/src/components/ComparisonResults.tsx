@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, fetchComparisonPage } from "../api/topology";
 import { ROUTING_EXPECTATIONS, ROUTING_OPEN_BRANCH_MESSAGE, ROUTING_UNCERTAINTY_LABELS, routingKeyLabel } from "../operations/routing";
 import type {
-  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage,
+  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonGap, ComparisonPage,
   ComparisonRoutingOutcome, ComparisonRow, SelectionObservation,
 } from "../types/comparisons";
 
@@ -18,6 +18,20 @@ const categoryLabels: Record<ComparisonCategory, string> = {
   policy_selections: "Observed policy selections",
 };
 const PAGE_SIZE = 20;
+const gapLabels: Record<ComparisonGap, string> = {
+  outside_shared_scope: "This evidence falls outside the virtual hosts shared by both captures.",
+  definitions_not_captured: "The cluster definitions are unavailable.",
+  vhosts_not_captured: "The definitions export is missing the virtual hosts section.",
+  queues_not_captured: "The definitions export is missing the queues section.",
+  exchanges_not_captured: "The definitions export is missing the exchanges section.",
+  parameters_not_captured: "The definitions export is missing the parameters section.",
+  policies_not_captured: "The definitions export is missing the policies section.",
+  bindings_not_captured: "The definitions export is missing the bindings section.",
+  binding_arguments_unavailable: "Some bindings have unavailable arguments, which limits which changes can be confirmed.",
+  ambiguous_declaration: "The export gives conflicting declarations for the same resource.",
+  observations_not_captured: "The queue and exchange observation files were omitted. Add both files to compare observed policy selections.",
+  observation_scope_incomplete: "The observation files cover only part of this capture.",
+};
 
 function words(code: string) {
   return code.replaceAll("_", " ");
@@ -36,7 +50,7 @@ function ChangeRow({ row }: { row: ComparisonRow }) {
   switch (row.type) {
     case "binding":
       return <>
-        <strong>{row.change === "added" ? "Added" : "Removed"}</strong>{" "}
+        <strong>{row.change === "added" ? "Added binding" : "Removed binding"}:</strong>{" "}
         {row.source.kind} {nameLabel(row.source.name)} in {row.source.vhost} →{" "}
         {row.target.kind} {nameLabel(row.target.name)} in {row.target.vhost}
         <span>Routing key: {row.routingKey === null ? "Unavailable" : routingKeyLabel(row.routingKey)}</span>
@@ -45,7 +59,9 @@ function ChangeRow({ row }: { row: ComparisonRow }) {
       return <>
         <strong>{row.change === "changed" ? "Changed" : "Evidence unavailable"}</strong>{" "}
         {row.resource.kind} {nameLabel(row.resource.name)} in {row.resource.vhost} · {row.policyKind} policy
-        <span>Before: {selectionLabel(row.before)} · After: {selectionLabel(row.after)}</span>
+        {row.before.status === "not_captured" && row.after.status === "not_captured"
+          ? <span>Selection unavailable in both captures.</span>
+          : <span>Before: {selectionLabel(row.before)} · After: {selectionLabel(row.after)}</span>}
       </>;
     case "declaration":
       return <>
@@ -58,12 +74,12 @@ function ChangeRow({ row }: { row: ComparisonRow }) {
 }
 
 function Verdict({ side, outcome }: { side: string; outcome: ComparisonRoutingOutcome }) {
-  return <div>
-    <strong>{side}: <span className="comparison-verdict">{outcome.verdict}</span></strong>
-    {outcome.originStatus === "missing" && <div>Origin exchange missing</div>}
-    {outcome.originStatus === "internal" && <div>Origin is an internal exchange</div>}
+  return <div className="comparison-outcome">
+    <strong>{side}: <span className={`comparison-verdict comparison-verdict--${outcome.verdict}`}>{outcome.verdict}</span></strong>
+    {outcome.originStatus === "missing" && <div>The publication exchange is missing from this capture.</div>}
+    {outcome.originStatus === "internal" && <div>An internal exchange cannot accept a direct publication.</div>}
     {outcome.openBranch && <div>{ROUTING_OPEN_BRANCH_MESSAGE}</div>}
-    {outcome.gaps.map((code) => <div key={code}>{words(code)}</div>)}
+    {outcome.gaps.map((code) => <div key={code}>{gapLabels[code]}</div>)}
     {outcome.uncertainties.map((code) => <div key={code}>{ROUTING_UNCERTAINTY_LABELS[code]}</div>)}
   </div>;
 }
@@ -108,36 +124,41 @@ export function ComparisonResults({ result, expectation }: {
   return <section className="comparison-results" aria-labelledby="comparison-result-title">
     <h3 id="comparison-result-title" ref={heading} tabIndex={-1}>Comparison results</h3>
     <p>{result.clusterIdentity === "captured"
-      ? "The captured broker cluster IDs match."
-      : "Same-cluster identity was confirmed by the analyst."}</p>
+      ? "The broker cluster IDs match."
+      : "The comparison uses your same-cluster confirmation."}</p>
     {result.routing && expectation && <section aria-labelledby="comparison-routing-title">
       <h4 id="comparison-routing-title">Routing expectation</h4>
-      <p>{ROUTING_EXPECTATIONS[expectation.expectation]} · {nameLabel(expectation.originExchange)} in{" "}
-        {expectation.originVhost} · Key: {routingKeyLabel(expectation.routingKey)}</p>
-      {expectation.queues.length > 0 && <p>Queues: {expectation.queues.map((queue) => `${queue.name} in ${queue.vhost}`).join(", ")}</p>}
+      <p>{ROUTING_EXPECTATIONS[expectation.expectation]}</p>
+      <p>Publish to {nameLabel(expectation.originExchange)} in virtual host “{expectation.originVhost}”.{" "}
+        Routing key: {routingKeyLabel(expectation.routingKey)}.</p>
+      {expectation.queues.length > 0 && <p>Queues: {expectation.queues.map((queue) => `${nameLabel(queue.name)} in ${queue.vhost}`).join(", ")}</p>}
       <div className="comparison-columns" aria-live="polite">
         <Verdict side="Before" outcome={result.routing.before} />
         <Verdict side="After" outcome={result.routing.after} />
       </div>
     </section>}
     <label className="comparison-category">
-      Change category
+      Result category
       <select value={category} onChange={(event) => {
         setState({ kind: "loading" });
         setCategory(event.target.value as ComparisonCategory);
         setOffset(0);
       }}>
         {result.categories.map((item) => <option key={item.category} value={item.category}>
-          {categoryLabels[item.category]} ({item.count}){item.indeterminate ? " · incomplete evidence" : ""}
+          {categoryLabels[item.category]} ({item.count} {item.count === 1 ? "row" : "rows"})
         </option>)}
       </select>
     </label>
-    {summary?.indeterminate && <p className="capture-dialog__notice">
-      Some differences could not be determined from the captured evidence.
-      {summary.beforeGaps.length > 0 && <span>Before: {summary.beforeGaps.map(words).join(", ")}</span>}
-      {summary.afterGaps.length > 0 && <span>After: {summary.afterGaps.map(words).join(", ")}</span>}
-    </p>}
-    {state.kind === "loading" && <p role="status">Loading changes…</p>}
+    {summary?.indeterminate && <div className="capture-dialog__notice comparison-limitations">
+      <strong>Incomplete evidence</strong>
+      {summary.beforeGaps.length === 0 && summary.afterGaps.length === 0 && <p>Some rows show details that could not be compared.</p>}
+      {summary.beforeGaps.map((code) => <p key={code}>
+        <strong>{summary.afterGaps.includes(code) ? "Both captures:" : "Before:"}</strong> {gapLabels[code]}
+      </p>)}
+      {summary.afterGaps.filter((code) => !summary.beforeGaps.includes(code)).map((code) => <p key={code}>
+        <strong>After:</strong> {gapLabels[code]}
+      </p>)}
+    </div>}
     {state.kind === "error" && <>
       <p role="alert">{state.message}</p>
       {!state.expired && <button type="button" className="secondary-button" onClick={() => {
@@ -145,21 +166,30 @@ export function ComparisonResults({ result, expectation }: {
         setRetry((previous) => previous + 1);
       }}>Retry page</button>}
     </>}
-    {page && (page.total === 0 ? <p role="status">No differences established in this category.</p> : <>
-      <p role="status">Showing {page.offset + 1}–{page.offset + page.items.length} of {page.total}</p>
-      <ol className="comparison-changes" start={page.offset + 1}>
-        {page.items.map((row, index) => <li key={page.offset + index}><ChangeRow row={row} /></li>)}
-      </ol>
-    </>)}
-    {summary && summary.count > PAGE_SIZE && <nav className="comparison-actions" aria-label="Change pages">
-      <button type="button" className="secondary-button" disabled={offset === 0} onClick={() => {
-        setState({ kind: "loading" });
-        setOffset(Math.max(0, offset - PAGE_SIZE));
-      }}>Previous</button>
-      <button type="button" className="secondary-button" disabled={offset + PAGE_SIZE >= summary.count} onClick={() => {
-        setState({ kind: "loading" });
-        setOffset(offset + PAGE_SIZE);
-      }}>Next</button>
-    </nav>}
+    <div className="comparison-page-controls">
+      <p role="status">
+        {state.kind === "loading" && "Loading result rows…"}
+        {page && (page.total === 0
+          ? (summary?.indeterminate ? "No differences could be confirmed." : "No differences found.")
+          : page.items.length === 1
+            ? `Row ${page.offset + 1} of ${page.total}`
+            : `Rows ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`)}
+      </p>
+      {summary && summary.count > PAGE_SIZE && <nav className="comparison-actions" aria-label="Result pages">
+        <button type="button" className="secondary-button" aria-disabled={offset === 0} onClick={() => {
+          if (offset === 0) return;
+          setState({ kind: "loading" });
+          setOffset(Math.max(0, offset - PAGE_SIZE));
+        }}>Previous</button>
+        <button type="button" className="secondary-button" aria-disabled={offset + PAGE_SIZE >= summary.count} onClick={() => {
+          if (offset + PAGE_SIZE >= summary.count) return;
+          setState({ kind: "loading" });
+          setOffset(offset + PAGE_SIZE);
+        }}>Next</button>
+      </nav>}
+    </div>
+    {page && page.items.length > 0 && <ol className="comparison-changes" start={page.offset + 1}>
+      {page.items.map((row, index) => <li key={page.offset + index}><ChangeRow row={row} /></li>)}
+    </ol>}
   </section>;
 }

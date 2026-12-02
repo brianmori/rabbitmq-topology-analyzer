@@ -20,6 +20,16 @@ type MutationState =
   | { kind: "error"; message: string }
   | { kind: "success"; message: string };
 
+type CaptureAction = "create" | "replace" | "delete";
+
+const CAPTURE_ACTIONS = {
+  create: "Upload a new capture",
+  replace: "Replace a capture",
+  delete: "Delete a capture",
+} as const satisfies Record<CaptureAction, string>;
+
+const DUPLICATE_ANALYSIS_ID = "A session capture already uses this ID. Choose a new ID or select Replace a capture.";
+
 const ANALYSIS_ID_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 type UploadField = "analysis_id" | "definitions_file" | "queues_file" | "exchanges_file";
 type FieldErrors = Partial<Record<UploadField, string>>;
@@ -37,6 +47,8 @@ function uploadErrorMessage(error: unknown): string {
   if (error.status === 413) {
     return "The selected capture files exceed the configured aggregate upload limit.";
   }
+  if (error.code === "session_analysis_exists") return DUPLICATE_ANALYSIS_ID;
+  if (error.status === 404) return "This capture has expired or been deleted. Choose another capture or upload a new one.";
   if (error.code === "session_analysis_limit_reached") {
     return "This application session has reached its retained-capture limit. Delete a capture first.";
   }
@@ -70,15 +82,21 @@ function deleteErrorMessage(error: unknown): string {
   return "The session capture could not be deleted safely. Try again.";
 }
 
-export function CaptureManager({
-  open,
+export function CaptureManager({ open, ...props }: CaptureManagerProps) {
+  return open ? <CaptureDialog {...props} /> : null;
+}
+
+function CaptureDialog({
   selectedAnalysis,
   sessionAnalyses,
   operationActive,
   onClose,
   onUpload,
   onDelete,
-}: CaptureManagerProps) {
+}: Omit<CaptureManagerProps, "open">) {
+  const [action, setAction] = useState<CaptureAction>("create");
+  const [targetId, setTargetId] = useState("");
+  const [replacementLabel, setReplacementLabel] = useState("");
   const [analysisId, setAnalysisId] = useState("");
   const [label, setLabel] = useState("");
   const [definitionsFile, setDefinitionsFile] = useState<File | null>(null);
@@ -87,33 +105,12 @@ export function CaptureManager({
   const [hostText, setHostText] = useState("");
   const [mutation, setMutation] = useState<MutationState>({ kind: "idle" });
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const wasOpen = useRef(false);
   const submitGeneration = useRef(0);
   const dialogRef = useRef<HTMLElement>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
+  const createActionRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) {
-      wasOpen.current = false;
-      return;
-    }
-    if (wasOpen.current) return;
-    wasOpen.current = true;
-    setAnalysisId(selectedAnalysis?.source === "session" ? selectedAnalysis.analysisId : "");
-    setLabel(selectedAnalysis?.source === "session" ? selectedAnalysis.label : "");
-    setDefinitionsFile(null);
-    setQueuesFile(null);
-    setExchangesFile(null);
-    setHostText("");
-    setMutation({ kind: "idle" });
-    setFieldErrors({});
-    submitGeneration.current += 1;
-  }, [open, selectedAnalysis]);
-
-  useEffect(() => {
-    if (!open) return;
-    openerRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener = document.activeElement;
     const frame = requestAnimationFrame(() => {
       const dialog = dialogRef.current;
       if (dialog && !dialog.contains(document.activeElement)) {
@@ -121,18 +118,27 @@ export function CaptureManager({
       }
     });
     return () => {
+      submitGeneration.current += 1;
       cancelAnimationFrame(frame);
-      if (openerRef.current?.isConnected) openerRef.current.focus();
-      openerRef.current = null;
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
-  }, [open]);
+  }, []);
 
-  if (!open) return null;
   const busy = mutation.kind === "uploading" || mutation.kind === "deleting";
-  const selectedSession = selectedAnalysis?.source === "session" ? selectedAnalysis : null;
-  const replacement = sessionAnalyses.find(
-    (analysis) => analysis.source === "session" && analysis.analysisId === analysisId,
-  );
+  const target = sessionAnalyses.find((analysis) => analysis.analysisId === targetId);
+  const replacement = action === "replace" ? target : undefined;
+
+  function chooseTarget(id: string) {
+    setTargetId(id);
+    setReplacementLabel(sessionAnalyses.find((analysis) => analysis.analysisId === id)?.label ?? "");
+    setMutation({ kind: "idle" });
+  }
+
+  function chooseAction(next: CaptureAction) {
+    setAction(next);
+    setFieldErrors({});
+    chooseTarget(next !== "create" && selectedAnalysis?.source === "session" ? selectedAnalysis.analysisId : "");
+  }
 
   function clearFieldError(field: UploadField) {
     setFieldErrors((current) => {
@@ -140,6 +146,21 @@ export function CaptureManager({
       delete next[field];
       return next;
     });
+  }
+
+  function confirmDelete(analysis: AnalysisSummary) {
+    if (busy || operationActive) return;
+    const generation = ++submitGeneration.current;
+    setMutation({ kind: "deleting" });
+    void onDelete(analysis)
+      .then(() => {
+        if (generation !== submitGeneration.current) return;
+        onClose();
+      })
+      .catch((error: unknown) => {
+        if (generation !== submitGeneration.current) return;
+        setMutation({ kind: "error", message: deleteErrorMessage(error) });
+      });
   }
 
   return createPortal(
@@ -162,7 +183,7 @@ export function CaptureManager({
           if (event.key !== "Tab") return;
           const focusable = [
             ...(dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? []),
-          ];
+          ].filter((element) => !element.closest("[hidden]") && !element.matches(":disabled"));
           if (focusable.length === 0) {
             event.preventDefault();
             return;
@@ -179,10 +200,7 @@ export function CaptureManager({
         }}
       >
         <div className="capture-dialog__heading">
-          <div>
-            <p className="eyebrow">Session workspace</p>
-            <h2 id="capture-dialog-title">Manage captured analysis</h2>
-          </div>
+          <h2 id="capture-dialog-title">Manage captures</h2>
           <button
             type="button"
             className="text-button"
@@ -195,20 +213,57 @@ export function CaptureManager({
         </div>
 
         <p id="capture-dialog-description" className="capture-dialog__notice">
-          Captures are temporary and private to this application session. Its ownership identifier
-          is never displayed.
+          Uploaded captures are private to this application session and expire after inactivity.
         </p>
+
+        {(sessionAnalyses.length > 0 || action !== "create") && (
+          <fieldset className="capture-action-picker" disabled={busy || operationActive}>
+            <legend>Capture action</legend>
+            {Object.entries(CAPTURE_ACTIONS).map(([value, caption]) => (
+              <label key={value}>
+                <input
+                  ref={value === "create" ? createActionRef : undefined}
+                  name="capture-action"
+                  type="radio"
+                  value={value}
+                  checked={action === value}
+                  disabled={value !== "create" && sessionAnalyses.length === 0}
+                  onChange={() => chooseAction(value as CaptureAction)}
+                />
+                {caption}
+              </label>
+            ))}
+          </fieldset>
+        )}
+
+        {action !== "create" && (
+          <label className="capture-target">
+            {action === "replace" ? "Capture to replace" : "Capture to delete"}
+            <select value={target?.analysisId ?? ""} disabled={busy || operationActive}
+              onChange={(event) => chooseTarget(event.target.value)}>
+              <option value="">{sessionAnalyses.length > 0 ? "Choose a session capture" : "No session captures available"}</option>
+              {sessionAnalyses.map((analysis) => (
+                <option key={analysis.analysisId} value={analysis.analysisId}>
+                  {analysis.label === analysis.analysisId ? analysis.label : `${analysis.label} (${analysis.analysisId})`}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         <form
           className="capture-form"
+          hidden={action === "delete"}
           noValidate
           onSubmit={(event) => {
             event.preventDefault();
-            if (busy || operationActive) return;
+            if (busy || operationActive || action === "delete" || (action === "replace" && !replacement)) return;
             const errors: FieldErrors = {};
-            if (!ANALYSIS_ID_PATTERN.test(analysisId)) {
+            if (action === "create" && !ANALYSIS_ID_PATTERN.test(analysisId)) {
               errors.analysis_id =
                 "Use 1–64 lowercase letters, digits, dots, underscores or hyphens. The first and last characters must be letters or digits.";
+            } else if (action === "create" && sessionAnalyses.some((analysis) => analysis.analysisId === analysisId)) {
+              errors.analysis_id = DUPLICATE_ANALYSIS_ID;
             }
             if (!definitionsFile) {
               errors.definitions_file = "Choose a definitions export.";
@@ -236,8 +291,9 @@ export function CaptureManager({
             submitGeneration.current = generation;
             setMutation({ kind: "uploading" });
             void onUpload({
-              analysisId,
-              label: label || undefined,
+              analysisId: replacement?.analysisId ?? analysisId,
+              label: (replacement ? replacementLabel : label) || undefined,
+              uploadIntent: action,
               definitionsFile,
               queuesFile: queuesFile ?? undefined,
               exchangesFile: exchangesFile ?? undefined,
@@ -258,8 +314,8 @@ export function CaptureManager({
               });
           }}
         >
-          <div className="capture-form__grid">
-            <div>
+          <div className={action === "create" ? "capture-form__grid" : undefined}>
+            {action === "create" && <div>
               <label>
                 Analysis ID
                 <input
@@ -285,15 +341,16 @@ export function CaptureManager({
                   {fieldErrors.analysis_id}
                 </p>
               )}
-            </div>
+            </div>}
             <label>
               Display label (optional)
               <input
                 name="label"
-                value={label}
+                value={action === "replace" ? replacementLabel : label}
                 maxLength={120}
                 disabled={busy || operationActive}
-                onChange={(event) => setLabel(event.target.value)}
+                onChange={(event) => action === "replace"
+                  ? setReplacementLabel(event.target.value) : setLabel(event.target.value)}
               />
             </label>
           </div>
@@ -388,57 +445,35 @@ export function CaptureManager({
             />
             <span>Enter one host per line or separate hosts with commas.</span>
           </label>
-          <p className="capture-upload-intent" role="status">
-            {replacement ? (
-              <>
-                <strong>
-                  Replace session capture: {replacement.label} ({replacement.analysisId}).
-                </strong>{" "}
-                Changed effective inputs replace its topology and clear retained results. Identical
-                inputs refresh expiry and keep retained results.
-              </>
-            ) : (
-              "New session capture. Choose an existing session analysis ID to replace it."
-            )}
-          </p>
-          <button type="submit" className="primary-button" disabled={busy || operationActive}>
+          {action === "replace" && (
+            <p className="capture-upload-intent">
+              Changed files or host settings clear retained results. Identical inputs extend the capture’s expiry and keep its results.
+            </p>
+          )}
+          <button type="submit" className="primary-button" disabled={busy || operationActive || (action === "replace" && !replacement)}>
             {mutation.kind === "uploading"
               ? "Uploading and processing…"
-              : replacement
+              : action === "replace"
                 ? "Replace capture"
                 : "Upload capture"}
           </button>
         </form>
 
-        {selectedSession && (
-          <div className="capture-delete">
-            <div>
-              <strong>Delete selected session capture</strong>
-              <span>{selectedSession.label}</span>
+        {action === "delete" && target && (
+          <section className="capture-delete" aria-labelledby="capture-delete-title">
+            <h3 id="capture-delete-title">Delete {target.label}?</h3>
+            <p>This permanently removes the session capture and all of its retained results.</p>
+            <div className="capture-delete__actions">
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => {
+                chooseAction("create");
+                createActionRef.current?.focus();
+              }}>Cancel deletion</button>
+              <button type="button" className="danger-button" disabled={busy || operationActive}
+                onClick={() => confirmDelete(target)}>
+                {mutation.kind === "deleting" ? "Deleting…" : "Delete capture and results"}
+              </button>
             </div>
-            <button
-              type="button"
-              className="danger-button"
-              disabled={busy || operationActive}
-              onClick={() => {
-                const generation = submitGeneration.current + 1;
-                submitGeneration.current = generation;
-                setMutation({ kind: "deleting" });
-                void onDelete(selectedSession)
-                  .then(() => {
-                    if (generation !== submitGeneration.current) return;
-                    setMutation({ kind: "success", message: "Session capture deleted." });
-                    onClose();
-                  })
-                  .catch((error: unknown) => {
-                    if (generation !== submitGeneration.current) return;
-                    setMutation({ kind: "error", message: deleteErrorMessage(error) });
-                  });
-              }}
-            >
-              {mutation.kind === "deleting" ? "Deleting…" : "Delete capture"}
-            </button>
-          </div>
+          </section>
         )}
 
         {operationActive && (

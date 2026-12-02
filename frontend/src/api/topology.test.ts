@@ -573,6 +573,7 @@ describe("session capture API", () => {
     await uploadCapture({
       analysisId: "uploaded",
       label: "Uploaded",
+      uploadIntent: "create",
       definitionsFile,
       queuesFile,
       exchangesFile,
@@ -587,6 +588,7 @@ describe("session capture API", () => {
     const form = uploadOptions?.body as FormData;
     expect(form.get("analysis_id")).toBe("uploaded");
     expect(form.get("label")).toBe("Uploaded");
+    expect(form.get("upload_intent")).toBe("create");
     expect(form.get("definitions_file")).toBe(definitionsFile);
     expect(form.get("queues_file")).toBe(queuesFile);
     expect(form.get("exchanges_file")).toBe(exchangesFile);

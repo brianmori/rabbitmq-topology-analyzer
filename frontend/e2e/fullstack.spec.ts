@@ -45,6 +45,24 @@ function isApiResponse(response: Response, method: string, pathname: string): bo
   return response.request().method() === method && new URL(response.url()).pathname === pathname;
 }
 
+async function textContrast(locator: Locator): Promise<number> {
+  return locator.evaluate((element) => {
+    function luminance(color: string) {
+      const channels = color.match(/\d+/g)!.slice(0, 3).map((channel) => Number(channel) / 255);
+      return channels.map((channel) => channel <= 0.04045
+        ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+        .reduce((total, channel, index) => total + channel * [0.2126, 0.7152, 0.0722][index], 0);
+    }
+    let surface = element;
+    while (surface.parentElement && getComputedStyle(surface).backgroundColor === "rgba(0, 0, 0, 0)") {
+      surface = surface.parentElement;
+    }
+    const text = luminance(getComputedStyle(element).color);
+    const background = luminance(getComputedStyle(surface).backgroundColor);
+    return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+  });
+}
+
 function horizontalGraphCenterOffset(card: Element): number {
   const resource = card.getBoundingClientRect();
   const graph = card.closest(".topology-canvas")!.getBoundingClientRect();
@@ -66,6 +84,7 @@ test("compares offline captures and pages changes without switching the workbenc
   const open = page.getByRole("button", { name: "Compare captures", exact: true });
   await open.press("Enter");
   const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  await expect(dialog.getByLabel("Before definitions export")).toBeFocused();
   await dialog.getByLabel("Before definitions export").setInputFiles({
     name: "before.json", mimeType: "application/json", buffer: before,
   });
@@ -74,25 +93,72 @@ test("compares offline captures and pages changes without switching the workbenc
   });
   await dialog.getByRole("checkbox", { name: "Check a routing expectation" }).check();
   await dialog.getByLabel("Origin exchange").fill("publish");
-  await dialog.getByRole("button", { name: "Add expected queue" }).press("Enter");
+  await dialog.getByRole("button", { name: "Add queue", exact: true }).press("Enter");
+  await expect(dialog.getByLabel("Queue name")).toBeFocused();
   await dialog.getByLabel("Queue name").fill("B");
   await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
 
   const results = dialog.getByRole("region", { name: "Comparison results" });
   await expect(results.getByText("Before: satisfied", { exact: true })).toBeVisible();
   await expect(results.getByText("After: violated", { exact: true })).toBeVisible();
-  await expect(results.getByRole("listitem")).toContainText("Removed exchange “publish” in / → queue “B” in /");
-  await results.getByLabel("Change category").selectOption("queues");
-  await expect(results.getByRole("status")).toHaveText("Showing 1–20 of 21");
+  await expect(dialog.getByLabel("Before definitions export")).toBeHidden();
+  await expect(results.getByRole("listitem")).toContainText("Removed binding: exchange “publish” in / → queue “B” in /");
+  await results.getByLabel("Result category").selectOption("queues");
+  await expect(results.getByRole("status")).toHaveText("Rows 1–20 of 21");
   await results.getByRole("button", { name: "Next", exact: true }).press("Enter");
-  await expect(results.getByRole("status")).toHaveText("Showing 21–21 of 21");
+  await expect(results.getByRole("status")).toHaveText("Row 21 of 21");
   await expect(results.getByRole("listitem")).toContainText("added-20");
-  await results.getByLabel("Change category").selectOption("policy_selections");
-  await expect(results.getByText(/Before: observations not captured/)).toBeVisible();
+  await results.getByLabel("Result category").selectOption("policy_selections");
+  await expect(results.getByText(/Both captures: The queue and exchange observation files were omitted/)).toBeVisible();
+  await results.getByRole("listitem").last().scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeInViewport();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   await expect(open).toBeFocused();
   await expect(capture).toHaveValue("static:routing-fanout");
+});
+
+test("guides an analyst through missing capture inputs and cluster confirmation", async ({ page }) => {
+  const before = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"));
+  const after = JSON.parse(before.toString());
+  after.global_parameters = [];
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Compare captures", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  await dialog.getByLabel("Before definitions export").setInputFiles({
+    name: "before.json", mimeType: "application/json", buffer: before,
+  });
+  await dialog.getByLabel("After definitions export").setInputFiles({
+    name: "after.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(after)),
+  });
+  const submit = dialog.getByRole("button", { name: "Run comparison" });
+  const routing = dialog.getByRole("checkbox", { name: "Check a routing expectation" });
+  await routing.check();
+  await submit.click();
+  await expect(dialog.getByRole("alert")).toHaveText("Add at least one queue for this routing expectation.");
+  await expect(dialog.getByRole("button", { name: "Add queue", exact: true })).toBeFocused();
+  await routing.uncheck();
+
+  const beforeFields = dialog.getByRole("group", { name: "Before", exact: true });
+  await beforeFields.getByText("Optional observations and hosts", { exact: true }).click();
+  const queues = beforeFields.getByLabel("Before queue observations");
+  await queues.setInputFiles({ name: "queues.json", mimeType: "application/json", buffer: Buffer.from("[]") });
+  await submit.click();
+  await expect(dialog.getByRole("alert")).toHaveText("Add the other Before observation file or clear the selected one.");
+  await beforeFields.getByRole("button", { name: "Clear observation files" }).click();
+  await expect(queues).toHaveValue("");
+  await submit.click();
+
+  const confirmation = dialog.getByRole("checkbox", { name: "I confirm both captures came from the same cluster" });
+  await expect(dialog.getByRole("alert")).toContainText("At least one export is missing a broker cluster ID");
+  await expect(confirmation).toBeFocused();
+  await confirmation.press("Space");
+  await submit.click();
+  await expect(dialog.getByText("The comparison uses your same-cluster confirmation.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Edit inputs" }).click();
+  await expect(dialog.getByLabel("Before definitions export")).toHaveValue(/before\.json$/);
+  await expect(dialog.getByLabel("After definitions export")).toHaveValue(/after\.json$/);
 });
 
 test("reviews quorum placement and evaluates simultaneous broker loss", async ({ page }) => {
@@ -296,6 +362,7 @@ test("searches queue limits and shows the evidence available in each capture", a
 });
 
 test("inspects policy declarations and broker selections independently", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto("/");
   const capture = page.getByRole("combobox", { name: "Capture" });
   await capture.selectOption("static:policy-inventory");
@@ -311,6 +378,7 @@ test("inspects policy declarations and broker selections independently", async (
   const allObservations = selections.getByRole("button", { name: "View all resource observations" });
   const selectPolicy = (label: string) => declarations.getByRole("button", { name: label, exact: true });
 
+  expect(await textContrast(allObservations)).toBeGreaterThanOrEqual(4.5);
   await allObservations.click();
   await expect(rows.filter({ hasText: "Queue events-null · vhost /east" })).toHaveText([
     /Regular policy · No policy selected \(observed\)/,
@@ -318,9 +386,15 @@ test("inspects policy declarations and broker selections independently", async (
   ]);
   await expect(declarations.getByRole("list")).toHaveCount(0);
 
-  await declarations.getByRole("button", { name: "Load policies" }).click();
+  await declarations.getByRole("button", { name: "Load policies" }).press("Enter");
   await expect(declarations.getByRole("listitem")).toHaveCount(4);
-  await expect(declarations.getByText("^events", { exact: true }).first()).toBeVisible();
+  await expect(declarations.getByRole("status")).toBeFocused();
+  const pattern = declarations.getByText("^events", { exact: true }).first();
+  await expect(pattern).toBeVisible();
+  expect(await pattern.evaluate((code) => {
+    const label = code.closest("dd")?.previousElementSibling;
+    return label?.tagName === "DT" && label.getBoundingClientRect().bottom <= code.getBoundingClientRect().top;
+  })).toBe(true);
   await expect(declarations.getByText("opaque-policy-value")).toHaveCount(0);
 
   await selectPolicy("Regular policy shared · vhost /east").press("Enter");
@@ -404,8 +478,8 @@ test("traces the captured shovel path and reveals its other inputs one hop at a 
     bindings: [binding("fanout", "Destination one"), binding("fanout", "Destination two"),
       binding("other exchange", "Destination one")],
   };
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill("e2e-trace");
   await dialog.getByLabel("Definitions export").setInputFiles({
     name: "trace.definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(definitions)),
@@ -615,8 +689,8 @@ test("inspects direct references and traces other inputs on a missing endpoint",
     parameters: [],
     policies: [],
   };
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill("e2e-missing-trace");
   await dialog.getByLabel("Definitions export").setInputFiles({
     name: "missing-trace.definitions.json",
@@ -637,7 +711,9 @@ test("inspects direct references and traces other inputs on a missing endpoint",
   await missing.click();
   await expect(controls).toHaveCount(0);
   const inspection = page.getByRole("tabpanel", { name: "Inspection" });
-  await inspection.getByRole("button", { name: "Direct references" }).click();
+  const directReferences = inspection.getByRole("button", { name: "Direct references" });
+  expect(await textContrast(directReferences)).toBeGreaterThanOrEqual(4.5);
+  await directReferences.click();
   const references = inspection.getByRole("list", { name: "Captured direct references" });
   await expect(references.getByText("Dead-letter exchange")).toBeVisible();
   await expect(references.getByText("Alternate exchange")).toBeVisible();
@@ -681,8 +757,8 @@ test("navigates topology findings to exact parallel edges and shows shovel evide
     } }],
     policies: [],
   };
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill("e2e-findings");
   await dialog.getByLabel("Definitions export").setInputFiles({
     name: "findings.definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(capture)),
@@ -697,9 +773,12 @@ test("navigates topology findings to exact parallel edges and shows shovel evide
   await page.getByRole("button", { name: "Review topology findings" }).click();
   const panel = page.getByRole("tabpanel", { name: "Topology findings" });
   const findingsResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology/findings"));
-  await panel.getByRole("button", { name: "Load findings" }).click();
+  const loadFindings = panel.getByRole("button", { name: "Load findings" });
+  expect(await textContrast(loadFindings)).toBeGreaterThanOrEqual(4.5);
+  await loadFindings.press("Enter");
   const findings: TopologyFindingsPage = await (await findingsResponse).json();
   expect(findings.snapshotRevision).toBe(graph.snapshotRevision);
+  await expect(panel.getByRole("status")).toBeFocused();
   await expect(panel.getByText("The default exchange can still route messages to this queue by name.")).toBeVisible();
 
   const category = panel.getByRole("combobox", { name: "Finding category" });
@@ -932,8 +1011,8 @@ test("serves the production app through FastAPI and completes a real SDK workflo
   });
   await expect(page.getByRole("button", { name: "Inspect queue loop-q, vhost /" })).toBeVisible();
 
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill("e2e-session-cycle");
   await dialog.getByLabel("Display label (optional)").fill("E2E session cycle");
   await dialog.getByLabel("Definitions export").setInputFiles(cyclicDefinitions);
@@ -994,12 +1073,13 @@ test("serves the production app through FastAPI and completes a real SDK workflo
 test("replaces a capture at the five-slot limit and uploads again after deletion", async ({ page }) => {
   await page.goto("/");
   const picker = page.getByRole("combobox", { name: "Capture" });
-  const open = page.getByRole("button", { name: "Upload capture" });
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  const open = page.getByRole("button", { name: "Manage captures" });
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   const id = dialog.getByLabel("Analysis ID");
   const definitions = dialog.getByLabel("Definitions export");
   const close = dialog.getByRole("button", { name: "Close" });
   const sessionOptions = picker.locator('option[value^="session:"]');
+  expect(await textContrast(open)).toBeGreaterThanOrEqual(4.5);
 
   async function submit(action: "Upload capture" | "Replace capture", status: number) {
     const response = page.waitForResponse((candidate) =>
@@ -1026,7 +1106,9 @@ test("replaces a capture at the five-slot limit and uploads again after deletion
 
   await picker.selectOption("session:quota-1");
   await open.click();
-  await expect(id).toHaveValue("quota-1");
+  await expect(id).toHaveValue("");
+  await dialog.getByRole("radio", { name: "Replace a capture" }).check();
+  await expect(dialog.getByLabel("Capture to replace")).toHaveValue("quota-1");
   await definitions.setInputFiles(resolve(import.meta.dirname, "fixtures/shovel3.definitions.json"));
   const replaced = await submit("Replace capture", 200);
   expect(await replaced.json()).toMatchObject({ replaced: true, analysis: { analysisId: "quota-1" } });
@@ -1036,7 +1118,15 @@ test("replaces a capture at the five-slot limit and uploads again after deletion
 
   await picker.selectOption("session:quota-2");
   await open.click();
-  await dialog.getByRole("button", { name: "Delete capture" }).click();
+  await dialog.getByRole("radio", { name: "Delete a capture" }).check();
+  await expect(dialog.getByRole("heading", { name: "Delete quota-2?" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel deletion" }).press("Enter");
+  await expect(dialog.getByRole("radio", { name: "Upload a new capture" })).toBeFocused();
+  await close.click();
+  await expect(sessionOptions).toHaveCount(5);
+  await open.click();
+  await dialog.getByRole("radio", { name: "Delete a capture" }).check();
+  await dialog.getByRole("button", { name: "Delete capture and results" }).press("Enter");
   await expect(dialog).toBeHidden();
   await expect(sessionOptions).toHaveCount(4);
   await expect(picker.locator('option[value="session:quota-2"]')).toHaveCount(0);
@@ -1060,8 +1150,8 @@ test("explores a large upload without mounting the entire graph", async ({ page 
   capture.bindings.push({ ...capture.bindings[0], routing_key: "loop-second" });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill("large-layout");
   await dialog.getByLabel("Definitions export").setInputFiles({
     name: "large-layout.definitions.json",
@@ -1283,9 +1373,9 @@ async function expectSeparateChannels(page: Page) {
 test("routes real SDK loops around every resource and the vhost title in exploration, SCC and cycle views", async ({ page }, testInfo) => {
   test.setTimeout(60_000);
   await page.goto("/");
-  await expect(page.getByRole("button", { name: "Upload capture" })).toBeVisible();
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await expect(page.getByRole("button", { name: "Manage captures" })).toBeVisible();
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill("e2e-routing-loops");
   await dialog.getByLabel("Definitions export").setInputFiles(resolve(import.meta.dirname, "fixtures/loops.definitions.json"));
   await dialog.getByRole("button", { name: "Upload capture" }).click();
@@ -1328,8 +1418,8 @@ test("searches message-loop candidates and focuses exact SDK cycle paths", async
     loops[section].push(...shovels[section]);
   }
   await page.goto("/");
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill("e2e-candidates");
   await dialog.getByLabel("Definitions export").setInputFiles({
     name: "candidates.definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(loops)),
@@ -1340,8 +1430,18 @@ test("searches message-loop candidates and focuses exact SDK cycle paths", async
   await layoutReady(page);
 
   const startsCycle = (response: Response) => isApiResponse(response, "POST", "/api/cycle-runs");
+  const sidebar = page.getByRole("complementary", { name: "Topology exploration controls" });
+  await sidebar.getByRole("button", { name: "Open cycles", exact: true }).click();
+  const limitLabel = "Single-vhost cycle limit";
+  const sidebarLimit = sidebar.getByRole("spinbutton", { name: limitLabel });
+  const drawerLimit = page.getByRole("tabpanel", { name: "Cycles" }).getByRole("spinbutton", { name: limitLabel });
+  for (const limit of [sidebarLimit, drawerLimit]) {
+    await expect(limit).toHaveAccessibleDescription(/One shared limit counts single-vhost cycles across the capture/);
+  }
+  await sidebarLimit.fill("21");
+  await expect(drawerLimit).toHaveValue("21");
   const structuralStart = page.waitForResponse(startsCycle);
-  await page.getByRole("button", { name: "Run structural cycles" }).click();
+  await sidebar.getByRole("button", { name: "Run structural cycles" }).click();
   const structural: CycleRunResponse = await (await structuralStart).json();
   const summaries = page.locator(".cycle-summary-row");
   await expect(summaries.filter({ hasText: "alternate.a" })).toBeVisible();
@@ -1402,8 +1502,8 @@ test("explains focused scope and restores exploration while retaining real SDK r
   await expect(page.getByText(/No vhosts selected/)).toBeVisible();
   expect(topologyRequests).toBe(1);
 
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill("e2e-scope-shovel");
   await dialog.getByLabel("Definitions export").setInputFiles(resolve(import.meta.dirname, "fixtures/shovel3.definitions.json"));
   await dialog.getByRole("button", { name: "Upload capture" }).click();
@@ -1442,7 +1542,7 @@ test("explains focused scope and restores exploration while retaining real SDK r
   await expect(shovelEdge).toHaveCSS("opacity", "1");
   const edgeId = await shovelEdge.getAttribute("data-edge-id");
   await shovelEdge.click();
-  await page.getByRole("button", { name: /^Details: relationship/ }).click();
+  await page.getByRole("button", { name: /^View details for relationship/ }).click();
   const details = page.getByRole("region", { name: "Relationship details" });
   await expect(details.locator(".relationship-summary")).toHaveText("shovel shovel3.ab in vhost topology-demo.control → exchange shovel3.in in vhost topology-demo.region-b");
   await expect(details.locator(".relationship-summary")).toBeInViewport();
@@ -1548,8 +1648,8 @@ for (const motion of ["reduce", "no-preference"] as const) {
     const capture = JSON.parse(await readFile(resolve(import.meta.dirname, "fixtures/loops.definitions.json"), "utf8"));
     capture.bindings.push({ ...capture.bindings[0], routing_key: "parallel" });
     await page.goto("/");
-    await page.getByRole("button", { name: "Upload capture" }).click();
-    const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+    await page.getByRole("button", { name: "Manage captures" }).click();
+    const dialog = page.getByRole("dialog", { name: "Manage captures" });
     await dialog.getByLabel("Analysis ID").fill("e2e-parallel-inspection");
     await dialog.getByLabel("Definitions export").setInputFiles({
       name: "loops.parallel.definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(capture)),
@@ -1601,8 +1701,8 @@ for (const motion of ["reduce", "no-preference"] as const) {
 test("gives the real SDK three-region shovel cycle separate channels and container clearance", async ({ page }, testInfo) => {
   test.setTimeout(60_000);
   await page.goto("/");
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
   await dialog.getByLabel("Analysis ID").fill("e2e-shovel-three");
   await dialog.getByLabel("Definitions export").setInputFiles(resolve(import.meta.dirname, "fixtures/shovel3.definitions.json"));

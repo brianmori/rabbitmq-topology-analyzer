@@ -11,17 +11,22 @@ export interface ComparisonExpectation {
 export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
   | "regular_policies" | "operator_policies" | "bindings" | "policy_selections";
 
+export type ComparisonGap = "outside_shared_scope" | "definitions_not_captured" | "vhosts_not_captured"
+  | "queues_not_captured" | "exchanges_not_captured" | "parameters_not_captured" | "policies_not_captured"
+  | "bindings_not_captured" | "binding_arguments_unavailable" | "ambiguous_declaration"
+  | "observations_not_captured" | "observation_scope_incomplete";
+
 export interface ComparisonCategorySummary {
   category: ComparisonCategory;
   count: number;
   indeterminate: boolean;
-  beforeGaps: ReadonlyArray<string>;
-  afterGaps: ReadonlyArray<string>;
+  beforeGaps: ReadonlyArray<ComparisonGap>;
+  afterGaps: ReadonlyArray<ComparisonGap>;
 }
 
 export interface ComparisonRoutingOutcome {
   verdict: RoutingResult["verdict"];
-  gaps: ReadonlyArray<string>;
+  gaps: ReadonlyArray<ComparisonGap>;
   originStatus: RoutingResult["originStatus"] | null;
   openBranch: boolean | null;
   uncertainties: ReadonlyArray<RoutingUncertainty>;

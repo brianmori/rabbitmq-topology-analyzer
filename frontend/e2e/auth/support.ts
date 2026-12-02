@@ -128,8 +128,8 @@ export async function upload(
   page: Page,
   analysisId: string,
 ): Promise<{ snapshotRevision: string }> {
-  await page.getByRole("button", { name: "Upload capture" }).click();
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await dialog.getByLabel("Analysis ID").fill(analysisId);
   await dialog.getByLabel("Definitions export").setInputFiles(definitions);
   const response = page.waitForResponse((value) =>

@@ -167,7 +167,7 @@ function cycleRunStatusText(
     const scope = `${result.crossVhostCount} cycle${result.crossVhostCount === 1 ? " spans" : "s span"} multiple vhosts.`;
     return `${count} ${scope}${result.truncated ? ` Single-vhost results were limited to ${result.maxCycles}.` : ""}`;
   }
-  return `${count}${result.truncated ? ` Results were truncated at maxCycles=${result.maxCycles}.` : ""}`;
+  return `${count}${result.truncated ? ` Results were truncated at the limit of ${result.maxCycles}.` : ""}`;
 }
 
 function cyclePageStatusText(
@@ -446,7 +446,7 @@ export function TopologyExplorer({
   );
   const parsedMaxCycles = nonNegativeInteger(cycleMaxCycles);
   const cycleMaxCyclesError =
-    parsedMaxCycles === null ? "Maximum cycles must be a non-negative integer." : null;
+    parsedMaxCycles === null ? "Enter a whole number of 0 or more for the single-vhost cycle limit." : null;
   const parsedCandidateMaxCycles = nonNegativeInteger(candidateMaxCycles);
   const candidateMode = cycleMode === "message_loop_candidates";
   const parsedMinLength = optionalPositiveInteger(cycleMinLength);
@@ -1537,6 +1537,14 @@ export function TopologyExplorer({
 
   return (
     <>
+      <nav aria-label="Workbench shortcuts" className="workbench-shortcuts">
+        <button type="button" className="secondary-button" onClick={() => focusGraph(false)}>
+          Skip to graph
+        </button>
+        <button type="button" className="secondary-button" onClick={() => openDrawer(drawerTab)}>
+          Skip to results and inspection
+        </button>
+      </nav>
       <div className="workbench-main">
         <details
           ref={controlsDisclosureRef}
@@ -1622,8 +1630,13 @@ export function TopologyExplorer({
         </details>
         <main className="canvas-region">
           <nav className="graph-toolbar" aria-label="Graph inspection and results">
-            <button ref={graphEntryRef} type="button" onClick={() => openDrawer("Inspection")}>
-              {inspectionLabel ? `Details: ${inspectionLabel}` : "Open inspection"}
+            <button
+              ref={graphEntryRef}
+              className={inspectionLabel ? "graph-toolbar__selection" : undefined}
+              type="button"
+              onClick={() => openDrawer("Inspection")}
+            >
+              {inspectionLabel ? `View details for ${inspectionLabel}` : "Open inspection"}
             </button>
             <button type="button" onClick={() => openDrawer("Components")}>
               Components{completedSccRun?.result ? ` (${sccComponents.length})` : ""}
@@ -1631,8 +1644,11 @@ export function TopologyExplorer({
             <button type="button" onClick={() => openDrawer("Cycles")}>
               Cycles{completedCycleRun?.result ? ` (${completedCycleRun.result.cycleCount})` : ""}
             </button>
-            <span className="graph-keyboard-hint">From drawing: Esc to details controls</span>
+            <span className="graph-keyboard-hint">Press Esc in the drawing to reach these controls.</span>
           </nav>
+          <span className="visually-hidden" role="status">
+            {inspectionLabel && `Selected ${inspectionLabel}. View details above the drawing.`}
+          </span>
           <section className="graph-mode" aria-label="Graph presentation">
             <strong>{graphMode}</strong>
             {revealedNodes.length > 0 && (
@@ -1859,7 +1875,7 @@ export function TopologyExplorer({
                       busy: computeRunActive,
                       limit: candidateMode ? candidateMaxCycles : cycleMaxCycles,
                       limitError: candidateMode
-                        ? (parsedCandidateMaxCycles === null ? "Candidate limit must be a non-negative integer." : null)
+                        ? (parsedCandidateMaxCycles === null ? "Enter a whole number of 0 or more for the candidate limit." : null)
                         : cycleMaxCyclesError,
                       unbounded: (candidateMode ? parsedCandidateMaxCycles : parsedMaxCycles) === 0,
                       cancelling: cycleCancelling,

@@ -865,20 +865,58 @@ describe("TopologyExplorer", () => {
     const { rerender } = render(<TopologyExplorer access={accessFixture} topology={topologyFixture}
       resetGeneration={0} onSnapshotUnavailable={unavailable} />);
     await user.click(screen.getByRole("tab", { name: "Topology findings" }));
-    await user.click(screen.getByRole("button", { name: "Load findings" }));
-    expect(screen.getByText("Loading topology findings…")).toBeVisible();
+    screen.getByRole("button", { name: "Load findings" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByText("Loading topology findings…")).toHaveFocus();
     rerender(<TopologyExplorer access={accessFixture} topology={next}
       resetGeneration={0} onSnapshotUnavailable={unavailable} />);
     expect(lookup.mock.calls[0][2].aborted).toBe(true);
 
     await user.click(screen.getByRole("button", { name: "Load findings" }));
-    expect(await screen.findByText("No findings match these filters.")).toBeVisible();
+    expect(await screen.findByText("No findings match these filters.")).toHaveFocus();
     await act(async () => pending.resolve({ ...page, snapshotRevision: topologyFixture.snapshotRevision,
       total: 1, items: [{ kind: "queue_without_declared_ingress", nodeId: "n1.orders-queue" }],
     }));
     expect(screen.getByText("No findings match these filters.")).toBeVisible();
     expect(screen.queryByRole("list", { name: "Topology findings" })).not.toBeInTheDocument();
     expect(unavailable).not.toHaveBeenCalled();
+  });
+
+  it("keeps keyboard focus on findings feedback and the final page control", async () => {
+    const user = userEvent.setup();
+    const panelName = "Topology findings";
+    const pendingPage = deferred<TopologyFindingsPage>();
+    const page = { snapshotRevision: topologyFixture.snapshotRevision, limit: 1, total: 2 };
+    const lookup = vi.spyOn(topologyApi, "fetchTopologyFindings")
+      .mockRejectedValueOnce(new Error("Unavailable"))
+      .mockResolvedValueOnce({ ...page, offset: 0, items: [
+        { kind: "queue_without_declared_ingress", nodeId: "n1.orders-queue" },
+      ] })
+      .mockReturnValueOnce(pendingPage.promise);
+    render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
+    await user.click(screen.getByRole("tab", { name: panelName }));
+    const panel = within(screen.getByRole("tabpanel", { name: panelName }));
+    panel.getByRole("button", { name: "Load findings" }).focus();
+    await user.keyboard("{Enter}");
+    expect(await panel.findByText("Topology findings could not be loaded.")).toHaveFocus();
+
+    await user.tab();
+    expect(panel.getByRole("button", { name: "Retry loading findings" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await panel.findByText("Findings 1–1 of 2")).toHaveFocus();
+
+    const next = panel.getByRole("button", { name: "Next page" });
+    next.focus();
+    await user.keyboard("{Enter}");
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    await act(async () => pendingPage.resolve({ ...page, offset: 1, items: [
+      { kind: "exchange_without_outgoing_route", nodeId: "n1.orders-exchange" },
+    ] }));
+    expect(panel.getByText("Findings 2–2 of 2")).toBeVisible();
+    expect(next).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(lookup).toHaveBeenCalledTimes(3);
   });
 
   it("distinguishes an empty reference list from an unknown resource", async () => {
@@ -1031,7 +1069,7 @@ describe("TopologyExplorer", () => {
     render(
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
-    const maxCycles = screen.getByRole("spinbutton", { name: "Single-vhost cycle limit" });
+    const maxCycles = resultRegion("Structural cycles").getByRole("spinbutton", { name: "Single-vhost cycle limit" });
     expect(maxCycles).toHaveValue(0);
     expect(maxCycles).toBeDisabled();
     expect(screen.getByLabelText("Structural-cycle operation status")).toHaveTextContent(
@@ -1263,7 +1301,7 @@ describe("TopologyExplorer", () => {
 
     await user.clear(maxCycles);
 
-    expect(screen.getByText("Maximum cycles must be a non-negative integer.")).toBeVisible();
+    expect(screen.getByText("Enter a whole number of 0 or more for the single-vhost cycle limit.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Run structural cycles" })).toHaveAttribute("aria-disabled", "true");
   });
 
@@ -1579,7 +1617,7 @@ describe("TopologyExplorer", () => {
     const status = screen.getByRole("status", { name: "Structural-cycle operation status" });
     await waitFor(() => {
       expect(status).toHaveTextContent("2 structural cycles found");
-      expect(status).toHaveTextContent("Results were truncated at maxCycles=2");
+      expect(status).toHaveTextContent("Results were truncated at the limit of 2.");
     });
     expect(
       screen.getAllByRole("status", { name: "Structural-cycle operation status" }),
@@ -1613,7 +1651,7 @@ describe("TopologyExplorer", () => {
     expect(
       await resultRegion("Structural cycles").findByText(/2 structural cycles found/),
     ).toBeVisible();
-    expect(screen.getByRole("spinbutton", { name: "Single-vhost cycle limit" })).toHaveValue(2);
+    expect(resultRegion("Structural cycles").getByRole("spinbutton", { name: "Single-vhost cycle limit" })).toHaveValue(2);
     expect(fetchRun).toHaveBeenCalledWith(
       succeededCycleRunFixture.runId,
       topologyFixture.snapshotRevision,
@@ -1658,7 +1696,7 @@ describe("TopologyExplorer", () => {
     expect(screen.getByRole("button", { name: "Results & inspection" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("tab", { name: "Inspection" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("region", { name: "Resource details" })).toHaveTextContent("Orders.Process");
-    expect(screen.getByRole("button", { name: "Details: queue Orders.Process, vhost /orders" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "View details for queue Orders.Process, vhost /orders" })).toBeVisible();
   });
 
   it("disambiguates search choices by wire ID and clears a choice removed by visibility", async () => {
@@ -1671,8 +1709,8 @@ describe("TopologyExplorer", () => {
     const search = screen.getByRole("searchbox", { name: "Resource name" });
     await user.type(search, "ORDERS.PROCESS");
     expect(screen.getByText("2 visible matches")).toBeVisible();
-    await user.tab();
     const choices = screen.getByRole("group", { name: "Visible resource matches" });
+    await user.keyboard("{ArrowDown}");
     expect(within(choices).getByRole("button", { name: "queue Orders.Process, vhost /orders" })).toHaveFocus();
     await user.keyboard("{End}{Enter}");
     let details = within(screen.getByRole("region", { name: "Resource details" }));
@@ -1681,6 +1719,10 @@ describe("TopologyExplorer", () => {
     await user.keyboard("{Home}{Enter}");
     details = within(screen.getByRole("region", { name: "Resource details" }));
     expect(details.getByText("/orders", { exact: true })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(search).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(within(choices).getByRole("button", { name: "queue Orders.Process, vhost /other" })).toHaveFocus();
     await user.click(within(screen.getByRole("group", { name: "Vhost scope" })).getByRole("checkbox", { name: "/orders" }));
     expect(within(choices).queryByRole("button", { pressed: true })).not.toBeInTheDocument();
     expect(screen.getByText("1 visible match")).toBeVisible();

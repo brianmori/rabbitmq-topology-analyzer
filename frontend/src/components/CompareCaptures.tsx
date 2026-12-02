@@ -11,27 +11,52 @@ type CaptureSide = "before" | "after";
 
 function CaptureFields({ side, onDefinitionsChange }: { side: CaptureSide; onDefinitionsChange: () => void }) {
   const title = side === "before" ? "Before" : "After";
+  const queues = useRef<HTMLInputElement>(null);
+  const exchanges = useRef<HTMLInputElement>(null);
+  const [hasObservations, setHasObservations] = useState(false);
+  const observationsTitle = useRef<HTMLElement>(null);
+
+  function updateObservations() {
+    setHasObservations(Boolean(queues.current?.files?.length || exchanges.current?.files?.length));
+  }
+
   return <fieldset className="comparison-fields">
     <legend>{title}</legend>
     <label>
-      Definitions export
+      Definitions export (required)
       <input aria-label={`${title} definitions export`} name={`${side}-definitions`} type="file"
         accept="application/json,.json" required onChange={onDefinitionsChange} />
     </label>
-    <p className="field-hint">Supply both observation exports together, if available.</p>
-    <label>
-      Queue observations
-      <input aria-label={`${title} queue observations`} name={`${side}-queues`} type="file" accept="application/json,.json" />
-    </label>
-    <label>
-      Exchange observations
-      <input aria-label={`${title} exchange observations`} name={`${side}-exchanges`} type="file" accept="application/json,.json" />
-    </label>
-    <label>
-      Local AMQP hosts (optional)
-      <textarea aria-label={`${title} local AMQP hosts`} name={`${side}-hosts`} rows={2} />
-      <span>Separate hosts with newlines or commas.</span>
-    </label>
+    <details className="comparison-evidence">
+      <summary ref={observationsTitle}>Optional observations and hosts</summary>
+      <div className="comparison-evidence__fields">
+        <p className="field-hint" id={`${side}-observations-hint`}>
+          Add both observation exports from this capture to compare which policies RabbitMQ selected.
+        </p>
+        <label>
+          Queue observations
+          <input ref={queues} aria-label={`${title} queue observations`} aria-describedby={`${side}-observations-hint`}
+            name={`${side}-queues`} type="file" accept="application/json,.json" onChange={updateObservations} />
+        </label>
+        <label>
+          Exchange observations
+          <input ref={exchanges} aria-label={`${title} exchange observations`} aria-describedby={`${side}-observations-hint`}
+            name={`${side}-exchanges`} type="file" accept="application/json,.json" onChange={updateObservations} />
+        </label>
+        {hasObservations && <button type="button" className="text-button" onClick={() => {
+          if (queues.current) queues.current.value = "";
+          if (exchanges.current) exchanges.current.value = "";
+          setHasObservations(false);
+          observationsTitle.current?.focus();
+        }}>Clear observation files</button>}
+        <label>
+          Local AMQP hosts
+          <textarea aria-label={`${title} local AMQP hosts`} aria-describedby={`${side}-hosts-hint`}
+            name={`${side}-hosts`} rows={2} />
+          <span id={`${side}-hosts-hint`}>Hostnames RabbitMQ uses for local shovel connections. Separate with commas or new lines.</span>
+        </label>
+      </div>
+    </details>
   </fieldset>;
 }
 
@@ -45,7 +70,9 @@ function captureFiles(form: FormData, side: CaptureSide): CaptureFiles {
   const exchangesFile = file("exchanges");
   const label = side === "before" ? "Before" : "After";
   if (!definitionsFile) throw new Error(`Select the ${label} definitions file.`);
-  if (Boolean(queuesFile) !== Boolean(exchangesFile)) throw new Error(`Select both ${label} observation files.`);
+  if (Boolean(queuesFile) !== Boolean(exchangesFile)) {
+    throw new Error(`Add the other ${label} observation file or clear the selected one.`);
+  }
   const inClusterAmqpHosts = String(form.get(`${side}-hosts`) ?? "").split(/[\n,]/).map((host) => host.trim()).filter(Boolean);
   return { definitionsFile, queuesFile, exchangesFile, inClusterAmqpHosts };
 }
@@ -54,24 +81,39 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
   const queueSequence = useRef(0);
+  const focusQueue = useRef<number | null>(null);
+  const addQueue = useRef<HTMLButtonElement>(null);
+  const confirmation = useRef<HTMLInputElement>(null);
+  const run = useRef<HTMLButtonElement>(null);
   const [queueRows, setQueueRows] = useState<ReadonlyArray<number>>([]);
   const [includeExpectation, setIncludeExpectation] = useState(false);
+  const [expectationKind, setExpectationKind] = useState<RoutingExpectation>("reaches_all");
   const [confirmSameCluster, setConfirmSameCluster] = useState(false);
   const [routingKey, setRoutingKey] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; needsConfirmation?: boolean } | null>(null);
   const [result, setResult] = useState<{ report: CaptureComparison; expectation: ComparisonExpectation | null } | null>(null);
+  const [editingInputs, setEditingInputs] = useState(false);
+  const showForm = !result || editingInputs;
+  const requiresQueue = expectationKind === "reaches_all" || expectationKind === "reaches_any";
 
   useEffect(() => {
     const element = dialog.current;
     const opener = document.activeElement;
     element?.showModal();
+    element?.querySelector<HTMLInputElement>('input[name="before-definitions"]')?.focus();
     return () => {
       request.current?.abort();
       element?.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, []);
+
+  useEffect(() => {
+    if (focusQueue.current === null) return;
+    dialog.current?.querySelector<HTMLInputElement>(`input[name="queue-name-${focusQueue.current}"]`)?.focus();
+    focusQueue.current = null;
+  }, [queueRows]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -84,14 +126,19 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
       before = captureFiles(form, "before");
       after = captureFiles(form, "after");
     } catch (validationError) {
-      setError(validationError instanceof Error ? validationError.message : "Select both captures.");
+      setError({ message: validationError instanceof Error ? validationError.message : "Select both captures." });
+      return;
+    }
+    if (includeExpectation && requiresQueue && queueRows.length === 0) {
+      setError({ message: "Add at least one queue for this routing expectation." });
+      addQueue.current?.focus();
       return;
     }
     const expectation: ComparisonExpectation | null = includeExpectation ? {
       originVhost: String(form.get("origin-vhost")),
       originExchange: String(form.get("origin-exchange")),
       routingKey,
-      expectation: form.get("expectation") as RoutingExpectation,
+      expectation: expectationKind,
       queues: queueRows.map((row) => ({
         vhost: String(form.get(`queue-vhost-${row}`)), name: String(form.get(`queue-name-${row}`)),
       })),
@@ -102,10 +149,27 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
     setResult(null);
     try {
       const report = await compareCaptures(before, after, confirmSameCluster, expectation, controller.signal);
-      if (!controller.signal.aborted) setResult({ report, expectation });
+      if (!controller.signal.aborted) {
+        setEditingInputs(false);
+        setResult({ report, expectation });
+      }
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof ApiError
-        ? failure.message : "The capture comparison could not be completed.");
+      if (!controller.signal.aborted) {
+        if (failure instanceof ApiError && failure.code === "comparison_confirmation_required") {
+          setError({
+            message: "At least one export is missing a broker cluster ID. Confirm both captures came from the same cluster, then run the comparison again.",
+            needsConfirmation: true,
+          });
+          requestAnimationFrame(() => confirmation.current?.focus());
+        } else if (failure instanceof ApiError && failure.code === "comparison_cluster_conflict") {
+          setError({ message: "The captures report conflicting broker cluster IDs. Choose two exports from the same cluster." });
+        } else if (failure instanceof ApiError && failure.code === "analysis_capacity_unavailable") {
+          setError({ message: "All analysis workers are busy. Your files are still selected. Try again in a moment." });
+        } else {
+          setError({ message: failure instanceof ApiError && failure.message !== failure.code
+            ? failure.message : "Couldn’t compare the captures. Try again." });
+        }
+      }
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -118,56 +182,79 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
     request.current?.abort();
     request.current = null;
     setPending(false);
+    requestAnimationFrame(() => run.current?.focus());
   }
 
   return <dialog ref={dialog} className="capture-dialog comparison-dialog" aria-labelledby="compare-captures-title"
     onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <header className="capture-dialog__heading">
       <h2 id="compare-captures-title">Compare captures</h2>
-      <button type="button" className="secondary-button" onClick={onClose}>Close</button>
+      <div className="comparison-actions">
+        {result && <button type="button" className="secondary-button" aria-expanded={showForm} aria-controls="comparison-form"
+          onClick={() => setEditingInputs(!editingInputs)}>{showForm ? "Hide inputs" : "Edit inputs"}</button>}
+        <button type="button" className="secondary-button" onClick={onClose}>Close</button>
+      </div>
     </header>
-    <p className="capture-dialog__notice">Compare two offline exports from the same RabbitMQ cluster.</p>
-    <form className="capture-form" onSubmit={(event) => void submit(event)}>
+    <form id="comparison-form" className="capture-form" hidden={!showForm} onSubmit={(event) => void submit(event)}>
+      <p className="comparison-intro">Choose the earlier and later exports from the same RabbitMQ cluster.</p>
       <fieldset className="comparison-inputs" disabled={pending} aria-label="Capture comparison inputs">
         <div className="comparison-columns">
           <CaptureFields side="before" onDefinitionsChange={() => setConfirmSameCluster(false)} />
           <CaptureFields side="after" onDefinitionsChange={() => setConfirmSameCluster(false)} />
         </div>
-        <label className="comparison-check">
-          <input type="checkbox" checked={confirmSameCluster} onChange={(event) => setConfirmSameCluster(event.target.checked)} />
-          Confirm these captures came from the same cluster if a broker cluster ID is missing
-        </label>
+        <div className="comparison-check-group">
+          <label className="comparison-check">
+            <input ref={confirmation} type="checkbox" checked={confirmSameCluster}
+              aria-describedby={error?.needsConfirmation ? "comparison-confirm-error" : "comparison-confirm-hint"}
+              onChange={(event) => setConfirmSameCluster(event.target.checked)} />
+            I confirm both captures came from the same cluster
+          </label>
+          {error?.needsConfirmation
+            ? <p role="alert" id="comparison-confirm-error" className="capture-dialog__error">{error.message}</p>
+            : <p className="field-hint" id="comparison-confirm-hint">Required only if either export is missing a broker cluster ID.</p>}
+        </div>
         <label className="comparison-check">
           <input type="checkbox" checked={includeExpectation} onChange={(event) => setIncludeExpectation(event.target.checked)} />
           Check a routing expectation
         </label>
-        {includeExpectation && <fieldset className="comparison-fields">
+        <fieldset className="comparison-fields" disabled={!includeExpectation} hidden={!includeExpectation}>
           <legend>Routing expectation</legend>
+          <p className="field-hint">Use the exact virtual host, exchange, and queue names from your captures.</p>
           <div className="comparison-columns">
             <label>Origin virtual host<input name="origin-vhost" defaultValue="/" /></label>
             <label>Origin exchange<input name="origin-exchange" /><span>Leave blank for the default exchange.</span></label>
           </div>
-          <RoutingKeyField value={routingKey} onChange={setRoutingKey} />
-          <label>Expectation<select name="expectation">
-            {Object.entries(ROUTING_EXPECTATIONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select></label>
+          <div className="comparison-columns">
+            <div className="comparison-key-fields"><RoutingKeyField value={routingKey} onChange={setRoutingKey} /></div>
+            <label>Expectation<select value={expectationKind} onChange={(event) => setExpectationKind(event.target.value as RoutingExpectation)}>
+              {Object.entries(ROUTING_EXPECTATIONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select></label>
+          </div>
           {queueRows.map((row, index) => <fieldset className="comparison-fields" key={row}>
-            <legend>Expected queue {index + 1}</legend>
+            <legend>Queue {index + 1}</legend>
             <div className="comparison-columns">
               <label>Queue virtual host<input name={`queue-vhost-${row}`} defaultValue="/" /></label>
               <label>Queue name<input name={`queue-name-${row}`} required /></label>
             </div>
-            <button type="button" className="secondary-button" onClick={() => setQueueRows(queueRows.filter((id) => id !== row))}>Remove queue</button>
+            <button type="button" className="text-button" onClick={() => {
+              setQueueRows(queueRows.filter((id) => id !== row));
+              addQueue.current?.focus();
+            }}>Remove queue {index + 1}</button>
           </fieldset>)}
-          <button type="button" className="secondary-button" onClick={() => setQueueRows([...queueRows, queueSequence.current++])}>Add expected queue</button>
-        </fieldset>}
+          {requiresQueue && queueRows.length === 0 && <p className="field-hint">This expectation requires at least one queue.</p>}
+          <button ref={addQueue} type="button" className="secondary-button" onClick={() => {
+            const row = queueSequence.current++;
+            focusQueue.current = row;
+            setQueueRows([...queueRows, row]);
+          }}>Add queue</button>
+        </fieldset>
       </fieldset>
       <div className="comparison-actions">
-        <button type="submit" className="primary-button" disabled={pending}>Run comparison</button>
+        <button ref={run} type="submit" className="primary-button" disabled={pending}>Run comparison</button>
         {pending && <button type="button" className="secondary-button" onClick={cancelComparison}>Cancel comparison</button>}
       </div>
       {pending && <p role="status" className="capture-dialog__status">Uploading and comparing captures…</p>}
-      {error && <p role="alert" className="capture-dialog__error">{error}</p>}
+      {error && !error.needsConfirmation && <p role="alert" className="capture-dialog__error">{error.message}</p>}
     </form>
     {result && <ComparisonResults key={result.report.comparisonId} result={result.report} expectation={result.expectation} />}
   </dialog>;

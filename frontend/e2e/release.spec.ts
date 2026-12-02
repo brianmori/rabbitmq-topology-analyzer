@@ -663,6 +663,66 @@ test("waits for the latest layout generation when an observed generation is supe
   expect(await completedLayoutGeneration(page)).toBe("3");
 });
 
+test("retries the startup catalogue in place after a temporary failure", async ({ page }) => {
+  const state = createState();
+  await installMockApi(page, state);
+  let catalogueReads = 0;
+  let navigations = 0;
+  page.on("request", (request) => {
+    if (request.isNavigationRequest()) navigations += 1;
+  });
+  await page.route("**/api/analyses", async (route) => {
+    catalogueReads += 1;
+    if (catalogueReads === 1) {
+      await route.fulfill({ status: 503, contentType: "text/plain", body: "Service Unavailable" });
+    } else if (catalogueReads === 2) {
+      await json(route, errorBody("temporarily_unavailable", "The catalogue is temporarily unavailable."), 503);
+    } else {
+      await route.fallback();
+    }
+  });
+
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("The server did not return the capture list. Try again in a moment.");
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => catalogueReads).toBe(2);
+  await expect(page.getByRole("alert")).toContainText("The catalogue is temporarily unavailable.");
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await completedLayoutGeneration(page);
+  expect(catalogueReads).toBe(3);
+  expect(navigations).toBe(1);
+  expect(state.topologyRequests).toHaveLength(1);
+});
+
+test("jumps from the top bar to the graph and results with the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await openReadyApp(page, createState());
+  const reset = page.getByRole("button", { name: "Reset layout" });
+  const skipGraph = page.getByRole("button", { name: "Skip to graph", exact: true });
+  const skipResults = page.getByRole("button", { name: "Skip to results and inspection", exact: true });
+  await reset.focus();
+  await page.keyboard.press("Tab");
+  await expect(skipGraph).toBeFocused();
+  await expect(skipGraph).toBeInViewport();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Open inspection", exact: true })).toBeFocused();
+
+  await page.getByRole("button", { name: "Results & inspection", exact: true }).click();
+  await reset.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(skipResults).toBeFocused();
+  await expect(skipResults).toBeInViewport();
+  await page.keyboard.press("Enter");
+  const inspection = page.getByRole("tab", { name: "Inspection", exact: true });
+  await expect(inspection).toBeFocused();
+  await expect(inspection).toBeInViewport();
+});
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768 }]) {
   test(`exposes inspection and completed results without traversing the drawing at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
@@ -678,7 +738,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
     await resource.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(page.getByRole("tab", { name: "Inspection", exact: true })).toHaveAttribute("aria-selected", "true");
-    const detailsControl = page.getByRole("button", { name: "Details: queue Orders.Process, vhost /orders", exact: true });
+    const detailsControl = page.getByRole("button", { name: "View details for queue Orders.Process, vhost /orders", exact: true });
     await expect(detailsControl).toBeInViewport();
     await expect(page.getByRole("region", { name: "Resource details" })).toContainText("Orders.Process");
     await toggle.click();
@@ -687,9 +747,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
     await page.keyboard.press("Enter");
     await expect(edge).toBeFocused();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(page.getByRole("button", { name: /^Details: relationship/ })).toBeInViewport();
+    await expect(page.getByRole("button", { name: /^View details for relationship/ })).toBeInViewport();
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("button", { name: /^Details: relationship/ })).toBeFocused();
+    await expect(page.getByRole("button", { name: /^View details for relationship/ })).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("tab", { name: "Inspection", exact: true })).toBeFocused();
 
@@ -718,7 +778,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
       await page.keyboard.press("Enter");
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
       await expect(page.getByRole("button", { name: "Return to graph", exact: true })).toHaveCount(0);
-      await expect(page.getByRole("button", { name: /^Details: relationship/ })).toBeFocused();
+      await expect(page.getByRole("button", { name: /^View details for relationship/ })).toBeFocused();
     }
     await page.getByRole("button", { name: "Components (2)", exact: true }).click();
     await expect(page.getByRole("region", { name: "Cyclic components" })).toContainText("2 cyclic components found.");
@@ -978,11 +1038,11 @@ test("uploads both evidence modes, preserves an identical refresh, replaces, and
 }) => {
   const state = createState();
   await openReadyApp(page, state);
-  const opener = page.getByRole("button", { name: "Upload capture" });
+  const opener = page.getByRole("button", { name: "Manage captures" });
 
   await opener.focus();
   await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "Manage captured analysis" });
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
   await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
   await dialog.getByLabel("Analysis ID").fill("session-demo");
   await dialog.getByLabel("Display label (optional)").fill("Session demo");
@@ -1004,7 +1064,7 @@ test("uploads both evidence modes, preserves an identical refresh, replaces, and
   await dialog.getByRole("button", { name: "Close" }).focus();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole("button", { name: "Upload capture" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Manage captures" })).toBeFocused();
   await expect(page.getByText("Definitions only")).toBeVisible();
   const initial = state.catalogue.session[0]!;
   const provenance = page.getByRole("group", { name: "Selected snapshot" });
@@ -1013,9 +1073,10 @@ test("uploads both evidence modes, preserves an identical refresh, replaces, and
 
   await opener.click();
   await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+  await dialog.getByRole("radio", { name: "Replace a capture" }).check();
   await expect(dialog.getByRole("button", { name: "Replace capture" })).toBeEnabled();
-  await expect(dialog.getByText("Replace session capture: Session demo (session-demo).")).toBeVisible();
-  await expect(dialog.getByText(/Changed effective inputs replace its topology and clear retained results/)).toBeVisible();
+  await expect(dialog.getByLabel("Capture to replace")).toHaveValue("session-demo");
+  await expect(dialog.getByText(/Changed files or host settings clear retained results/)).toBeVisible();
   await dialog.getByLabel("Definitions export").setInputFiles({
     name: "definitions.json",
     mimeType: "application/json",
@@ -1046,6 +1107,7 @@ test("uploads both evidence modes, preserves an identical refresh, replaces, and
 
   await opener.click();
   await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+  await dialog.getByRole("radio", { name: "Replace a capture" }).check();
   await dialog.getByLabel("Definitions export").setInputFiles({
     name: "definitions.json",
     mimeType: "application/json",
@@ -1075,7 +1137,8 @@ test("uploads both evidence modes, preserves an identical refresh, replaces, and
   await expect(provenance.getByText(changed.snapshotRevision, { exact: true })).toBeVisible();
   await opener.click();
   await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
-  await dialog.getByRole("button", { name: "Delete capture" }).focus();
+  await dialog.getByRole("radio", { name: "Delete a capture" }).check();
+  await dialog.getByRole("button", { name: "Delete capture and results" }).focus();
   await page.keyboard.press("Enter");
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("combobox", { name: "Capture" })).toHaveValue(

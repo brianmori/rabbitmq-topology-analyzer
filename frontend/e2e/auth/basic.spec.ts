@@ -31,7 +31,7 @@ test("uses browser-managed HTTP Basic credentials through the real challenge", a
     await context.setExtraHTTPHeaders({ "X-Test-Probe": "basic-native-challenge" });
     await page.goto(basicOrigin);
     await readyGraph(page);
-    await expect(page.getByRole("button", { name: "Upload capture" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Manage captures" })).toBeVisible();
     // Chromium handles the first 401 internally. Observe the real server,
     // rather than expecting that intermediate response in the page event API.
     expect(
@@ -88,7 +88,7 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
         await runScc(page);
         await runCycle(page);
       }
-      await expect(page.getByRole("button", { name: "Upload capture" })).toHaveCount(
+      await expect(page.getByRole("button", { name: "Manage captures" })).toHaveCount(
         profile === "analyst" ? 1 : 0,
       );
       if (profile !== "analyst") {

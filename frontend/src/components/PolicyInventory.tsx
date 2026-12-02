@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ApiError, fetchPolicyDeclarations, fetchPolicySelections } from "../api/topology";
 import type {
   PolicyDeclaration,
@@ -35,13 +35,19 @@ interface PolicyPagesProps {
 
 function PolicyPages({ label, page, disabled, onPage }: PolicyPagesProps) {
   if (page.total <= page.limit) return null;
+  const hasPrevious = page.offset > 0;
+  const hasNext = page.offset + page.limit < page.total;
   return (
     <div className="trace-membership__pages" role="group" aria-label={label}>
-      <button type="button" className="secondary-button" disabled={disabled || page.offset === 0}
-        onClick={() => onPage(page.offset - page.limit)}>Previous page</button>
+      <button type="button" className="secondary-button" aria-disabled={disabled || !hasPrevious}
+        onClick={() => {
+          if (hasPrevious) onPage(page.offset - page.limit);
+        }}>Previous page</button>
       <button type="button" className="secondary-button"
-        disabled={disabled || page.offset + page.limit >= page.total}
-        onClick={() => onPage(page.offset + page.limit)}>Next page</button>
+        aria-disabled={disabled || !hasNext}
+        onClick={() => {
+          if (hasNext) onPage(page.offset + page.limit);
+        }}>Next page</button>
     </div>
   );
 }
@@ -66,6 +72,8 @@ export function PolicyInventory({
   const [loading, setLoading] = useState<PolicyRead["kind"] | null>(null);
   const [error, setError] = useState<{ read: PolicyRead; message: string } | null>(null);
   const request = useRef<AbortController | null>(null);
+  const declarationsStatusRef = useRef<HTMLParagraphElement>(null);
+  const observationsStatusRef = useRef<HTMLParagraphElement>(null);
   const selectedPolicyKey = selection && policyKey(selection);
 
   useLayoutEffect(() => () => {
@@ -120,29 +128,41 @@ export function PolicyInventory({
     }
   }
 
-  function feedback(kind: PolicyRead["kind"]) {
-    if (loading === kind) return <p role="status">
-      {kind === "declarations" ? "Loading policy declarations…" : "Loading observed selections…"}
-    </p>;
-    if (error?.read.kind !== kind) return null;
-    return <div>
-      <p role="alert" className="result-warning">{error.message}</p>
-      <button type="button" className="secondary-button" disabled={computeRunActive}
-        onClick={() => void load(error.read)}>Retry {kind === "declarations" ? "declarations" : "observations"}</button>
-    </div>;
+  function feedback(kind: PolicyRead["kind"], statusRef: RefObject<HTMLParagraphElement | null>, summary: string | null) {
+    const failure = error?.read.kind === kind ? error : null;
+    const declarationsRead = kind === "declarations";
+    return <>
+      <p ref={statusRef} role="status" tabIndex={-1}
+        className={failure ? "report-status result-warning" : "report-status"}>
+        {loading === kind
+          ? (declarationsRead ? "Loading policy declarations…" : "Loading observed selections…")
+          : failure?.message ?? summary}
+      </p>
+      {failure && <div>
+        <button type="button" className="secondary-button" disabled={computeRunActive} onClick={() => {
+          statusRef.current?.focus();
+          void load(failure.read);
+        }}>
+          Retry {declarationsRead ? "declarations" : "observations"}
+        </button>
+      </div>}
+    </>;
   }
 
   return <div className="policy-inventory">
     <section className="routing-evidence" aria-labelledby="policy-declarations-title">
       <h3 id="policy-declarations-title">Declared policies</h3>
-      {declarations === null && error?.read.kind !== "declarations" && <div>
-        <button type="button" className="primary-button" disabled={computeRunActive}
-          onClick={() => void load({ kind: "declarations", offset: 0 })}>Load policies</button>
+      {declarations === null && loading !== "declarations" && error?.read.kind !== "declarations" && <div>
+        <button type="button" className="primary-button" disabled={computeRunActive} onClick={() => {
+          declarationsStatusRef.current?.focus();
+          void load({ kind: "declarations", offset: 0 });
+        }}>Load policies</button>
       </div>}
-      {feedback("declarations")}
+      {feedback("declarations", declarationsStatusRef, declarations && (
+        declarations.total === 0 ? "No policy declarations in this capture."
+          : `Policies ${declarations.offset + 1}–${declarations.offset + declarations.items.length} of ${declarations.total}`
+      ))}
       {declarations && <>
-        <p role="status">{declarations.total === 0 ? "No policy declarations in this capture."
-          : `Policies ${declarations.offset + 1}–${declarations.offset + declarations.items.length} of ${declarations.total}`}</p>
         {declarations.items.length > 0 && <ul className="routing-coverage-list" aria-label="Declared policies">
           {declarations.items.map((policy, index) => <li key={declarations.offset + index}>
             {policy.hasUniqueDeclaration
@@ -166,15 +186,16 @@ export function PolicyInventory({
     <section id="policy-observations" className="routing-evidence" aria-labelledby="policy-observations-title">
       <h3 id="policy-observations-title">Observed selections</h3>
       <div>
-        <button type="button" className="secondary-button" disabled={computeRunActive}
+        <button type="button" className="secondary-button" aria-disabled={computeRunActive}
           onClick={() => void load({ kind: "selections", offset: 0, policy: null })}>View all resource observations</button>
       </div>
       {selection && <p><strong>{policyLabel(selection)}</strong></p>}
-      {feedback("selections")}
-      {observations && <>
-        <p role="status">{observations.total === 0
+      {feedback("selections", observationsStatusRef, observations && (
+        observations.total === 0
           ? (selection ? "No confirmed selections for this policy in this capture." : "No queue or exchange observations to display.")
-          : `Selection rows ${observations.offset + 1}–${observations.offset + observations.items.length} of ${observations.total}`}</p>
+          : `Selection rows ${observations.offset + 1}–${observations.offset + observations.items.length} of ${observations.total}`
+      ))}
+      {observations && <>
         {observations.items.length > 0 && <ul className="routing-coverage-list" aria-label="Resource policy selections">
           {observations.items.map((row) => {
             const name = row.resourceKind === "exchange" && row.name === "" ? "(default exchange)" : row.name || "(empty)";

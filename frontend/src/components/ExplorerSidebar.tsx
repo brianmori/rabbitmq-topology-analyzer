@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { SINGLE_VHOST_LIMIT_HINT, SINGLE_VHOST_LIMIT_LABEL, UNLIMITED_CYCLE_SEARCH_WARNING } from "../operations/cycles";
 import type { AccessResponse, RunStatus, TopologyNode, TopologyNodeKind } from "../types/topology";
 
 interface ExplorerSidebarProps {
@@ -106,6 +107,8 @@ export function ExplorerSidebar({
   onCancelCycle,
   onRetryCycle,
 }: ExplorerSidebarProps) {
+  const searchRef = useRef<HTMLInputElement>(null);
+  const matchesRef = useRef<HTMLDivElement>(null);
   const [focusedMatchId, setFocusedMatchId] = useState<string | null>(null);
   const matchTabStop = searchMatches.some((node) => node.id === focusedMatchId)
     ? focusedMatchId
@@ -125,10 +128,19 @@ export function ExplorerSidebar({
           Resource name
         </label>
         <input
+          ref={searchRef}
           id="resource-search"
           type="search"
           value={searchQuery}
+          aria-describedby={searchMatches.length > 0 ? "resource-match-help" : undefined}
           onChange={(event) => onSearchQueryChange(event.target.value)}
+          onKeyDown={(event) => {
+            const matches = matchesRef.current;
+            if (!matches || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+            const buttons = matches.querySelectorAll("button");
+            event.preventDefault();
+            buttons[event.key === "ArrowDown" ? 0 : buttons.length - 1]?.focus();
+          }}
           placeholder="e.g. orders"
           autoComplete="off"
         />
@@ -140,14 +152,20 @@ export function ExplorerSidebar({
         {searchMatches.length > 0 && (
           <>
             <p id="resource-match-help" className="field-hint">
-              Choose a match: ↑/↓ or Home/End, then Enter.
+              Press ↓ or Tab to reach matches. Use ↑ or ↓ to move, Enter to select, and Esc to return to search.
             </p>
             <div
+              ref={matchesRef}
               className="search-matches"
               role="group"
               aria-label="Visible resource matches"
               aria-describedby="resource-match-help"
               onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  searchRef.current?.focus();
+                  return;
+                }
                 const buttons = [
                   ...event.currentTarget.querySelectorAll<HTMLButtonElement>("button"),
                 ];
@@ -271,7 +289,7 @@ export function ExplorerSidebar({
               </button>
             )}
             <label className="field-label" htmlFor="max-cycles">
-              Single-vhost cycle limit
+              {SINGLE_VHOST_LIMIT_LABEL}
             </label>
             <input
               id="max-cycles"
@@ -286,13 +304,11 @@ export function ExplorerSidebar({
               onChange={(event) => onCycleMaxCyclesChange(event.target.value)}
             />
             <p id="max-cycles-hint" className="field-hint">
-              One shared limit across all vhosts. Enter 0 for no limit. Cycles that span multiple
-              vhosts are always included.
+              {SINGLE_VHOST_LIMIT_HINT}
             </p>
             {cycleMaxCyclesUnbounded && !cycleMaxCyclesError && (
               <p className="result-warning" role="alert">
-                Searching without a limit may take a long time or use substantial memory. Keep
-                this tab open while the search runs.
+                {UNLIMITED_CYCLE_SEARCH_WARNING}
               </p>
             )}
             {cycleMaxCyclesError && (

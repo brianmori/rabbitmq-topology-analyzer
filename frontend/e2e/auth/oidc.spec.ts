@@ -119,7 +119,7 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
         await runScc(page);
         await runCycle(page);
       }
-      await expect(page.getByRole("button", { name: "Upload capture" })).toHaveCount(
+      await expect(page.getByRole("button", { name: "Manage captures" })).toHaveCount(
         profile === "analyst" ? 1 : 0,
       );
       if (profile !== "analyst") {
@@ -206,7 +206,7 @@ test("applies refreshed signed roles without changing private resource ownership
     await advanceOidcClock(request, 120);
     await page.reload();
     await readyGraph(page);
-    await expect(page.getByRole("button", { name: "Upload capture" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Manage captures" })).toHaveCount(0);
     expect(
       (await browserGet(page, "/api/topology?source=session&analysis_id=oidc-downgraded-owner"))
         .status,

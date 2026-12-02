@@ -1,5 +1,6 @@
 """Session capture upload endpoint."""
 
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Annotated
@@ -31,8 +32,11 @@ from core.state import (
     AnalysisActiveError,
     AnalysisSource,
     CaptureCompleteness,
+    SessionAnalysisExistsError,
     SessionAnalysisLimitError,
+    SessionAnalysisMissingError,
     SessionStoreCapacityError,
+    SessionUploadIntent,
     SessionUploadReservation,
     publish_session_analysis,
     release_session_upload,
@@ -61,14 +65,30 @@ router = APIRouter(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _UploadOptions:
+    label: Annotated[str | None, Form()] = None
+    in_cluster_amqp_host: Annotated[list[str] | None, Form()] = None
+    upload_intent: Annotated[SessionUploadIntent | None, Form()] = None
+
+
 def _validation_error(message: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=message)
 
 
-def _reserve_upload(owner_context: OwnerContext, analysis_id: str) -> SessionUploadReservation:
+def _reserve_upload(
+    owner_context: OwnerContext, analysis_id: str, intent: SessionUploadIntent | None
+) -> SessionUploadReservation:
     """Map atomic upload-reservation failures to the existing safe route errors."""
     try:
-        return reserve_session_upload(owner_context, analysis_id)
+        return reserve_session_upload(owner_context, analysis_id, intent=intent)
+    except SessionAnalysisExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="session_analysis_exists",
+        ) from exc
+    except SessionAnalysisMissingError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from exc
     except SessionAnalysisLimitError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -155,18 +175,19 @@ async def upload_definitions(
     analysis_id: Annotated[str, Form(...)],
     definitions_file: Annotated[UploadFile, File(...)],
     owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    options: Annotated[_UploadOptions, Depends()],
     request: Request,
     _query: NoQuery,
     queues_file: Annotated[UploadFile | None, File()] = None,
     exchanges_file: Annotated[UploadFile | None, File()] = None,
-    in_cluster_amqp_host: Annotated[list[str] | None, Form()] = None,
-    label: Annotated[str | None, Form()] = None,
 ) -> JSONResponse:
     """Validate and atomically publish a caller-owned session capture."""
     try:
         validated_analysis_id = validate_analysis_id(analysis_id)
-        normalized_label = normalize_label(label if label is not None else analysis_id)
-        normalized_hosts = normalize_in_cluster_amqp_hosts(in_cluster_amqp_host or ())
+        normalized_label = normalize_label(
+            options.label if options.label is not None else analysis_id
+        )
+        normalized_hosts = normalize_in_cluster_amqp_hosts(options.in_cluster_amqp_host or ())
     except ValueError as exc:
         raise _validation_error(str(exc)) from exc
     if (queues_file is None) != (exchanges_file is None):
@@ -178,7 +199,7 @@ async def upload_definitions(
         # Retain the claim even if cancellation arrives while the thread waits
         # for expiry cleanup; the outer finally must still release it.
         nonlocal reservation
-        reservation = _reserve_upload(owner_context, validated_analysis_id)
+        reservation = _reserve_upload(owner_context, validated_analysis_id, options.upload_intent)
 
     try:
         await run_blocking(reserve)

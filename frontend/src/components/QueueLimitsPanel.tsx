@@ -107,6 +107,7 @@ export function QueueLimitsPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const searchButtonRef = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => () => {
     if (request.current) {
@@ -160,9 +161,14 @@ export function QueueLimitsPanel({
           </label>
         </div>
         <div className="routing-actions">
-          <button type="submit" className="primary-button" disabled={computeRunActive}>Search queues</button>
+          <button ref={searchButtonRef} type="submit" className="primary-button" aria-disabled={computeRunActive}>
+            Search queues
+          </button>
           {error && <button type="button" className="secondary-button" disabled={computeRunActive}
-            onClick={() => void loadPage(submitted)}>Retry loading queue limits</button>}
+            onClick={() => {
+              searchButtonRef.current?.focus();
+              void loadPage(submitted);
+            }}>Retry loading queue limits</button>}
         </div>
       </form>
       {error && <p role="alert" className="result-warning">{error}</p>}

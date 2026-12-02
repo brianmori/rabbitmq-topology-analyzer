@@ -35,6 +35,13 @@ class CaptureCompleteness(StrEnum):
     DEFINITIONS_ONLY = "definitions_only"
 
 
+class SessionUploadIntent(StrEnum):
+    """Optional precondition on the existence of an uploaded analysis."""
+
+    CREATE = "create"
+    REPLACE = "replace"
+
+
 @dataclass(frozen=True, slots=True)
 class AnalysisSnapshot:
     """Immutable topology plus safe application-owned snapshot metadata."""
@@ -136,6 +143,14 @@ class SessionStoreCapacityError(Exception):
 
 class AnalysisActiveError(Exception):
     """Raised when publication or deletion targets an analysis with active work."""
+
+
+class SessionAnalysisExistsError(Exception):
+    """Raised when a create-only upload targets a retained analysis."""
+
+
+class SessionAnalysisMissingError(Exception):
+    """Raised when a replace-only upload has no owned target."""
 
 
 _static_store: dict[str, AnalysisSnapshot] = {}
@@ -257,8 +272,10 @@ def reap_expired_session_analyses() -> int:
 def reserve_session_upload(
     owner_context: OwnerContext,
     analysis_id: str,
+    *,
+    intent: SessionUploadIntent | None = None,
 ) -> SessionUploadReservation:
-    """Reserve one same-analysis upload and any required catalogue slot."""
+    """Check upload intent and reserve the analysis in one transaction."""
     now = datetime.now(UTC)
     key = (owner_context, analysis_id)
     expired: tuple[ExpiredSessionAnalysis, ...] = ()
@@ -268,6 +285,10 @@ def reserve_session_upload(
             if key in _active_uploads or key in _active_deletions:
                 raise AnalysisActiveError
             existing = _session_store.get(key)
+            if intent is SessionUploadIntent.CREATE and existing is not None:
+                raise SessionAnalysisExistsError
+            if intent is SessionUploadIntent.REPLACE and existing is None:
+                raise SessionAnalysisMissingError
             if existing is not None and existing.active_job_pins > 0:
                 raise AnalysisActiveError
             reserves_slot = existing is None
