@@ -1,0 +1,6 @@
+[
+  {"name": "durable-entry", "vhost": "/compatibility", "type": "direct", "durable": true,
+    "auto_delete": false, "internal": false, "arguments": {}},
+  {"name": "transient-entry", "vhost": "/compatibility", "type": "direct", "durable": false,
+    "auto_delete": false, "internal": false, "arguments": {}}
+]

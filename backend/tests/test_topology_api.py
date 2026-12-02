@@ -919,10 +919,77 @@ def test_policy_inventory_distinguishes_absent_and_unavailable_observations(
         assert client.get(selections, params={**partial, **scoped}).json()["items"] == []
 
 
+def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    path = "/api/topology/declaration-compatibility"
+    with TestClient(app) as client:
+        source = {"source": "static", "analysis_id": "rabbitmq-43-compatibility"}
+        graph = client.get("/api/topology", params=source).json()
+        query = {**source, "snapshot_revision": graph["snapshotRevision"]}
+        queues = client.get(path, params=query)
+        bindings_query = {**query, "rule": "binding_durability"}
+        bindings = client.get(path, params=bindings_query)
+        next_page = client.get(path, params={**bindings_query, "offset": 2, "limit": 2})
+        assert client.get(path, params={**query, "rule": "other"}).status_code == 422
+        assert client.get(path, params={**query, "limit": 101}).status_code == 422
+        assert get_job_scheduler().compute_slots.leased == get_job_scheduler().run_count() == 0
+
+    for response in (queues, bindings, next_page):
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.json()["snapshotRevision"] == graph["snapshotRevision"]
+        assert set(response.json()) == {"snapshotRevision", "rule", "offset", "limit", "total", "items"}
+
+    node_ids = {node["data"]["name"]: node["id"] for node in graph["nodes"]}
+    queue_page = queues.json()
+    assert queue_page["rule"] == "rabbitmq_4_3_queue_declaration"
+    assert queue_page["total"] == 3
+    assert queue_page["items"] == [
+        {"nodeId": node_ids["exclusive"], "exclusive": True, "status": "not_affected"},
+        {"nodeId": node_ids["shared"], "exclusive": False, "status": "rejected_by_default"},
+        {"nodeId": node_ids["unknown"], "exclusive": None, "status": "indeterminate"},
+    ]
+
+    expected_evidence = {
+        (node_ids["durable-entry"], node_ids["durable"]): (True, True, "fully_durable"),
+        (node_ids["durable-entry"], node_ids["shared"]): (True, False, "semi_durable"),
+        (node_ids["transient-entry"], node_ids["exclusive"]): (False, False, "fully_transient"),
+        (node_ids["transient-entry"], node_ids["durable"]): (False, True, "unclassified"),
+        (node_ids["durable-entry"], node_ids["missing"]): (True, None, "unknown"),
+    }
+    expected_bindings = []
+    for edge in graph["edges"]:
+        if edge["type"] == "binding":
+            source_durable, target_durable, classification = expected_evidence[
+                edge["source"], edge["target"]
+            ]
+            expected_bindings.append(
+                {
+                    "edgeId": edge["id"],
+                    "sourceDurable": source_durable,
+                    "targetDurable": target_durable,
+                    "classification": classification,
+                }
+            )
+
+    assert node_ids["missing"].startswith("m1.")
+    binding_page = bindings.json()
+    assert binding_page["rule"] == "binding_durability"
+    assert binding_page["items"] == expected_bindings
+    assert binding_page["total"] == next_page.json()["total"] == 6
+    assert next_page.json()["items"] == expected_bindings[2:4]
+    assert len({row["edgeId"] for row in binding_page["items"] if row["classification"] == "unknown"}) == 2
+    assert "private-binding" not in bindings.text
+
+
 @pytest.mark.parametrize(
     "path",
     [
         "/api/topology/findings",
+        "/api/topology/declaration-compatibility",
         "/api/topology/queue-limits",
         "/api/topology/policies",
         "/api/topology/policy-selections",

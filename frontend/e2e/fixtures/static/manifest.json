@@ -56,6 +56,15 @@
       "analysisId": "policy-inventory-definitions",
       "label": "Policy inventory with definitions only",
       "clusters": [{"definitionsPath": "policy-inventory.definitions.json"}]
+    },
+    {
+      "analysisId": "rabbitmq-43-compatibility",
+      "label": "Declaration compatibility fixture",
+      "clusters": [{
+        "definitionsPath": "declaration-compatibility.definitions.json",
+        "queuesPath": "declaration-compatibility.queues.json",
+        "exchangesPath": "declaration-compatibility.exchanges.json"
+      }]
     }
   ]
 }

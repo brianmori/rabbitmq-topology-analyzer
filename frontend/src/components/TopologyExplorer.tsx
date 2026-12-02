@@ -73,6 +73,7 @@ import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
 import type { ResourceVisibility } from "./ResourceNavigation";
 import { DeadLetterCoveragePanel } from "./DeadLetterCoveragePanel";
+import { DeclarationCompatibility } from "./DeclarationCompatibility";
 import { PolicyInventory } from "./PolicyInventory";
 import { QueueLimitsPanel } from "./QueueLimitsPanel";
 import { RoutingCoveragePanel } from "./RoutingCoveragePanel";
@@ -90,7 +91,8 @@ const DEAD_LETTER_TAB = "Dead-letter coverage";
 const QUEUE_LIMITS_TAB = "Queue limits and stream retention";
 const FINDINGS_TAB = "Topology findings";
 const POLICIES_TAB = "Policy inventory";
-const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, DEAD_LETTER_TAB, FINDINGS_TAB, QUEUE_LIMITS_TAB, POLICIES_TAB] as const;
+const COMPATIBILITY_TAB = "RabbitMQ 4.3 declaration compatibility";
+const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, DEAD_LETTER_TAB, FINDINGS_TAB, QUEUE_LIMITS_TAB, POLICIES_TAB, COMPATIBILITY_TAB] as const;
 const FILTER_LIST = new Intl.ListFormat("en");
 type DrawerTab = (typeof DRAWER_TABS)[number];
 
@@ -100,6 +102,7 @@ function drawerTabId(tab: DrawerTab): string {
   if (tab === DEAD_LETTER_TAB) return "DeadLetterCoverage";
   if (tab === QUEUE_LIMITS_TAB) return "QueueLimits";
   if (tab === POLICIES_TAB) return "PolicyInventory";
+  if (tab === COMPATIBILITY_TAB) return "DeclarationCompatibility";
   return tab === COVERAGE_TAB ? "RoutingCoverage" : tab;
 }
 
@@ -215,6 +218,7 @@ export function TopologyExplorer({
   const [findingsPending, setFindingsPending] = useState(false);
   const [queueLimitsPending, setQueueLimitsPending] = useState(false);
   const [policyInventoryPending, setPolicyInventoryPending] = useState(false);
+  const [declarationCompatibilityPending, setDeclarationCompatibilityPending] = useState(false);
   const [traceError, setTraceError] = useState<{ root: TopologyNode; message: string } | null>(null);
   const [expandedInputs, setExpandedInputs] = useState<ReadonlySet<string>>(new Set());
   const traceRequest = useRef<AbortController | null>(null);
@@ -485,7 +489,7 @@ export function TopologyExplorer({
   const routing = useRoutingRun(topology, routingRecovery, isWorkspaceCurrent, requestErrorMessage);
   const tracePending = tracePendingRoot !== null;
   const computeRunActive =
-    tracePending || findingsPending || queueLimitsPending || policyInventoryPending ||
+    tracePending || findingsPending || queueLimitsPending || policyInventoryPending || declarationCompatibilityPending ||
     routing.active ||
     pendingSccRecovery !== null ||
     pendingCycleRecovery !== null ||
@@ -1498,7 +1502,7 @@ export function TopologyExplorer({
 
   const drawerTabs = DRAWER_TABS.filter((tab) =>
     (tab !== "Trace" || trace !== null) &&
-    (tab !== POLICIES_TAB || access.capabilities.viewTopology) &&
+    ((tab !== POLICIES_TAB && tab !== COMPATIBILITY_TAB) || access.capabilities.viewTopology) &&
     ((tab !== "Routing expectation" && tab !== COVERAGE_TAB && tab !== DEAD_LETTER_TAB && tab !== FINDINGS_TAB && tab !== QUEUE_LIMITS_TAB) || access.capabilities.runGraphOperations),
   );
   const routingCancellation = [
@@ -1547,6 +1551,7 @@ export function TopologyExplorer({
             onShowDeadLetter={() => openDrawer(DEAD_LETTER_TAB)}
             onShowQueueLimits={() => openDrawer(QUEUE_LIMITS_TAB)}
             onShowPolicies={() => openDrawer(POLICIES_TAB)}
+            onShowDeclarationCompatibility={() => openDrawer(COMPATIBILITY_TAB)}
             onShowFindings={() => openDrawer(FINDINGS_TAB)}
             routingCancellation={routingCancellation && { label: routingCancellation.label, cancel: routingCancellation.run.cancel }}
             onReturnToGraph={returnToGraph}
@@ -1975,6 +1980,24 @@ export function TopologyExplorer({
                       onPendingChange={setPolicyInventoryPending}
                       resourceVisibility={resourceVisibility}
                       onNavigateResource={navigateToGraphResource}
+                      requestErrorMessage={requestErrorMessage}
+                      isWorkspaceCurrent={isWorkspaceCurrent}
+                    />
+                  </div>
+                )}
+                {access.capabilities.viewTopology && (
+                  <div role="tabpanel" id="panel-DeclarationCompatibility" aria-labelledby="tab-DeclarationCompatibility" hidden={drawerTab !== COMPATIBILITY_TAB}>
+                    <DeclarationCompatibility
+                      key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
+                      snapshot={topology}
+                      nodesById={nodesById}
+                      edgesById={edgesById}
+                      computeRunActive={computeRunActive}
+                      onPendingChange={setDeclarationCompatibilityPending}
+                      resourceVisibility={resourceVisibility}
+                      edgeVisibility={edgeVisibility}
+                      onNavigateResource={navigateToGraphResource}
+                      onNavigateEdge={navigateToGraphEdge}
                       requestErrorMessage={requestErrorMessage}
                       isWorkspaceCurrent={isWorkspaceCurrent}
                     />

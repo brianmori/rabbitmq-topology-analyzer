@@ -6,12 +6,14 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
+    BindingDurabilityKind,
     ConfigurationSource,
     ConfigurationStatus,
     ConfigurationUncertainty,
     DirectReferenceRole,
     PolicyKind,
     PolicySelectionStatus,
+    QueueDeclarationStatus,
     StreamRetentionStatus,
 )
 
@@ -114,6 +116,49 @@ class TopologyFindingsPage(CamelModel):
     limit: int
     total: int
     items: tuple[TopologyFinding, ...]
+
+
+class DeclarationCompatibilityRule(StrEnum):
+    """The SDK checks available in the declaration compatibility report."""
+
+    QUEUE_DECLARATION = "rabbitmq_4_3_queue_declaration"
+    BINDING_DURABILITY = "binding_durability"
+
+
+class DeclarationCompatibilityQuery(TopologySnapshotQuery):
+    """Select one compatibility check and page on the exact capture."""
+
+    rule: DeclarationCompatibilityRule = DeclarationCompatibilityRule.QUEUE_DECLARATION
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class QueueDeclarationRow(CamelModel):
+    """SDK assessment of one non-durable classic queue under the 4.3 default."""
+
+    node_id: str
+    exclusive: bool | None
+    status: QueueDeclarationStatus
+
+
+class BindingDurabilityRow(CamelModel):
+    """SDK durability classification of one exact captured binding."""
+
+    edge_id: str
+    source_durable: bool | None
+    target_durable: bool | None
+    classification: BindingDurabilityKind
+
+
+class DeclarationCompatibilityPage(CamelModel):
+    """A bounded page of results for one compatibility check."""
+
+    snapshot_revision: str
+    rule: DeclarationCompatibilityRule
+    offset: int
+    limit: int
+    total: int
+    items: tuple[QueueDeclarationRow | BindingDurabilityRow, ...]
 
 
 class QueueLimitsQuery(TopologySnapshotQuery):

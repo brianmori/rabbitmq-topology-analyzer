@@ -51,6 +51,54 @@ function horizontalGraphCenterOffset(card: Element): number {
   return Math.abs(resource.left + resource.width / 2 - graph.left - graph.width / 2);
 }
 
+test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targets", async ({ page }) => {
+  const analysisId = "rabbitmq-43-compatibility";
+  await page.goto("/");
+  const graphResponse = page.waitForResponse((response) =>
+    isApiResponse(response, "GET", "/api/topology") &&
+    new URL(response.url()).searchParams.get("analysis_id") === analysisId,
+  );
+  await page.getByRole("combobox", { name: "Capture" }).selectOption(`static:${analysisId}`);
+  const graph: TopologyResponse = await (await graphResponse).json();
+  await layoutReady(page);
+  const queues = page.getByRole("checkbox", { name: "Queues ▤" });
+  await queues.uncheck();
+
+  const tab = "RabbitMQ 4.3 declaration compatibility";
+  await page.getByRole("button", { name: `Review ${tab}` }).click();
+  const panel = page.getByRole("tabpanel", { name: tab });
+  await expect(panel.getByText("deprecated_features.permit.transient_nonexcl_queues = false", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Load report" }).click();
+  const rows = panel.getByRole("list", { name: "Compatibility results" }).getByRole("listitem");
+  const shared = rows.filter({ hasText: "queue shared in vhost /compatibility" });
+  await expect(shared.getByText("Rejected by default")).toBeVisible();
+  await expect(rows.filter({ hasText: "queue exclusive in vhost /compatibility" }).getByText("Not affected by this rule")).toBeVisible();
+  const unknown = rows.filter({ hasText: "queue unknown in vhost /compatibility" });
+  await expect(unknown.getByText("Indeterminate")).toBeVisible();
+  await expect(unknown.getByText("Queue exclusivity evidence is missing.")).toBeVisible();
+  await shared.getByRole("button", { name: "Reveal queue shared in vhost /compatibility" }).press("Enter");
+  const sharedId = graph.nodes.find((node) => node.data.name === "shared")!.id;
+  await expect(page.getByRole("region", { name: "Resource details" }).getByText(sharedId, { exact: true })).toBeVisible();
+  await expect(queues).toBeChecked();
+
+  await page.getByRole("tab", { name: tab }).click();
+  await expect(shared.getByText("Rejected by default")).toBeVisible();
+  await panel.getByRole("combobox", { name: "Compatibility rule" }).selectOption("binding_durability");
+  await expect(panel.getByText("Semi-durable", { exact: true })).toBeVisible();
+  const dangling = rows.filter({ hasText: "MISSING queue missing in vhost /compatibility" });
+  await expect(dangling).toHaveCount(2);
+  await expect(dangling.getByText("Unknown", { exact: true })).toHaveCount(2);
+  await expect(dangling.getByText(/Destination durability evidence missing/)).toHaveCount(2);
+  const missingIds = new Set(graph.nodes.filter((node) => node.data.isMissing).map((node) => node.id));
+  const parallel = graph.edges.filter((edge) => edge.type === "binding" && missingIds.has(edge.target));
+  expect(parallel).toHaveLength(2);
+  for (const edge of parallel) {
+    await dangling.getByRole("button", { name: new RegExp(`^Binding ${edge.id} ·`) }).press("Enter");
+    await expect(page.getByRole("region", { name: "Relationship details" }).getByText(edge.id, { exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: tab }).click();
+  }
+});
+
 test("reviews SDK dead-letter evidence and reveals captured queues", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("combobox", { name: "Capture" }).selectOption("static:routing-dead-letter");

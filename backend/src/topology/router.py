@@ -17,6 +17,8 @@ from jobs.immediate import (
 from jobs.runtime import get_job_scheduler
 from topology.processing import process_topology_read
 from topology.schemas import (
+    DeclarationCompatibilityPage,
+    DeclarationCompatibilityQuery,
     PolicyDeclarationRow,
     PolicyInventoryPage,
     PolicyInventoryQuery,
@@ -178,6 +180,16 @@ async def get_queue_limits(
     request: Request,
 ) -> Response:
     """Return effective queue limits and stream retention for an exact capture."""
+    return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
+
+
+@router.get("/topology/declaration-compatibility", response_model=DeclarationCompatibilityPage)
+async def get_declaration_compatibility(
+    query: Annotated[DeclarationCompatibilityQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return one page of SDK declaration compatibility evidence."""
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 
