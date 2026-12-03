@@ -32,7 +32,7 @@ RUN mkdir -p static/definitions \
 
 FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
 
-ARG VERSION=0.2.0
+ARG VERSION=0.3.0
 ARG REVISION=unknown
 ARG CREATED
 LABEL org.opencontainers.image.title="RabbitMQ Topology Analyzer" \
