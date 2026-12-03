@@ -18,7 +18,7 @@ const uploadResponse = {
 } as const satisfies UploadResponse;
 
 async function prepareUpload(user: ReturnType<typeof userEvent.setup>) {
-  const dialog = screen.getByRole("dialog", { name: "Manage captured analysis" });
+  const dialog = screen.getByRole("dialog", { name: "Manage captures" });
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Close" })).toHaveFocus());
   const analysisId = within(dialog).getByLabelText("Analysis ID");
   await user.type(analysisId, "uploaded");
@@ -32,51 +32,62 @@ async function prepareUpload(user: ReturnType<typeof userEvent.setup>) {
 
 describe("CaptureManager", () => {
   it.each([
-    ["new-capture", "Upload capture", null],
-    ["uploaded", "Replace capture", "Uploaded (uploaded)"],
-    ["another-session", "Replace capture", "Another session (another-session)"],
-    [catalogueFixture.static[0].analysisId, "Upload capture", null],
+    ["new-capture", false],
+    ["uploaded", true],
+    [catalogueFixture.static[0].analysisId, false],
   ])(
-    "identifies the action for typed analysis ID %s from the caller's session catalogue",
-    async (id, action, target) => {
+    "defaults to create mode and checks whether %s is already used in the session",
+    async (id, duplicate) => {
       const user = userEvent.setup();
-      const other = {
-        ...uploadResponse.analysis,
-        analysisId: "another-session",
-        label: "Another session",
-      };
+      const upload = vi.fn().mockResolvedValue(uploadResponse);
       render(
         <CaptureManager
           open
           selectedAnalysis={uploadResponse.analysis}
-          sessionAnalyses={[uploadResponse.analysis, other]}
+          sessionAnalyses={[uploadResponse.analysis]}
           operationActive={false}
           onClose={vi.fn()}
-          onUpload={vi.fn()}
+          onUpload={upload}
           onDelete={vi.fn()}
         />,
       );
       await waitFor(() => expect(screen.getByRole("button", { name: "Close" })).toHaveFocus());
       const input = screen.getByLabelText("Analysis ID");
-      await user.clear(input);
+      expect(input).toHaveValue("");
+      expect(screen.getByRole("radio", { name: "Upload a new capture" })).toBeChecked();
       await user.type(input, id);
-      expect(screen.getByRole("button", { name: action })).toBeEnabled();
-      if (target) {
-        expect(screen.getByText(`Replace session capture: ${target}.`)).toBeVisible();
-        expect(
-          screen.getByText(
-            /Changed effective inputs replace its topology and clear retained results/,
-          ),
-        ).toBeVisible();
-        expect(
-          screen.getByText(/Identical inputs refresh expiry and keep retained results/),
-        ).toBeVisible();
+      const file = new File(["definitions"], "definitions.json", { type: "application/json" });
+      await user.upload(screen.getByLabelText("Definitions export"), file);
+      await user.click(screen.getByRole("button", { name: "Upload capture" }));
+      if (duplicate) {
+        expect(input).toHaveFocus();
+        expect(screen.getByRole("alert")).toHaveTextContent("A session capture already uses this ID.");
+        expect(upload).not.toHaveBeenCalled();
       } else {
-        expect(screen.getByText(/New session capture/)).toBeVisible();
-        expect(screen.queryByRole("button", { name: "Replace capture" })).not.toBeInTheDocument();
+        expect(upload).toHaveBeenCalledWith(expect.objectContaining({ analysisId: id, uploadIntent: "create", definitionsFile: file }));
       }
     },
   );
+
+  it("uses the explicitly chosen owned capture for replacement", async () => {
+    const user = userEvent.setup();
+    const other = { ...uploadResponse.analysis, analysisId: "other-capture", label: "Other capture" };
+    const upload = vi.fn().mockResolvedValue({ analysis: other, replaced: true });
+    render(<CaptureManager open selectedAnalysis={uploadResponse.analysis}
+      sessionAnalyses={[uploadResponse.analysis, other]} operationActive={false}
+      onClose={vi.fn()} onUpload={upload} onDelete={vi.fn()} />);
+
+    await user.click(screen.getByRole("radio", { name: "Replace a capture" }));
+    const target = screen.getByLabelText("Capture to replace");
+    expect(target).toHaveValue("uploaded");
+    await user.selectOptions(target, "other-capture");
+    expect(screen.getByLabelText("Display label (optional)")).toHaveValue("Other capture");
+    const file = new File(["definitions"], "definitions.json", { type: "application/json" });
+    await user.upload(screen.getByLabelText("Definitions export"), file);
+    await user.click(screen.getByRole("button", { name: "Replace capture" }));
+    expect(upload).toHaveBeenCalledWith(expect.objectContaining({ analysisId: "other-capture", uploadIntent: "replace", definitionsFile: file }));
+    expect(await screen.findByText("Replaced Other capture.")).toBeVisible();
+  });
 
   it("associates an invalid trailing character with the ID, focuses it and retains files for correction", async () => {
     const user = userEvent.setup();

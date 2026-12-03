@@ -1,3 +1,4 @@
+import { SINGLE_VHOST_LIMIT_HINT, SINGLE_VHOST_LIMIT_LABEL, UNLIMITED_CYCLE_SEARCH_WARNING } from "../operations/cycles";
 import type {
   CycleDetail,
   CyclePage,
@@ -126,7 +127,7 @@ export function CycleResults({
               </select>
             </label>
             <label>
-              {candidateMode ? "Candidate limit" : "Structural search limit"}
+              {candidateMode ? "Candidate limit" : SINGLE_VHOST_LIMIT_LABEL}
               <input
                 type="number"
                 min="0"
@@ -143,11 +144,11 @@ export function CycleResults({
           <p id="cycle-search-limit-hint" className="field-hint">
             {candidateMode
               ? "The limit applies to candidates across the full capture. Enter 0 for no limit."
-              : "The limit applies to single-vhost cycles. Cross-vhost cycles are always included. Enter 0 for no limit."}
+              : SINGLE_VHOST_LIMIT_HINT}
           </p>
           {search.unbounded && !search.limitError && (
             <p className="result-warning" role="alert">
-              An unlimited search may take a long time or use substantial memory. Keep this tab open.
+              {UNLIMITED_CYCLE_SEARCH_WARNING}
             </p>
           )}
           {search.limitError && <p className="field-error" role="alert">{search.limitError}</p>}

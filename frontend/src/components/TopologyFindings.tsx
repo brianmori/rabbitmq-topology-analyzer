@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { fetchTopologyFindings } from "../api/topology";
+import { REPORT_WAIT_MESSAGE, useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   SafeShovelEndpoint,
   TopologyEdge,
@@ -23,6 +24,7 @@ const FINDING_LABELS: Record<TopologyFindingKind, string> = {
 };
 
 interface TopologyFindingsProps {
+  active: boolean;
   snapshot: TopologyResponse;
   vhosts: ReadonlyArray<string>;
   nodesById: ReadonlyMap<string, TopologyNode>;
@@ -43,7 +45,7 @@ function endpointEvidence(endpoint: SafeShovelEndpoint | null): string {
 }
 
 export function TopologyFindings({
-  snapshot, vhosts, nodesById, edgesById, computeRunActive, onPendingChange,
+  active, snapshot, vhosts, nodesById, edgesById, computeRunActive, onPendingChange,
   resourceVisibility, edgeVisibility, onNavigateResource, onNavigateEdge,
   requestErrorMessage, isWorkspaceCurrent,
 }: TopologyFindingsProps) {
@@ -52,6 +54,8 @@ export function TopologyFindings({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const opening = active && !page && !error && !loading;
 
   useLayoutEffect(() => () => {
     if (request.current) {
@@ -90,6 +94,8 @@ export function TopologyFindings({
     }
   }
 
+  useReportOnOpen(opening && !computeRunActive, () => void loadPage(filters));
+
   function changeFilters(next: TopologyFindingFilters) {
     if (page || error) void loadPage(next);
     else setFilters(next);
@@ -117,17 +123,23 @@ export function TopologyFindings({
           </select>
         </label>
       </div>
-      {error && <p role="alert" className="result-warning">{error}</p>}
-      {(!page || error) && !loading && <div>
-        <button type="button" className="secondary-button" disabled={computeRunActive} onClick={() => void loadPage(filters)}>
-          {error ? "Retry loading findings" : "Load findings"}
+      <p ref={statusRef} role="status" tabIndex={-1}
+        className={error ? "report-status result-warning" : "report-status"}>
+        {loading || opening ? (opening && computeRunActive ? REPORT_WAIT_MESSAGE : "Loading topology findings…") : (error ?? (page && (
+          page.total === 0 ? "No findings match these filters."
+            : `Findings ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`
+        )))}
+      </p>
+      {error && !loading && <div>
+        <button type="button" className="secondary-button" disabled={computeRunActive} onClick={() => {
+          statusRef.current?.focus();
+          void loadPage(filters);
+        }}>
+          Retry loading findings
         </button>
       </div>}
-      {loading && <p role="status">Loading topology findings…</p>}
-      {page && !loading && !error && <>
-        <p role="status">{page.total === 0 ? "No findings match these filters."
-          : `Findings ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`}</p>
-        {page.items.length > 0 && <ul className="routing-coverage-list" aria-label="Topology findings">
+      {page && !loading && !error && page.items.length > 0 && (
+        <ul className="routing-coverage-list" aria-label="Topology findings">
           {page.items.map((finding) => {
             if (finding.kind === "dangling_edge") {
               const edge = edgesById.get(finding.edgeId);
@@ -153,16 +165,20 @@ export function TopologyFindings({
               </div>}
             </li>;
           })}
-        </ul>}
-      </>}
+        </ul>
+      )}
       {page && page.total > page.limit && (
         <div className="trace-membership__pages" aria-label="Findings pages" role="group">
-          <button type="button" className="secondary-button" disabled={computeRunActive || page.offset === 0}
-            onClick={() => void loadPage({ ...filters, offset: Math.max(0, page.offset - page.limit) })}>
+          <button type="button" className="secondary-button" aria-disabled={computeRunActive || page.offset === 0}
+            onClick={() => {
+              if (page.offset > 0) void loadPage({ ...filters, offset: page.offset - page.limit });
+            }}>
             Previous page
           </button>
-          <button type="button" className="secondary-button" disabled={computeRunActive || page.offset + page.limit >= page.total}
-            onClick={() => void loadPage({ ...filters, offset: page.offset + page.limit })}>
+          <button type="button" className="secondary-button" aria-disabled={computeRunActive || page.offset + page.limit >= page.total}
+            onClick={() => {
+              if (page.offset + page.limit < page.total) void loadPage({ ...filters, offset: page.offset + page.limit });
+            }}>
             Next page
           </button>
         </div>

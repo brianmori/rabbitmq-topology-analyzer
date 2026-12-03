@@ -76,6 +76,7 @@ export interface CaptureFiles {
 export interface CaptureUploadInput extends CaptureFiles {
   analysisId: string;
   label?: string;
+  uploadIntent?: "create" | "replace";
 }
 
 export class ApiError extends Error {
@@ -117,9 +118,13 @@ function commitAuthenticationSession(session: AuthSessionResponse): void {
   authSession = session;
 }
 
-async function apiError(response: Response, fallback: string): Promise<ApiError> {
-  let code = fallback;
-  let message = fallback;
+async function apiError(
+  response: Response,
+  fallbackCode: string,
+  fallbackMessage = fallbackCode,
+): Promise<ApiError> {
+  let code = fallbackCode;
+  let message = fallbackMessage;
   try {
     const payload = (await response.json()) as {
       error?: { code?: unknown; message?: unknown; issues?: unknown };
@@ -322,7 +327,7 @@ export async function fetchAuthSession(): Promise<AuthSessionMetadata> {
         csrfToken: null,
       };
       notifyAuthenticationFailure();
-      throw await apiError(response, "auth_session_unavailable");
+      throw await apiError(response, "auth_session_unavailable", "Could not check your application session.");
     }
     if (response.status === 401) {
       // An expired or invalid OIDC cookie is deleted by the 401 response.
@@ -340,7 +345,7 @@ export async function fetchAuthSession(): Promise<AuthSessionMetadata> {
       }
     }
     if (!response.ok) {
-      const error = await apiError(response, "auth_session_unavailable");
+      const error = await apiError(response, "auth_session_unavailable", "Could not check your application session.");
       assertCurrent();
       throw error;
     }
@@ -361,7 +366,7 @@ export async function fetchAuthSession(): Promise<AuthSessionMetadata> {
 export async function fetchAccess(): Promise<AccessResponse> {
   const response = await apiFetch("/api/access");
   if (!response.ok) {
-    throw await apiError(response, "access_unavailable");
+    throw await apiError(response, "access_unavailable", "Could not check your workspace access.");
   }
   return response.json() as Promise<AccessResponse>;
 }
@@ -390,7 +395,11 @@ function getSessionToken(): string {
 export async function fetchAnalyses(): Promise<AnalysisCatalogueResponse> {
   const response = await apiFetch("/api/analyses", {}, { ownerScoped: true });
   if (!response.ok) {
-    throw await apiError(response, "catalogue_unavailable");
+    throw await apiError(
+      response,
+      "catalogue_unavailable",
+      "The server did not return the capture list. Try again in a moment.",
+    );
   }
   return response.json() as Promise<AnalysisCatalogueResponse>;
 }
@@ -886,6 +895,7 @@ export async function fetchCycleDetail(
 export async function uploadCapture(input: CaptureUploadInput): Promise<UploadResponse> {
   const formData = new FormData();
   formData.append("analysis_id", input.analysisId);
+  if (input.uploadIntent) formData.append("upload_intent", input.uploadIntent);
   if (input.label?.trim()) formData.append("label", input.label);
   appendCaptureFiles(formData, input);
 

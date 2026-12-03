@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { fetchDeclarationCompatibility } from "../api/topology";
+import { REPORT_WAIT_MESSAGE, useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   BindingDurabilityKind,
   DeclarationCompatibilityPage,
@@ -27,6 +28,7 @@ const BINDING_CLASSIFICATIONS: Record<BindingDurabilityKind, string> = {
 };
 
 interface DeclarationCompatibilityProps {
+  active: boolean;
   snapshot: TopologyResponse;
   nodesById: ReadonlyMap<string, TopologyNode>;
   edgesById: ReadonlyMap<string, TopologyEdge>;
@@ -46,7 +48,7 @@ function durabilityLabel(durable: boolean | null): string {
 }
 
 export function DeclarationCompatibility({
-  snapshot, nodesById, edgesById, computeRunActive, onPendingChange,
+  active, snapshot, nodesById, edgesById, computeRunActive, onPendingChange,
   resourceVisibility, edgeVisibility, onNavigateResource, onNavigateEdge,
   requestErrorMessage, isWorkspaceCurrent,
 }: DeclarationCompatibilityProps) {
@@ -56,6 +58,8 @@ export function DeclarationCompatibility({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const opening = active && !page && !error && !loading;
 
   useLayoutEffect(() => () => {
     if (request.current) {
@@ -93,6 +97,8 @@ export function DeclarationCompatibility({
     }
   }
 
+  useReportOnOpen(opening && !computeRunActive, () => void loadPage(rule, 0));
+
   const queues = rule === QUEUE_RULE;
   const rowLabel = queues ? "Queues" : "Bindings";
   return (
@@ -111,28 +117,37 @@ export function DeclarationCompatibility({
         </select>
       </label>
       {queues ? (
-        <p className="muted">
-          RabbitMQ 4.3 rejects declarations of non-durable, non-exclusive classic queues by default
-          (<code>deprecated_features.permit.transient_nonexcl_queues = false</code>). Each verdict covers this rule alone.
-        </p>
+        <div className="compatibility-rule-note">
+          <p className="muted">
+            RabbitMQ 4.3 rejects declarations of non-durable, non-exclusive classic queues by default.
+            Each verdict covers this rule alone.
+          </p>
+          <code>deprecated_features.permit.transient_nonexcl_queues = false</code>
+        </div>
       ) : (
         <p className="muted">
           The SDK classifies each captured binding by its source and destination durability.
           These classifications describe the binding and carry no declaration verdict.
         </p>
       )}
-      {loading && <p role="status">Loading declaration compatibility…</p>}
-      {error && <p role="alert" className="result-warning">{error}</p>}
-      {(!page || error) && !loading && <div>
-        <button type="button" className="secondary-button" disabled={computeRunActive} onClick={() => void loadPage(rule, offset)}>
-          {error ? "Retry loading report" : "Load report"}
+      <p ref={statusRef} role="status" tabIndex={-1}
+        className={error ? "report-status result-warning" : "report-status"}>
+        {loading || opening ? (opening && computeRunActive ? REPORT_WAIT_MESSAGE : "Loading declaration compatibility…") : (error ?? (page && (
+          page.total === 0
+            ? (queues ? "No non-durable classic queues in this capture." : "No bindings in this capture.")
+            : `${rowLabel} ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`
+        )))}
+      </p>
+      {error && !loading && <div>
+        <button type="button" className="secondary-button" disabled={computeRunActive} onClick={() => {
+          statusRef.current?.focus();
+          void loadPage(rule, offset);
+        }}>
+          Retry loading report
         </button>
       </div>}
-      {page && !loading && !error && <>
-        <p role="status">{page.total === 0
-          ? (queues ? "No non-durable classic queues in this capture." : "No bindings in this capture.")
-          : `${rowLabel} ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`}</p>
-        {page.items.length > 0 && <ul className="routing-coverage-list" aria-label="Compatibility results">
+      {page && !loading && !error && page.items.length > 0 && (
+        <ul className="routing-coverage-list" aria-label="Compatibility results">
           {page.items.map((row) => {
             if ("nodeId" in row) {
               const label = relationshipEndpointDescription(nodesById.get(row.nodeId));
@@ -160,16 +175,20 @@ export function DeclarationCompatibility({
               <div className="muted">Source {durabilityLabel(row.sourceDurable)} · Destination {durabilityLabel(row.targetDurable)}</div>
             </li>;
           })}
-        </ul>}
-      </>}
+        </ul>
+      )}
       {page && page.total > page.limit && (
         <div className="trace-membership__pages" aria-label="Compatibility result pages" role="group">
-          <button type="button" className="secondary-button" disabled={computeRunActive || page.offset === 0}
-            onClick={() => void loadPage(rule, Math.max(0, page.offset - page.limit))}>
+          <button type="button" className="secondary-button" aria-disabled={computeRunActive || page.offset === 0}
+            onClick={() => {
+              if (page.offset > 0) void loadPage(rule, page.offset - page.limit);
+            }}>
             Previous page
           </button>
-          <button type="button" className="secondary-button" disabled={computeRunActive || page.offset + page.limit >= page.total}
-            onClick={() => void loadPage(rule, page.offset + page.limit)}>
+          <button type="button" className="secondary-button" aria-disabled={computeRunActive || page.offset + page.limit >= page.total}
+            onClick={() => {
+              if (page.offset + page.limit < page.total) void loadPage(rule, page.offset + page.limit);
+            }}>
             Next page
           </button>
         </div>

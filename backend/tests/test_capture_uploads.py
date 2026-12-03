@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
     from multiprocessing.connection import Connection
 
+    from httpx2 import Response
     from starlette.types import Message, Scope
 
 
@@ -250,6 +251,40 @@ def _valid_definitions() -> bytes:
             ],
         },
     ).encode()
+
+
+def test_upload_intent_protects_existing_and_missing_session_captures() -> None:
+    token = str(uuid4())
+    owner = OwnerContext("anonymous", token)
+    original = _snapshot(owner, "retained")
+    _snapshot(OwnerContext("anonymous", str(uuid4())), "private")
+    headers = {"X-Session-Token": token}
+    files = {"definitions_file": ("definitions.json", _valid_definitions(), "application/json")}
+
+    with TestClient(app) as client:
+
+        def upload(analysis_id: str, intent: str) -> Response:
+            return client.post(
+                "/api/definitions/upload",
+                data={"analysis_id": analysis_id, "upload_intent": intent},
+                files=files,
+                headers=headers,
+            )
+
+        conflicting = upload("retained", "create")
+        assert conflicting.status_code == 409
+        assert conflicting.json()["error"]["code"] == "session_analysis_exists"
+        assert resolve_analysis(AnalysisSource.SESSION, "retained", owner) is original
+        missing = upload("missing", "replace")
+        assert missing.status_code == 404
+        assert upload("private", "replace").json() == missing.json()
+        assert upload("new", "unknown").status_code == 422
+        assert upload("new", "create").status_code == 201
+        replaced = upload("retained", "replace")
+        assert replaced.status_code == 200
+        assert replaced.json()["replaced"] is True
+        assert resolve_analysis(AnalysisSource.SESSION, "missing", owner) is None
+        assert resolve_analysis(AnalysisSource.SESSION, "private", owner) is None
 
 
 def _job_settings(root: Path) -> JobSettings:
@@ -511,7 +546,12 @@ def test_repeated_and_unknown_files_stop_before_extra_payload(
 @pytest.mark.parametrize(
     ("field", "value", "expected_field", "expected_code"),
     [
-        ("amqp://review-user:review-secret@review.invalid/", (None, "ignored"), "body", "extra_forbidden"),
+        (
+            "amqp://review-user:review-secret@review.invalid/",
+            (None, "ignored"),
+            "body",
+            "extra_forbidden",
+        ),
         ("unexpected_file", ("extra.json", b"ignored"), "body", "extra_forbidden"),
         ("analysis_id", (None, "review-last"), "analysis_id", "duplicate_field"),
         ("label", (None, "Other label"), "label", "duplicate_field"),

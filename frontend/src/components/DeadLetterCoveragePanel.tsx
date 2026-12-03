@@ -46,17 +46,17 @@ interface DeadLetterCoveragePanelProps {
   requestErrorMessage: (error: unknown, fallback: string) => string;
 }
 
-type CoverageResultsProps = Omit<DeadLetterCoveragePanelProps, "run" | "onStart" | "computeRunActive"> & {
+type CoverageResultsProps = Omit<DeadLetterCoveragePanelProps, "run"> & {
   run: NonNullable<DeadLetterCoveragePanelProps["run"]["result"]>;
 };
 
-function QueueResults({ run, offset, onOffsetChange, resourceVisibility, onNavigateResource,
-  isWorkspaceCurrent, requestErrorMessage }: CoverageResultsProps) {
+function QueueResults({ run, onStart, computeRunActive, offset, onOffsetChange, resourceVisibility,
+  onNavigateResource, isWorkspaceCurrent, requestErrorMessage }: CoverageResultsProps) {
   const [attempt, setAttempt] = useState(0);
   const [response, setResponse] = useState<{
     offset: number;
     attempt: number;
-    value: { page: DeadLetterCoveragePage } | { error: string };
+    value: { page: DeadLetterCoveragePage } | { error: string; reportUnavailable: boolean };
   } | null>(null);
   const current = response?.offset === offset && response.attempt === attempt ? response.value : null;
   const page = current && "page" in current ? current.page : null;
@@ -77,7 +77,8 @@ function QueueResults({ run, offset, onOffsetChange, resourceVisibility, onNavig
       .catch((error: unknown) => {
         if (!isCurrent()) return;
         const message = requestErrorMessage(error, "The queue results could not be loaded.");
-        setResponse({ offset, attempt, value: { error: message } });
+        const reportUnavailable = error instanceof ApiError && (error.status === 404 || error.status === 500);
+        setResponse({ offset, attempt, value: { error: message, reportUnavailable } });
       });
     return () => controller.abort();
   }, [run, offset, attempt, isWorkspaceCurrent, requestErrorMessage]);
@@ -92,8 +93,9 @@ function QueueResults({ run, offset, onOffsetChange, resourceVisibility, onNavig
       {!current && <p role="status">Loading queue results…</p>}
       {current && "error" in current && <div className="routing-actions">
         <p role="alert">{current.error}</p>
-        <button type="button" className="secondary-button" onClick={() => setAttempt((value) => value + 1)}>
-          Retry loading results
+        <button type="button" className="secondary-button" disabled={current.reportUnavailable && computeRunActive}
+          onClick={current.reportUnavailable ? onStart : () => setAttempt((value) => value + 1)}>
+          {current.reportUnavailable ? "Run dead-letter coverage again" : "Retry loading results"}
         </button>
       </div>}
       {page && <>
@@ -151,12 +153,17 @@ export function DeadLetterCoveragePanel({ run, onStart, computeRunActive, ...res
       <h3 id="dead-letter-coverage-heading">Dead-letter coverage</h3>
       <p className="field-hint">Review effective settings and initial queue destinations in the full capture. Unresolved routing can leave other destinations unknown. Delivery depends on the message and broker.</p>
       <div className="routing-actions">
-        <button type="button" className="primary-button" disabled={computeRunActive} onClick={onStart}>Run dead-letter coverage</button>
+        {run.statusText && !run.active && !run.result && (
+          <button type="button" className="secondary-button" disabled={computeRunActive} onClick={onStart}>Retry dead-letter coverage</button>
+        )}
         {run.canCancel && <button type="button" className="secondary-button" onClick={run.cancel}>Cancel dead-letter coverage</button>}
         {run.canRetry && <button type="button" className="secondary-button" onClick={run.retry}>Retry dead-letter coverage request</button>}
       </div>
-      {run.statusText && <p className="operation-status">{run.statusText}</p>}
-      {run.result && <QueueResults key={run.result.runId} run={run.result} {...resultsProps} />}
+      <p className="operation-status">
+        {run.statusText || (computeRunActive ? "Waiting for the current analysis to finish…" : "Loading dead-letter coverage…")}
+      </p>
+      {run.result && <QueueResults key={run.result.runId} run={run.result}
+        onStart={onStart} computeRunActive={computeRunActive} {...resultsProps} />}
     </section>
   );
 }

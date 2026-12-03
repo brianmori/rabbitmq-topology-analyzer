@@ -4,18 +4,28 @@
   position: relative;
   z-index: 2;
   padding: 0.95rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-right: 0;
-  border-radius: 8px 0 0 8px;
-  box-shadow: 4px 8px 22px rgb(24 37 44 / 7%);
-  max-height: calc(100vh - 200px);
-  overflow-y: auto;
 }
 
 .controls-disclosure { min-width: 0; }
 .controls-disclosure > summary { display: none; }
 .sidebar-return-to-graph { display: none; }
+
+@media (width > 780px) {
+  .controls-disclosure {
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-right: 0;
+    border-radius: 8px 0 0 8px;
+    box-shadow: 4px 8px 22px rgb(24 37 44 / 7%);
+  }
+
+  .operations-sidebar {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+  }
+}
 
 .search-matches {
   display: grid;
@@ -204,9 +214,10 @@
   }
 
   .operations-sidebar {
-    max-height: none;
-    border-right: 1px solid var(--line);
+    background: var(--surface);
+    border: 1px solid var(--line);
     border-radius: 8px;
+    box-shadow: 4px 8px 22px rgb(24 37 44 / 7%);
   }
 
   .canvas-region > .legend ul {

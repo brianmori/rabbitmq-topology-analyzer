@@ -51,10 +51,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Use an exchange branching to two queues as the browser tab icon.
+- Separate new uploads, replacements, and deletion in Manage captures. New
+  uploads reject existing IDs, and deletion requires confirmation that names
+  the capture and explains what happens to its retained results.
 - Search by partial virtual host name when choosing a routing expectation
   origin, using the same keyboard controls as exchange search.
+- Load dead-letter coverage, captured quorum placement, topology findings,
+  policy declarations, declaration compatibility, and queue limits when
+  their reports open.
+- Apply quorum broker-loss selections automatically and restore captured
+  placement when the last broker is unchecked.
 - Require release-owner approval after CI passes and before publishing container
   images to Docker Hub and GHCR.
+
+### Fixed
+
+- Make report controls readable on light backgrounds, including Direct
+  references, routing batch actions, and policy observations.
+- Retry a catalogue startup failure in place. Make graph selections easier to
+  inspect, add keyboard shortcuts to the graph and results, and keep focus
+  within evidence reports when loading or paging.
+- Use the same single-vhost cycle limit wording in the sidebar and results
+  drawer, and prevent policy patterns from overlapping their labels.
+- Align the desktop sidebar with the results drawer and give the declaration
+  compatibility setting its own line.
 
 ## [0.2.0] - 2026-11-29
 

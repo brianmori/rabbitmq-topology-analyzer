@@ -49,6 +49,7 @@ _CODE_MESSAGES: Mapping[str, str] = {
     "quorum_run_not_succeeded": "Quorum resilience requires a successful run.",
     "routing_coverage_not_succeeded": "Exchange coverage is available only after a successful run.",
     "result_storage_full": "The completed-result storage quota is full.",
+    "session_analysis_exists": "A session capture already uses this analysis ID.",
     "session_analysis_limit_reached": "This browser session reached its retained-capture limit.",
     "session_store_capacity_reached": "The service reached its retained-capture capacity.",
     "snapshot_revision_mismatch": "The selected snapshot revision is no longer current.",

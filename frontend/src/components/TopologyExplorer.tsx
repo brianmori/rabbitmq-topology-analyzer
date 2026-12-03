@@ -53,6 +53,7 @@ import {
 import { useRoutingRun } from "../operations/useRoutingRun";
 import { clearQuorumRecovery, readQuorumRecovery } from "../operations/quorum";
 import { useQuorumRun } from "../operations/useQuorumRun";
+import { useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   AccessResponse,
   CycleDetail,
@@ -167,7 +168,7 @@ function cycleRunStatusText(
     const scope = `${result.crossVhostCount} cycle${result.crossVhostCount === 1 ? " spans" : "s span"} multiple vhosts.`;
     return `${count} ${scope}${result.truncated ? ` Single-vhost results were limited to ${result.maxCycles}.` : ""}`;
   }
-  return `${count}${result.truncated ? ` Results were truncated at maxCycles=${result.maxCycles}.` : ""}`;
+  return `${count}${result.truncated ? ` Results were truncated at the limit of ${result.maxCycles}.` : ""}`;
 }
 
 function cyclePageStatusText(
@@ -446,7 +447,7 @@ export function TopologyExplorer({
   );
   const parsedMaxCycles = nonNegativeInteger(cycleMaxCycles);
   const cycleMaxCyclesError =
-    parsedMaxCycles === null ? "Maximum cycles must be a non-negative integer." : null;
+    parsedMaxCycles === null ? "Enter a whole number of 0 or more for the single-vhost cycle limit." : null;
   const parsedCandidateMaxCycles = nonNegativeInteger(candidateMaxCycles);
   const candidateMode = cycleMode === "message_loop_candidates";
   const parsedMinLength = optionalPositiveInteger(cycleMinLength);
@@ -516,6 +517,17 @@ export function TopologyExplorer({
     startingCycle ||
     recoveringCycle ||
     activeCycleRun !== null;
+
+  function startDeadLetterCoverage() {
+    setDeadLetterOffset(0);
+    routing.start({ deadLetterCoverage: true });
+  }
+
+  const canOpenOperationReport = drawerOpen && access.capabilities.runGraphOperations && !computeRunActive;
+  useReportOnOpen(canOpenOperationReport && drawerTab === DEAD_LETTER_TAB && !routing.deadLetter.statusText,
+    startDeadLetterCoverage);
+  useReportOnOpen(canOpenOperationReport && drawerTab === QUORUM_TAB && !quorum.statusText,
+    () => quorum.start([]));
 
   const settleUnavailableCycleResult = useCallback(
     (run: CycleRunResponse, error: ApiError) => {
@@ -1537,6 +1549,14 @@ export function TopologyExplorer({
 
   return (
     <>
+      <nav aria-label="Workbench shortcuts" className="workbench-shortcuts">
+        <button type="button" className="secondary-button" onClick={() => focusGraph(false)}>
+          Skip to graph
+        </button>
+        <button type="button" className="secondary-button" onClick={() => openDrawer(drawerTab)}>
+          Skip to results and inspection
+        </button>
+      </nav>
       <div className="workbench-main">
         <details
           ref={controlsDisclosureRef}
@@ -1622,8 +1642,13 @@ export function TopologyExplorer({
         </details>
         <main className="canvas-region">
           <nav className="graph-toolbar" aria-label="Graph inspection and results">
-            <button ref={graphEntryRef} type="button" onClick={() => openDrawer("Inspection")}>
-              {inspectionLabel ? `Details: ${inspectionLabel}` : "Open inspection"}
+            <button
+              ref={graphEntryRef}
+              className={inspectionLabel ? "graph-toolbar__selection" : undefined}
+              type="button"
+              onClick={() => openDrawer("Inspection")}
+            >
+              {inspectionLabel ? `View details for ${inspectionLabel}` : "Open inspection"}
             </button>
             <button type="button" onClick={() => openDrawer("Components")}>
               Components{completedSccRun?.result ? ` (${sccComponents.length})` : ""}
@@ -1631,8 +1656,11 @@ export function TopologyExplorer({
             <button type="button" onClick={() => openDrawer("Cycles")}>
               Cycles{completedCycleRun?.result ? ` (${completedCycleRun.result.cycleCount})` : ""}
             </button>
-            <span className="graph-keyboard-hint">From drawing: Esc to details controls</span>
+            <span className="graph-keyboard-hint">Press Esc in the drawing to reach these controls.</span>
           </nav>
+          <span className="visually-hidden" role="status">
+            {inspectionLabel && `Selected ${inspectionLabel}. View details above the drawing.`}
+          </span>
           <section className="graph-mode" aria-label="Graph presentation">
             <strong>{graphMode}</strong>
             {revealedNodes.length > 0 && (
@@ -1859,7 +1887,7 @@ export function TopologyExplorer({
                       busy: computeRunActive,
                       limit: candidateMode ? candidateMaxCycles : cycleMaxCycles,
                       limitError: candidateMode
-                        ? (parsedCandidateMaxCycles === null ? "Candidate limit must be a non-negative integer." : null)
+                        ? (parsedCandidateMaxCycles === null ? "Enter a whole number of 0 or more for the candidate limit." : null)
                         : cycleMaxCyclesError,
                       unbounded: (candidateMode ? parsedCandidateMaxCycles : parsedMaxCycles) === 0,
                       cancelling: cycleCancelling,
@@ -1919,6 +1947,7 @@ export function TopologyExplorer({
                 {access.capabilities.runGraphOperations && (
                   <div role="tabpanel" id="panel-TopologyFindings" aria-labelledby="tab-TopologyFindings" hidden={drawerTab !== FINDINGS_TAB}>
                     <TopologyFindings
+                      active={drawerTab === FINDINGS_TAB}
                       key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
                       snapshot={topology}
                       vhosts={vhosts}
@@ -1961,10 +1990,7 @@ export function TopologyExplorer({
                 {access.capabilities.runGraphOperations && (
                   <div role="tabpanel" id="panel-DeadLetterCoverage" aria-labelledby="tab-DeadLetterCoverage" hidden={drawerTab !== DEAD_LETTER_TAB}>
                     <DeadLetterCoveragePanel
-                      onStart={() => {
-                        setDeadLetterOffset(0);
-                        routing.start({ deadLetterCoverage: true });
-                      }}
+                      onStart={startDeadLetterCoverage}
                       run={routing.deadLetter}
                       computeRunActive={computeRunActive}
                       offset={deadLetterOffset}
@@ -1979,6 +2005,7 @@ export function TopologyExplorer({
                 {access.capabilities.runGraphOperations && (
                   <div role="tabpanel" id="panel-QueueLimits" aria-labelledby="tab-QueueLimits" hidden={drawerTab !== QUEUE_LIMITS_TAB}>
                     <QueueLimitsPanel
+                      active={drawerTab === QUEUE_LIMITS_TAB}
                       key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
                       snapshot={topology}
                       computeRunActive={computeRunActive}
@@ -1993,6 +2020,7 @@ export function TopologyExplorer({
                 {access.capabilities.viewTopology && (
                   <div role="tabpanel" id="panel-PolicyInventory" aria-labelledby="tab-PolicyInventory" hidden={drawerTab !== POLICIES_TAB}>
                     <PolicyInventory
+                      active={drawerTab === POLICIES_TAB}
                       key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
                       snapshot={topology}
                       computeRunActive={computeRunActive}
@@ -2021,6 +2049,7 @@ export function TopologyExplorer({
                 {access.capabilities.viewTopology && (
                   <div role="tabpanel" id="panel-DeclarationCompatibility" aria-labelledby="tab-DeclarationCompatibility" hidden={drawerTab !== COMPATIBILITY_TAB}>
                     <DeclarationCompatibility
+                      active={drawerTab === COMPATIBILITY_TAB}
                       key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision])}
                       snapshot={topology}
                       nodesById={nodesById}

@@ -1,12 +1,15 @@
 /* Results drawer, safe details, and operation results. */
 
 .results-drawer {
-  margin: 0 0 1rem;
   background: var(--surface);
   border: 1px solid var(--line);
   border-top: 0;
   border-radius: 0 0 8px 8px;
   box-shadow: 0 8px 22px rgb(24 37 44 / 8%);
+}
+
+@media (width > 780px) {
+  .results-drawer { border-bottom-left-radius: 0; }
 }
 
 .drawer-toggle {
@@ -91,6 +94,25 @@
   gap: 0.7rem;
 }
 
+.compatibility-rule-note {
+  display: grid;
+  min-width: 0;
+  justify-items: start;
+  gap: 0.35rem;
+}
+
+.compatibility-rule-note p { margin: 0; }
+
+.compatibility-rule-note code {
+  max-width: 100%;
+  padding: 0.25rem 0.45rem;
+  color: var(--ink);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 0.76rem;
+}
+
 .routing-coverage-list {
   display: grid;
   gap: 0.45rem;
@@ -140,7 +162,19 @@
   margin-block-start: 0.5rem;
 }
 
+.policy-declaration code {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  white-space: pre-wrap;
+}
+
 .routing-evidence button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+
+.report-status:empty { position: absolute; }
 
 .routing-queue-picker {
   min-width: 0;
@@ -167,6 +201,11 @@
   max-height: 10rem;
   overflow: auto;
   padding: 0.25rem;
+}
+
+.routing-queue-options input[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.58;
 }
 
 .routing-queue-options label,

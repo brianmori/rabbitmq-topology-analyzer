@@ -168,6 +168,15 @@
   justify-content: flex-end;
 }
 
+.top-bar__actions .secondary-button {
+  color: #f4f9fa;
+  background: transparent;
+}
+
+.top-bar__actions .secondary-button:hover:not(:disabled) {
+  background: var(--brand);
+}
+
 .auth-shell {
   gap: 0.8rem;
   text-align: center;
@@ -204,12 +213,31 @@
   border-bottom: 1px solid #d8cfaa;
 }
 
+.workbench-shortcuts {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  max-width: calc(100% - 2rem);
+  margin: 0.35rem 1rem;
+  padding: 0.4rem;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  box-shadow: var(--shadow);
+}
+
+.workbench-shortcuts:not(:focus-within) {
+  clip-path: inset(50%);
+}
+
 .workbench-main {
   display: grid;
   grid-template-columns: 290px minmax(0, 1fr);
   gap: 0;
   align-items: stretch;
-  padding: 1rem 1rem 0;
+  padding: 1rem;
 }
 
 .startup-state,
@@ -283,6 +311,6 @@
   .workbench-main {
     grid-template-columns: 1fr;
     gap: 0.75rem;
-    padding: 0.6rem;
+    padding: 0.6rem 0.6rem 1.6rem;
   }
 }

@@ -200,7 +200,7 @@ describe("retrying a changed snapshot in App", () => {
       } else {
         expect(await screen.findByText("No captures available")).toBeVisible();
         expect(screen.queryByLabelText("RabbitMQ topology graph")).not.toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "Upload capture" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: "Manage captures" })).toBeEnabled();
       }
       expect(reads("/api/analyses")).toBe(2);
       expect(reads(topologyUrl(original))).toBe(1);

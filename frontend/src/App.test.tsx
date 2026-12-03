@@ -223,10 +223,10 @@ describe("App", () => {
         expect(await screen.findByText("Topology access unavailable")).toBeVisible();
       }
       if (profile.capabilities.manageUploads) {
-        expect(screen.getByRole("button", { name: "Upload capture" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: "Manage captures" })).toBeEnabled();
         expect(screen.getByRole("button", { name: "Compare captures" })).toBeEnabled();
       } else {
-        expect(screen.queryByRole("button", { name: "Upload capture" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Manage captures" })).not.toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "Compare captures" })).not.toBeInTheDocument();
       }
       if (profile.capabilities.runGraphOperations) {
@@ -740,7 +740,7 @@ describe("App", () => {
     );
     expect(screen.getByLabelText("RabbitMQ topology graph")).toHaveTextContent("orders.events");
     expect(screen.getByText(/offline configuration snapshot/i)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Upload capture" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Manage captures" })).toBeEnabled();
   });
 
   it("keeps a late topology response from replacing the newer selection", async () => {
@@ -823,7 +823,7 @@ describe("App", () => {
     await user.tab();
     expect(screen.getByText("Revision:")).toHaveFocus();
     await user.tab();
-    expect(screen.getByRole("button", { name: "Upload capture" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Manage captures" })).toHaveFocus();
     await user.tab();
     expect(screen.getByRole("button", { name: "Compare captures" })).toHaveFocus();
     await user.tab();
@@ -838,11 +838,11 @@ describe("App", () => {
       [topologyUrl]: { body: topologyFixture },
     });
     render(<App />);
-    const opener = await screen.findByRole("button", { name: "Upload capture" });
+    const opener = await screen.findByRole("button", { name: "Manage captures" });
 
     await user.click(opener);
 
-    const dialog = screen.getByRole("dialog", { name: "Manage captured analysis" });
+    const dialog = screen.getByRole("dialog", { name: "Manage captures" });
     const shell = document.querySelector(".app-shell");
     expect(dialog).toBeVisible();
     expect(shell).toHaveAttribute("inert");
@@ -854,7 +854,7 @@ describe("App", () => {
     await user.keyboard("{Escape}");
 
     expect(
-      screen.queryByRole("dialog", { name: "Manage captured analysis" }),
+      screen.queryByRole("dialog", { name: "Manage captures" }),
     ).not.toBeInTheDocument();
     expect(shell).not.toHaveAttribute("inert");
     expect(opener).toHaveFocus();
@@ -876,7 +876,7 @@ describe("App", () => {
     render(<App />);
 
     await screen.findByLabelText("RabbitMQ topology graph");
-    expect(screen.queryByRole("button", { name: "Upload capture" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Manage captures" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete capture" })).not.toBeInTheDocument();
   });
 
@@ -890,7 +890,7 @@ describe("App", () => {
     render(<App />);
 
     expect(await screen.findByText(/Upload a session capture/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Upload capture" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Manage captures" })).toBeEnabled();
     expect(sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY)).toBeNull();
   });
 
@@ -1027,7 +1027,7 @@ describe("App", () => {
     expect(screen.getByRole("combobox", { name: "Capture" })).toHaveValue(
       "static:orders-production",
     );
-    expect(screen.getByRole("button", { name: "Upload capture" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Manage captures" })).toBeEnabled();
     expect(sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY)).toBeNull();
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/analyses")).toHaveLength(2);
   });
@@ -1051,8 +1051,8 @@ describe("App", () => {
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
 
-    await user.click(screen.getByRole("button", { name: "Upload capture" }));
-    const dialog = screen.getByRole("dialog", { name: "Manage captured analysis" });
+    await user.click(screen.getByRole("button", { name: "Manage captures" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage captures" });
     await user.type(within(dialog).getByLabelText("Analysis ID"), "session-capture");
     await user.type(within(dialog).getByLabelText("Display label (optional)"), "Session capture");
     await user.upload(
@@ -1121,8 +1121,9 @@ describe("App", () => {
     await user.click(component);
     expect(component).toBeChecked();
 
-    await user.click(screen.getByRole("button", { name: "Upload capture" }));
-    const dialog = screen.getByRole("dialog", { name: "Manage captured analysis" });
+    await user.click(screen.getByRole("button", { name: "Manage captures" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage captures" });
+    await user.click(within(dialog).getByRole("radio", { name: "Replace a capture" }));
     await user.upload(
       within(dialog).getByLabelText("Definitions export"),
       new File(["same"], "definitions.json", { type: "application/json" }),
@@ -1178,8 +1179,9 @@ describe("App", () => {
     sessionStorage.setItem(ACTIVE_SCC_RUN_STORAGE_KEY, "stale-scc");
     sessionStorage.setItem(ACTIVE_CYCLE_RUN_STORAGE_KEY, "stale-cycle");
 
-    await user.click(screen.getByRole("button", { name: "Upload capture" }));
-    const dialog = screen.getByRole("dialog", { name: "Manage captured analysis" });
+    await user.click(screen.getByRole("button", { name: "Manage captures" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage captures" });
+    await user.click(within(dialog).getByRole("radio", { name: "Replace a capture" }));
     await user.upload(
       within(dialog).getByLabelText("Definitions export"),
       new File(["changed"], "definitions.json", { type: "application/json" }),
@@ -1230,8 +1232,9 @@ describe("App", () => {
     expect(await screen.findByRole("article", { name: "Cycle 2 path" })).toBeVisible();
     sessionStorage.setItem(ACTIVE_CYCLE_RUN_STORAGE_KEY, "identical-cycle-recovery");
 
-    await user.click(screen.getByRole("button", { name: "Upload capture" }));
-    const dialog = screen.getByRole("dialog", { name: "Manage captured analysis" });
+    await user.click(screen.getByRole("button", { name: "Manage captures" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage captures" });
+    await user.click(within(dialog).getByRole("radio", { name: "Replace a capture" }));
     await user.upload(
       within(dialog).getByLabelText("Definitions export"),
       new File(["same"], "definitions.json", { type: "application/json" }),
@@ -1275,8 +1278,9 @@ describe("App", () => {
     expect(await screen.findByRole("article", { name: "Cycle 2 path" })).toBeVisible();
     sessionStorage.setItem(ACTIVE_CYCLE_RUN_STORAGE_KEY, "changed-cycle-recovery");
 
-    await user.click(screen.getByRole("button", { name: "Upload capture" }));
-    const dialog = screen.getByRole("dialog", { name: "Manage captured analysis" });
+    await user.click(screen.getByRole("button", { name: "Manage captures" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage captures" });
+    await user.click(within(dialog).getByRole("radio", { name: "Replace a capture" }));
     await user.upload(
       within(dialog).getByLabelText("Definitions export"),
       new File(["changed"], "definitions.json", { type: "application/json" }),
@@ -1304,8 +1308,10 @@ describe("App", () => {
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
 
-    await user.click(screen.getByRole("button", { name: "Upload capture" }));
-    await user.click(screen.getByRole("button", { name: "Delete capture" }));
+    await user.click(screen.getByRole("button", { name: "Manage captures" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage captures" });
+    await user.click(within(dialog).getByRole("radio", { name: "Delete a capture" }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete capture and results" }));
 
     expect(await screen.findByText("No captures available")).toBeVisible();
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/analyses")).toHaveLength(1);
@@ -1346,9 +1352,10 @@ describe("App", () => {
       "session:session-capture",
     );
 
-    await user.click(screen.getByRole("button", { name: "Upload capture" }));
-    const dialog = screen.getByRole("dialog", { name: "Manage captured analysis" });
-    await user.click(within(dialog).getByRole("button", { name: "Delete capture" }));
+    await user.click(screen.getByRole("button", { name: "Manage captures" }));
+    const dialog = screen.getByRole("dialog", { name: "Manage captures" });
+    await user.click(within(dialog).getByRole("radio", { name: "Delete a capture" }));
+    await user.click(within(dialog).getByRole("button", { name: "Delete capture and results" }));
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/catalogue was refreshed/i);
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
