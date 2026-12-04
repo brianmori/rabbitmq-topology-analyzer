@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+Compare captures before and after a RabbitMQ change, inspect the routing
+evidence behind each verdict, and model quorum loss on captured broker placement.
+
 ### Added
 
 - Compare Before and After captures from the same RabbitMQ cluster. Page
@@ -64,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   placement when the last broker is unchecked.
 - Require release-owner approval after CI passes and before publishing container
   images to Docker Hub and GHCR.
+- Update the project README with screenshots of the topology workbench,
+  capture comparison, and quorum resilience reports.
 
 ### Fixed
 
@@ -163,6 +170,7 @@ analyze captured RabbitMQ configurations offline.
 > application sessions, jobs, and retained results. Configured static captures
 > load again at startup.
 
-[Unreleased]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/brianmori/rabbitmq-topology-analyzer/releases/tag/v0.1.0

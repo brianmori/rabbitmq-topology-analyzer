@@ -32,7 +32,7 @@ Ingress requires an explicit host and controller configuration.
 Keep credentials out of values files and Git. Create/manage provider Secrets
 outside Helm in the release namespace. Only the selected provider's keys are
 projected into a read-only volume, readable by UID/GID 10001. See the
-[application guide](../../README.md#run-with-docker) for the users-file and
+[application guide](../../docs/docker.md#http-basic-example) for the users-file and
 role-mapping JSON formats, Argon2 requirements, and provider behavior.
 
 Basic values reference an existing Secret containing the `users.json` key:
@@ -73,16 +73,129 @@ restart the Deployment with `kubectl rollout restart deployment/NAME -n topology
 provider files are loaded at process startup. ConfigMap changes automatically
 change the pod-template checksum and trigger replacement.
 
+## Authorization
+
+Grant `viewer` to people who inspect topologies and run analyses. Grant
+`analyst` to those who also need to upload, replace, delete, or compare
+captures. Both roles can see shared static captures. Uploads, runs, and
+comparison reports belong to the session that created them.
+
+Configure roles in the files mounted from `auth.existingSecret`:
+
+- **Basic:** Set each user’s `roles` in the file selected by `auth.basic.usersKey`.
+- **OIDC:** Set `auth.oidc.roleClaim` to the ID-token claim your provider supplies.
+  In the file selected by `auth.oidc.roleMappingKey`, map claim values to
+  application roles. An unmapped user who signs in has no topology access.
+
+With `auth.mode: none`, every caller has analyst access.
+[Full authorization matrix](../../docs/design/api-contract.md#authorization-matrix--decided-for-the-authenticated-modes)
+
+## Logging
+
+The application and Uvicorn write to stdout and stderr. For the example
+release, read them with Kubernetes timestamps:
+
+```bash
+kubectl -n topology logs --timestamps --follow \
+  deployment/topology-rabbitmq-topology-analyzer -c application
+```
+
+For OIDC, set `UVICORN_ACCESS_LOG=false` in the application container and
+configure the ingress to omit query strings for `/api/auth/oidc/callback`.
+For an existing release using the default format, apply the environment
+setting with:
+
+```bash
+kubectl -n topology set env deployment/topology-rabbitmq-topology-analyzer \
+  --containers=application UVICORN_ACCESS_LOG=false
+```
+
+Keep the setting in your Deployment overlay for future Helm upgrades. This
+change recreates the Pod. The server and application logs stay available.
+
+### Custom log format
+
+Prepare a Uvicorn `logging.json` on your workstation. The
+[backend logging example](../../docs/docker.md#backend-logging) generates one
+with timestamps and logger names. From the directory containing that file,
+create a ConfigMap in the release namespace.
+
+```bash
+kubectl -n topology create configmap topology-logging \
+  --from-file=logging.json=./logging.json \
+  --dry-run=client -o yaml | kubectl -n topology apply -f -
+```
+
+Save the following strategic merge patch as `topology-logging-patch.yaml`.
+It mounts the ConfigMap read-only and sets the log level to `info`. This OIDC
+example also disables HTTP access logs.
+
+```yaml
+spec:
+  template:
+    spec:
+      containers:
+        - name: application
+          env:
+            - name: UVICORN_LOG_CONFIG
+              value: /etc/topology-logging/logging.json
+            - name: UVICORN_LOG_LEVEL
+              value: "info"
+            - name: UVICORN_ACCESS_LOG
+              value: "false"
+          volumeMounts:
+            - name: logging
+              mountPath: /etc/topology-logging
+              readOnly: true
+      volumes:
+        - name: logging
+          configMap:
+            name: topology-logging
+```
+
+Apply the patch to the example release.
+
+```bash
+kubectl -n topology patch deployment topology-rabbitmq-topology-analyzer \
+  --type=strategic --patch-file topology-logging-patch.yaml
+```
+
+Keep the ConfigMap and patch in your deployment configuration and apply the
+patch to the Helm-rendered Deployment on future releases. Uvicorn reads the
+logging file at startup, so changing this separate ConfigMap requires a
+Deployment restart. The chart recreates its single Pod and clears uploads,
+running jobs, and sign-ins on replacement. Use your cluster's log collector
+for retention across Pod replacements.
+
 ## Static captures and Ingress
 
-Without `captures.existingClaim`, the image starts with an empty static catalogue
-and accepts session uploads. To add static captures, set that value to an
-existing PVC containing `manifest.json` and its referenced capture files at the
-volume root. The claim and mount are read-only at `/captures`; UID/GID 10001
-must be able to read the files. The chart does not create or populate the PVC.
-See the [manifest format](../../README.md#read-only-static-captures).
+### Preload static captures
 
-Ingress is controller-neutral and disabled by default:
+Create and populate a persistent volume claim (PVC) in the release namespace.
+Put `manifest.json` at the **root of the volume**, with the definitions and
+optional paired queue and exchange dumps in the subdirectories named in the
+manifest. One PVC can serve several RabbitMQ clusters. Use a separate manifest
+entry for each selectable capture. [Directory layout and two-cluster manifest](../../docs/docker.md#read-only-static-captures)
+
+Set the name of your existing claim in the values file used for the Helm install.
+
+```yaml
+captures:
+  existingClaim: topology-captures
+```
+
+The chart mounts the claim read-only at `/captures` and points the analyzer at
+that directory. UID/GID 10001 needs to read the files and traverse the
+directories. Without a claim, the image starts with an empty static catalogue
+and accepts session uploads. After updating the mounted files, restart the
+Deployment to reload the catalogue. Pod replacement clears session uploads,
+jobs, and results.
+
+### Ingress and TLS
+
+To serve HTTPS through an Ingress controller, provide an existing TLS Secret
+in the release namespace containing the certificate for `ingress.host` and
+its matching private key. Reference the Secret by name in your values file.
 
 ```yaml
 ingress:
