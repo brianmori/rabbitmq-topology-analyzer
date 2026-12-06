@@ -386,6 +386,35 @@ export interface SccRunResponse extends RunBase {
   result: { components: ReadonlyArray<SccComponent> } | null;
 }
 
+export type PolicyCheckCondition =
+  | { kind: "selects_policy"; policyKind: PolicyKind; policyName: string }
+  | { kind: "byte_limit_at_most"; maxBytes: string }
+  | { kind: "dead_letter_exchange_is"; exchangeName: string };
+
+export interface PolicyCheckParameters {
+  queueNodeId: string;
+  conditions: ReadonlyArray<PolicyCheckCondition>;
+}
+
+export interface PolicyConditionOutcome {
+  condition: PolicyCheckCondition;
+  verdict: RoutingResult["verdict"];
+  selection: { status: PolicySelection["status"]; policyName: string | null } | null;
+  setting: QueueLimitSetting | null;
+  targetInGraph: boolean | null;
+}
+
+export interface PolicyCheckResult {
+  queueNodeId: string;
+  verdict: RoutingResult["verdict"];
+  conditions: ReadonlyArray<PolicyConditionOutcome>;
+}
+
+export interface PolicyCheckRunResponse extends RunBase {
+  operation: "policy_check";
+  result: PolicyCheckResult | null;
+}
+
 export type CycleSearchMode = "structural_cycles" | "message_loop_candidates";
 
 export interface CycleRunResponse extends RunBase {

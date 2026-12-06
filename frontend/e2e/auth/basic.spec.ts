@@ -72,7 +72,7 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
         await expect(page.getByRole("button", { name: "Run structural cycles" })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Check a routing expectation" })).toHaveCount(0);
         await expect(page.getByRole("tab", { name: "Exchange routing coverage" })).toHaveCount(0);
-        for (const operation of ["scc-runs", "cycle-runs", "routing-runs", "routing-runs/batch", "routing-runs/coverage"]) {
+        for (const operation of ["scc-runs", "cycle-runs", "routing-runs", "routing-runs/batch", "routing-runs/coverage", "policy-check-runs"]) {
           const denied = await context.request.post(`${basicOrigin}/api/${operation}`, {
             headers: { "X-Session-Token": randomUUID(), "Idempotency-Key": randomUUID() },
             data: {
@@ -119,6 +119,63 @@ async function openRoutingCapture(page: Page, capture: string) {
   await expect(panel).toBeVisible();
   return panel;
 }
+
+test("a Basic viewer checks queue policy and reads the scope of each verdict", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    await page.getByRole("combobox", { name: "Capture" }).selectOption("static:routing-dead-letter");
+    await page.getByRole("button", { name: "Inspect queue missing-source, vhost /", exact: true }).click();
+    await page.getByRole("region", { name: "Resource details" }).getByRole("button", { name: "Check policy" }).press("Enter");
+    await expect(page.getByRole("tab", { name: "Policy check" })).toBeFocused();
+    const panel = page.getByRole("tabpanel", { name: "Policy check" });
+    const run = panel.getByRole("button", { name: "Run policy check" });
+    const rows = panel.getByRole("list", { name: "Condition results" }).locator(":scope > li");
+    await expect(run).toBeDisabled();
+    await panel.getByRole("checkbox", { name: "Check configured dead-letter exchange" }).check();
+    const exchange = panel.getByRole("textbox", { name: "Dead-letter exchange name" });
+    await exchange.fill("missing-dead");
+    let holdPolls = true;
+    let starts = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/policy-check-runs") starts++;
+    });
+    await page.route("**/api/policy-check-runs/*?*", async (route) => {
+      if (holdPolls) await route.abort();
+      else await route.continue();
+    });
+    await run.click();
+    await expect.poll(() => page.evaluate(() => {
+      const recovery = sessionStorage.getItem("rabbitmq-topology-active-policy-check");
+      return recovery ? JSON.parse(recovery).runId : null;
+    })).toMatch(/^[0-9a-f-]{36}$/);
+    holdPolls = false;
+    await page.reload();
+    await expect(exchange).toHaveValue("missing-dead");
+    await expect(panel.getByRole("heading", { name: "Overall verdict · satisfied" })).toBeVisible();
+    expect(starts).toBe(1);
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText("The configured exchange has no node in this capture’s topology.");
+    await expect(rows.first()).toContainText("The verdict covers the configured exchange name.");
+
+    await panel.getByRole("checkbox", { name: "Require operator policy" }).check();
+    await panel.getByRole("textbox", { name: "Operator policy name" }).fill("expected-operator");
+    await run.click();
+    await expect(panel.getByRole("heading", { name: "Overall verdict · undetermined" })).toBeVisible();
+    await expect(rows.first()).toContainText("Policy selection evidence unavailable in this capture.");
+    await expect(rows.last()).toContainText(/Configured dead-letter exchange is missing-dead · satisfied/);
+
+    await exchange.fill("dead");
+    await run.click();
+    await expect(panel.getByRole("heading", { name: "Overall verdict · violated" })).toBeVisible();
+    await expect(rows.last()).toContainText(/Configured dead-letter exchange is dead · violated/);
+    await expect(rows.last()).toContainText("Configured exchange · missing-dead");
+  } finally {
+    await context.close();
+  }
+});
 
 async function chooseRoutingVhost(panel: Locator, vhost: string) {
   await panel.getByRole("combobox", { name: "Origin virtual host" }).fill(vhost);

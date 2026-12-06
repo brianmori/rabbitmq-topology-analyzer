@@ -28,6 +28,8 @@ import type {
   DeclarationCompatibilityRule,
   NamedRoutingSelection,
   PolicyDeclaration,
+  PolicyCheckParameters,
+  PolicyCheckRunResponse,
   PolicyFindingKind,
   PolicyFindingsPage,
   PolicyIdentity,
@@ -834,6 +836,31 @@ export async function requestQuorumRun(
   );
   if (!response.ok) throw await apiError(response, "quorum_run_unavailable");
   return response.json() as Promise<QuorumRunResponse>;
+}
+
+/** Starts or replays a policy check on the captured queue. */
+export async function startPolicyCheck(
+  snapshot: SnapshotIdentity, parameters: PolicyCheckParameters, idempotencyKey: string, signal: AbortSignal,
+): Promise<PolicyCheckRunResponse> {
+  const { source, analysisId, snapshotRevision } = snapshot;
+  const response = await apiFetch("/api/policy-check-runs", {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify({ source, analysisId, snapshotRevision, ...parameters }),
+  }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "policy_check_start_failed");
+  return response.json() as Promise<PolicyCheckRunResponse>;
+}
+
+/** Polls or cancels a caller-owned policy check on its exact revision. */
+export async function requestPolicyCheck(
+  runId: string, snapshotRevision: string, method: "GET" | "DELETE", signal: AbortSignal,
+): Promise<PolicyCheckRunResponse> {
+  const query = new URLSearchParams({ snapshot_revision: snapshotRevision });
+  const response = await apiFetch(`/api/policy-check-runs/${encodeURIComponent(runId)}?${query}`,
+    { method, signal }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "policy_check_unavailable");
+  return response.json() as Promise<PolicyCheckRunResponse>;
 }
 
 /** Pages retained quorum evidence in SDK queue order. */

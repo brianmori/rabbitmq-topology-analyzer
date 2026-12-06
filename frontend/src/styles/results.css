@@ -258,6 +258,13 @@
 }
 .routing-check-list li { min-width: 0; max-width: 100%; }
 .routing-check-list button { max-width: 100%; overflow-wrap: anywhere; }
+
+.policy-condition-toggle {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin-block: 0.25rem;
+}
 .routing-check-list [aria-current="true"] {
   border-color: var(--brand);
   box-shadow: inset 0 0 0 1px var(--brand);

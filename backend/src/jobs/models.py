@@ -30,6 +30,7 @@ class OperationKind(StrEnum):
     EXCHANGE_ROUTING_COVERAGE = "exchange_routing_coverage"
     DEAD_LETTER_COVERAGE = "dead_letter_coverage"
     QUORUM_RESILIENCE = "quorum_resilience"
+    POLICY_CHECK = "policy_check"
 
     @property
     def start_route_scope(self) -> OperationKind:

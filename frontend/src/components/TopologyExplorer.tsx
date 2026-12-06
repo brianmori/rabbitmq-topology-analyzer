@@ -51,6 +51,8 @@ import {
   type RoutingBatchDraft,
 } from "../operations/routing";
 import { useRoutingRun } from "../operations/useRoutingRun";
+import { clearPolicyCheckRecovery, readPolicyCheckRecovery } from "../operations/policyCheck";
+import { usePolicyCheckRun } from "../operations/usePolicyCheckRun";
 import { clearQuorumRecovery, readQuorumRecovery } from "../operations/quorum";
 import { useQuorumRun } from "../operations/useQuorumRun";
 import { useReportOnOpen } from "../operations/useReportOnOpen";
@@ -78,6 +80,7 @@ import type { ResourceVisibility } from "./ResourceNavigation";
 import { DeadLetterCoveragePanel } from "./DeadLetterCoveragePanel";
 import { DeclarationCompatibility } from "./DeclarationCompatibility";
 import { PolicyInventory } from "./PolicyInventory";
+import { PolicyCheckPanel } from "./PolicyCheckPanel";
 import { QueueLimitsPanel } from "./QueueLimitsPanel";
 import { QuorumResiliencePanel } from "./QuorumResiliencePanel";
 import { RoutingCoveragePanel } from "./RoutingCoveragePanel";
@@ -97,7 +100,8 @@ const FINDINGS_TAB = "Topology findings";
 const POLICIES_TAB = "Policy inventory";
 const QUORUM_TAB = "Quorum resilience";
 const COMPATIBILITY_TAB = "RabbitMQ 4.3 declaration compatibility";
-const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, DEAD_LETTER_TAB, FINDINGS_TAB, QUEUE_LIMITS_TAB, POLICIES_TAB, QUORUM_TAB, COMPATIBILITY_TAB] as const;
+const POLICY_CHECK_TAB = "Policy check";
+const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, DEAD_LETTER_TAB, FINDINGS_TAB, QUEUE_LIMITS_TAB, POLICIES_TAB, QUORUM_TAB, COMPATIBILITY_TAB, POLICY_CHECK_TAB] as const;
 const FILTER_LIST = new Intl.ListFormat("en");
 type DrawerTab = (typeof DRAWER_TABS)[number];
 
@@ -109,6 +113,7 @@ function drawerTabId(tab: DrawerTab): string {
   if (tab === POLICIES_TAB) return "PolicyInventory";
   if (tab === QUORUM_TAB) return "QuorumResilience";
   if (tab === COMPATIBILITY_TAB) return "DeclarationCompatibility";
+  if (tab === POLICY_CHECK_TAB) return "PolicyCheck";
   return tab === COVERAGE_TAB ? "RoutingCoverage" : tab;
 }
 
@@ -237,7 +242,8 @@ export function TopologyExplorer({
       if ("deadLetterCoverage" in recovery) return DEAD_LETTER_TAB;
       return "routingKey" in recovery ? COVERAGE_TAB : "Routing expectation";
     }
-    return access.capabilities.runGraphOperations && readQuorumRecovery(topology) ? QUORUM_TAB : "Inspection";
+    if (access.capabilities.runGraphOperations && readQuorumRecovery(topology)) return QUORUM_TAB;
+    return access.capabilities.runGraphOperations && readPolicyCheckRecovery(topology) ? POLICY_CHECK_TAB : "Inspection";
   });
   const [controlsOpen, setControlsOpen] = useState(
     () => !window.matchMedia("(max-width: 780px)").matches,
@@ -358,6 +364,14 @@ export function TopologyExplorer({
     }
     return readQuorumRecovery(topology);
   });
+  const [policyCheckRecovery] = useState(() => {
+    if (pendingSccRecovery || pendingCycleRecovery || routingRecovery || quorumRecovery || !access.capabilities.runGraphOperations) {
+      clearPolicyCheckRecovery();
+      return null;
+    }
+    return readPolicyCheckRecovery(topology);
+  });
+  const [policyQueueId, setPolicyQueueId] = useState<string | null>(policyCheckRecovery?.queueNodeId ?? null);
   const [failedBrokerNodes, setFailedBrokerNodes] = useState<ReadonlyArray<string>>(quorumRecovery?.failedNodes ?? []);
   const [routingSelection, setRoutingSelection] = useState<RoutingSelection>(() =>
     routingRecovery && "selection" in routingRecovery ? routingRecovery.selection : EMPTY_ROUTING_SELECTION,
@@ -504,11 +518,12 @@ export function TopologyExplorer({
   );
   const routing = useRoutingRun(topology, routingRecovery, isWorkspaceCurrent, requestErrorMessage);
   const quorum = useQuorumRun(topology, quorumRecovery, isWorkspaceCurrent, requestErrorMessage);
+  const policyCheck = usePolicyCheckRun(topology, policyCheckRecovery, isWorkspaceCurrent, requestErrorMessage);
   const tracePending = tracePendingRoot !== null;
   const computeRunActive =
     tracePending || findingsPending || queueLimitsPending || policyInventoryPending ||
     declarationCompatibilityPending ||
-    routing.active || quorum.active ||
+    routing.active || quorum.active || policyCheck.active ||
     pendingSccRecovery !== null ||
     pendingCycleRecovery !== null ||
     startingScc ||
@@ -1529,8 +1544,10 @@ export function TopologyExplorer({
     focusResultSelection({ kind: "edge", id }, { kind: "jump", id: source.id, relatedNodeId: target.id });
   }
 
+  const policyQueue = policyQueueId ? nodesById.get(policyQueueId) : undefined;
   const drawerTabs = DRAWER_TABS.filter((tab) =>
     (tab !== "Trace" || trace !== null) &&
+    (tab !== POLICY_CHECK_TAB || (access.capabilities.runGraphOperations && policyQueue)) &&
     ((tab !== POLICIES_TAB && tab !== COMPATIBILITY_TAB) || access.capabilities.viewTopology) &&
     ((tab !== "Routing expectation" && tab !== COVERAGE_TAB && tab !== DEAD_LETTER_TAB && tab !== FINDINGS_TAB && tab !== QUEUE_LIMITS_TAB && tab !== QUORUM_TAB) || access.capabilities.runGraphOperations),
   );
@@ -1539,6 +1556,7 @@ export function TopologyExplorer({
     { tab: DEAD_LETTER_TAB, run: routing.deadLetter, label: "Cancel dead-letter coverage" },
     { tab: "Routing expectation", run: routing, label: routing.isBatch ? "Cancel routing batch" : "Cancel routing check" },
     { tab: QUORUM_TAB, run: quorum, label: "Cancel quorum resilience" },
+    { tab: POLICY_CHECK_TAB, run: policyCheck, label: "Cancel policy check" },
   ].find(({ tab, run }) => run.canCancel && (!drawerOpen || drawerTab !== tab));
   const emptyReason =
     !trace && !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
@@ -1834,6 +1852,14 @@ export function TopologyExplorer({
                       });
                     }}
                   >
+                    {drawerTab === "Inspection" && access.capabilities.runGraphOperations &&
+                      selectedNode?.type === "queue" && !selectedNode.data.isMissing && (
+                        <button type="button" className="secondary-button"
+                          disabled={policyCheck.active && policyQueueId !== selectedNode.id} onClick={() => {
+                            setPolicyQueueId(selectedNode.id);
+                            openDrawer(POLICY_CHECK_TAB);
+                          }}>Check policy</button>
+                      )}
                     {drawerTab === "Inspection" && selectedNode && selectedNode.type !== "shovel" && (
                       <DirectReferences
                         key={JSON.stringify([topology.source, topology.analysisId, topology.snapshotRevision, selectedNode.id])}
@@ -1848,6 +1874,13 @@ export function TopologyExplorer({
                     )}
                   </DetailsPanel>
                 </div>
+                {access.capabilities.runGraphOperations && policyQueue && (
+                  <div role="tabpanel" id="panel-PolicyCheck" aria-labelledby="tab-PolicyCheck" hidden={drawerTab !== POLICY_CHECK_TAB}>
+                    <PolicyCheckPanel key={policyQueue.id} queue={policyQueue}
+                      initialConditions={policyCheckRecovery?.queueNodeId === policyQueue.id ? policyCheckRecovery.conditions : []}
+                      run={policyCheck} computeRunActive={computeRunActive} />
+                  </div>
+                )}
                 <div
                   role="tabpanel"
                   id="panel-Components"
