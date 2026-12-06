@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Check policy from a captured queue’s details. Choose policy selection,
+  effective byte-limit, or configured dead-letter exchange conditions and
+  review the overall verdict and SDK evidence for each condition.
 - Find redundant topic bindings in Topology findings. Review the literal key
   and its covering wildcard for the same exchange and destination, then open
   either exact binding in Inspection.

@@ -35,6 +35,7 @@ from cycles.router import router as cycles_router
 from definitions.config import configure_capture_uploads
 from definitions.router import router as definitions_router
 from jobs.runtime import configure_job_runtime, shutdown_job_runtime
+from policy_checks.router import router as policy_checks_router
 from quorum.router import router as quorum_router
 from routing.router import router as routing_router
 from scc.router import router as scc_router
@@ -99,6 +100,7 @@ app.include_router(scc_router, prefix="/api")
 app.include_router(cycles_router, prefix="/api")
 app.include_router(routing_router, prefix="/api")
 app.include_router(quorum_router, prefix="/api")
+app.include_router(policy_checks_router, prefix="/api")
 
 
 @app.get("/api/health")

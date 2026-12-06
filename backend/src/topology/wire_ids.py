@@ -89,6 +89,15 @@ def decode_node_wire_id(value: str) -> DecodedNodeWireId:
     return decoded
 
 
+def captured_node_id(topology: ClusterTopology, wire_id: str, kind: NodeKind) -> NodeId:
+    """Require a captured node of the requested kind in the current topology."""
+    decoded = decode_node_wire_id(wire_id)
+    node = decoded.node_id
+    if decoded.is_missing or node.kind is not kind or node not in topology.all_node_ids:
+        raise ValueError("Expected a captured node of the requested kind")
+    return node
+
+
 @dataclass(frozen=True, slots=True)
 class TopologyWireIds:
     """One topology's stable mapping reused by topology and result adapters."""

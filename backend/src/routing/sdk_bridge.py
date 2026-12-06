@@ -28,7 +28,7 @@ from routing.schemas import (
     RoutingResult,
     RoutingSelection,
 )
-from topology.wire_ids import decode_node_wire_id, node_wire_id
+from topology.wire_ids import captured_node_id, node_wire_id
 
 if TYPE_CHECKING:
     from rabbitmq_management_sdk.topology import ClusterTopology, NodeId, RoutingContractResult
@@ -42,16 +42,9 @@ class InvalidRoutingSelection(ValueError):
 
 def _captured_node(topology: ClusterTopology, wire_id: str, kind: NodeKind, code: str) -> NodeId:
     try:
-        decoded = decode_node_wire_id(wire_id)
+        return captured_node_id(topology, wire_id, kind)
     except (ValueError, RecursionError) as exc:
         raise InvalidRoutingSelection(code) from exc
-    if (
-        decoded.is_missing
-        or decoded.node_id.kind is not kind
-        or decoded.node_id not in topology.all_node_ids
-    ):
-        raise InvalidRoutingSelection(code)
-    return decoded.node_id
 
 
 def _routing_input(

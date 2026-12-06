@@ -20,6 +20,7 @@ import { clearSccRecovery, readStoredSccRecovery } from "./operations/scc";
 import { clearCycleRecovery, readStoredCycleRecovery } from "./operations/cycles";
 import { clearRoutingRecovery, readStoredRoutingRecovery } from "./operations/routing";
 import { clearQuorumRecovery, readStoredQuorumRecovery } from "./operations/quorum";
+import { clearPolicyCheckRecovery, readStoredPolicyCheckRecovery } from "./operations/policyCheck";
 import type {
   AccessResponse,
   AnalysisCatalogueResponse,
@@ -107,6 +108,7 @@ function selectStartupAnalysis(catalogue: AnalysisCatalogueResponse): StartupSel
     [readStoredCycleRecovery, clearCycleRecovery],
     [readStoredRoutingRecovery, clearRoutingRecovery],
     [readStoredQuorumRecovery, clearQuorumRecovery],
+    [readStoredPolicyCheckRecovery, clearPolicyCheckRecovery],
   ] as const) {
     const recovery = read();
     if (!recovery) continue;
@@ -123,6 +125,7 @@ function clearOperationRecovery() {
   clearCycleRecovery();
   clearRoutingRecovery();
   clearQuorumRecovery();
+  clearPolicyCheckRecovery();
 }
 
 interface AuthenticationShellProps {
