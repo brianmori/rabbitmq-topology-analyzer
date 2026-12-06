@@ -1,0 +1,29 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "vhosts": [{"name": "/audit"}],
+  "global_parameters": [{"name": "internal_cluster_id", "value": "policy-findings-fixture"}],
+  "parameters": [],
+  "policies": [
+    {"vhost": "/audit", "name": "orders-a", "pattern": "^orders-", "apply-to": "queues", "priority": 10,
+      "definition": {"dead-letter-exchange": "errors-a", "fixture-private": "opaque-policy-value"}},
+    {"vhost": "/audit", "name": "orders-b", "pattern": "^orders-", "apply-to": "queues", "priority": 10,
+      "definition": {"dead-letter-exchange": "errors-b"}},
+    {"vhost": "/audit", "name": "unused-alternate", "pattern": "^unused$", "apply-to": "exchanges", "priority": 1,
+      "definition": {"alternate-exchange": "absent-alternate"}},
+    {"vhost": "/audit", "name": "unsafe-alternate", "pattern": "^unsafe$", "apply-to": "exchanges", "priority": 1,
+      "definition": {"alternate-exchange": "amqp://fixture-user:fixture-secret@invalid.example"}}
+  ],
+  "queues": [
+    {"name": "orders-primary", "vhost": "/audit", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}},
+    {"name": "orders-secondary", "vhost": "/audit", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "quorum"}}
+  ],
+  "exchanges": [
+    {"name": "errors-a", "vhost": "/audit", "type": "direct", "durable": true,
+      "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "errors-b", "vhost": "/audit", "type": "fanout", "durable": true,
+      "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "bindings": []
+}

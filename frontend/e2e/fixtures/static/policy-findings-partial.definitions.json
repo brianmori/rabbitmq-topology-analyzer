@@ -1,0 +1,16 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "vhosts": [{"name": "/audit"}],
+  "global_parameters": [{"name": "internal_cluster_id", "value": "policy-findings-fixture"}],
+  "parameters": [],
+  "policies": [
+    {"vhost": "/audit", "name": "unused-alternate", "pattern": "^unused$", "apply-to": "exchanges", "priority": 1,
+      "definition": {"alternate-exchange": "absent-alternate"}}
+  ],
+  "queues": [
+    {"name": "orders-primary", "vhost": "/audit", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}}
+  ],
+  "exchanges": [],
+  "bindings": []
+}

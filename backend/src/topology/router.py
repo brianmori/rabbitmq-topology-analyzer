@@ -20,6 +20,8 @@ from topology.schemas import (
     DeclarationCompatibilityPage,
     DeclarationCompatibilityQuery,
     PolicyDeclarationRow,
+    PolicyFindingsPage,
+    PolicyFindingsQuery,
     PolicyInventoryPage,
     PolicyInventoryQuery,
     PolicySelectionRow,
@@ -210,6 +212,16 @@ async def get_policy_selections(
     request: Request,
 ) -> Response:
     """Return captured selection evidence or confirmed resources for one policy."""
+    return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
+
+
+@router.get("/topology/policy-findings", response_model=PolicyFindingsPage)
+async def get_policy_findings(
+    query: Annotated[PolicyFindingsQuery, Query()],
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return declared exchange references or potential ties on the exact capture."""
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 

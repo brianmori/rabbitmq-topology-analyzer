@@ -1,0 +1,6 @@
+[
+  {"name": "errors-a", "vhost": "/audit", "type": "direct", "durable": true,
+    "auto_delete": false, "internal": false, "arguments": {}, "policy": null, "operator_policy": null},
+  {"name": "errors-b", "vhost": "/audit", "type": "fanout", "durable": true,
+    "auto_delete": false, "internal": false, "arguments": {}, "policy": null, "operator_policy": null}
+]

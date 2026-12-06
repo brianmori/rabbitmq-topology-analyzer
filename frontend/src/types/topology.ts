@@ -200,6 +200,42 @@ export interface PolicyInventoryPage<Row> {
   items: ReadonlyArray<Row>;
 }
 
+export type PolicyFindingKind = "exchange_reference" | "priority_tie";
+
+export interface PolicyExchangeReference {
+  kind: "exchange_reference";
+  policy: PolicyIdentity;
+  setting: "dead-letter-exchange" | "alternate-exchange";
+  status: "present" | "missing" | "undetermined";
+  targetName: string | null;
+  targetNodeId: string | null;
+}
+
+export interface PolicySettingValue {
+  value: string | null;
+  valueOmitted: boolean;
+  targetNodeId: string | null;
+}
+
+export interface PolicyPriorityTie {
+  kind: "priority_tie";
+  first: PolicyDeclaration;
+  second: PolicyDeclaration;
+  differences: ReadonlyArray<{
+    setting: string;
+    first: PolicySettingValue;
+    second: PolicySettingValue;
+    resourceTypes: ReadonlyArray<string>;
+  }>;
+  unavailableKeys: ReadonlyArray<string>;
+  firstSelectedResources: ReadonlyArray<PolicySelection>;
+  secondSelectedResources: ReadonlyArray<PolicySelection>;
+}
+
+export interface PolicyFindingsPage extends PolicyInventoryPage<PolicyExchangeReference | PolicyPriorityTie> {
+  kind: PolicyFindingKind;
+}
+
 export interface GraphPosition {
   x: number;
   y: number;

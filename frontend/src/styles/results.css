@@ -172,6 +172,37 @@
   white-space: pre-wrap;
 }
 
+.policy-view-switch {
+  display: flex;
+  gap: 0.5rem;
+  margin-block-end: 0.75rem;
+}
+
+.policy-view-switch button[aria-pressed="true"] {
+  border-color: var(--brand);
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.policy-findings { overflow-wrap: anywhere; }
+
+.policy-finding-type {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+}
+
+.policy-findings details > .policy-inventory { margin-block: 0.65rem; }
+.policy-difference-table { overflow-x: auto; }
+.policy-difference-table table { width: 100%; border-collapse: collapse; }
+.policy-difference-table caption { font-weight: 700; text-align: start; }
+.policy-difference-table :is(th, td) {
+  padding: 0.4rem;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
+
 .routing-evidence button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 
 .report-status:empty { position: absolute; }

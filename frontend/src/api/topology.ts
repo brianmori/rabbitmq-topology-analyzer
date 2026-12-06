@@ -28,6 +28,8 @@ import type {
   DeclarationCompatibilityRule,
   NamedRoutingSelection,
   PolicyDeclaration,
+  PolicyFindingKind,
+  PolicyFindingsPage,
   PolicyIdentity,
   PolicyInventoryPage,
   PolicySelection,
@@ -526,42 +528,50 @@ export async function fetchDeclarationCompatibility(
   return result;
 }
 
-async function fetchPolicyPage<Row>(
-  path: "policies" | "policy-selections",
+async function fetchPolicyPage<Page extends PolicyInventoryPage<unknown>>(
+  path: "policies" | "policy-selections" | "policy-findings",
   snapshot: SnapshotIdentity,
   offset: number,
   signal: AbortSignal,
-  policy?: PolicyIdentity,
-): Promise<PolicyInventoryPage<Row>> {
+  parameters?: Record<string, string>,
+): Promise<Page> {
   const authentication = authenticationGeneration;
   const query = new URLSearchParams({
     source: snapshot.source,
     analysis_id: snapshot.analysisId,
     snapshot_revision: snapshot.snapshotRevision,
     offset: String(offset),
+    ...parameters,
   });
-  if (policy) {
-    query.set("policy_vhost", policy.vhost);
-    query.set("policy_kind", policy.kind);
-    query.set("policy_name", policy.name);
-  }
   const response = await apiFetch(`/api/topology/${path}?${query}`, { signal }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "policy_inventory_unavailable");
-  const result = await response.json() as PolicyInventoryPage<Row>;
+  const result = await response.json() as Page;
   assertAuthenticationGeneration(authentication);
   return result;
 }
 
 /** Fetches the policy declarations for the exact displayed snapshot. */
 export function fetchPolicyDeclarations(snapshot: SnapshotIdentity, offset: number, signal: AbortSignal) {
-  return fetchPolicyPage<PolicyDeclaration>("policies", snapshot, offset, signal);
+  return fetchPolicyPage<PolicyInventoryPage<PolicyDeclaration>>("policies", snapshot, offset, signal);
 }
 
 /** Fetches resource observations or the confirmed selections of one policy. */
 export function fetchPolicySelections(
   snapshot: SnapshotIdentity, offset: number, signal: AbortSignal, policy?: PolicyIdentity,
 ) {
-  return fetchPolicyPage<PolicySelection>("policy-selections", snapshot, offset, signal, policy);
+  const parameters = policy && {
+    policy_vhost: policy.vhost,
+    policy_kind: policy.kind,
+    policy_name: policy.name,
+  };
+  return fetchPolicyPage<PolicyInventoryPage<PolicySelection>>("policy-selections", snapshot, offset, signal, parameters);
+}
+
+/** Fetches one finding category for the exact displayed snapshot. */
+export function fetchPolicyFindings(
+  snapshot: SnapshotIdentity, kind: PolicyFindingKind, offset: number, signal: AbortSignal,
+) {
+  return fetchPolicyPage<PolicyFindingsPage>("policy-findings", snapshot, offset, signal, { kind });
 }
 
 /** Fetches a versioned topology file for the exact graph the user is viewing. */

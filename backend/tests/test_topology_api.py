@@ -919,6 +919,123 @@ def test_policy_inventory_distinguishes_absent_and_unavailable_observations(
         assert client.get(selections, params={**partial, **scoped}).json()["items"] == []
 
 
+def test_policy_exchange_findings_preserve_status_without_broker_selections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    path = "/api/topology/policy-findings"
+    with TestClient(app) as client:
+        source = {"source": "static", "analysis_id": "policy-findings"}
+        graph = client.get("/api/topology", params=source).json()
+        query = {**source, "snapshot_revision": graph["snapshotRevision"]}
+        response = client.get(path, params=query)
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        assert "fixture-secret" not in response.text and "invalid.example" not in response.text
+        page = response.json()
+        assert page["kind"] == "exchange_reference"
+        assert page["total"] == 4
+        assert page["snapshotRevision"] == graph["snapshotRevision"]
+        rows = {row["policy"]["name"]: row for row in page["items"]}
+        assert list(rows) == ["orders-a", "orders-b", "unsafe-alternate", "unused-alternate"]
+        present = rows["orders-a"]
+        assert present["status"] == "present" and present["setting"] == "dead-letter-exchange"
+        assert present["targetName"] == "errors-a"
+        assert present["targetNodeId"] == next(
+            node["id"] for node in graph["nodes"] if node["data"]["name"] == "errors-a"
+        )
+        assert rows["unsafe-alternate"]["targetName"] is None
+        assert rows["unsafe-alternate"]["targetNodeId"] is None
+        missing = rows["unused-alternate"]
+        assert missing == {
+            "kind": "exchange_reference",
+            "policy": {
+                "clusterId": "policy-findings-fixture",
+                "vhost": "/audit",
+                "kind": "regular",
+                "name": "unused-alternate",
+            },
+            "setting": "alternate-exchange",
+            "status": "missing",
+            "targetName": "absent-alternate",
+            "targetNodeId": None,
+        }
+        scoped = {
+            "policy_vhost": "/audit",
+            "policy_kind": "regular",
+            "policy_name": "unused-alternate",
+        }
+        selections = client.get("/api/topology/policy-selections", params={**query, **scoped})
+        assert selections.status_code == 200 and selections.json()["total"] == 0
+        second = client.get(path, params={**query, "limit": 2, "offset": 2}).json()
+        assert second["items"] == page["items"][2:] and second["total"] == 4
+        assert client.get(path, params={**query, "kind": "unknown"}).status_code == 422
+        assert client.get(path, params={**query, "limit": 101}).status_code == 422
+
+        partial = {**source, "analysis_id": "policy-findings-definitions"}
+        revision = client.get("/api/topology", params=partial).json()["snapshotRevision"]
+        incomplete = client.get(path, params={**partial, "snapshot_revision": revision})
+        assert incomplete.status_code == 200, incomplete.text
+        assert incomplete.json()["items"] == [{**missing, "status": "undetermined"}]
+
+
+def test_policy_priority_tie_exposes_supported_differences_and_observed_selections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    source = {"source": "static", "analysis_id": "policy-findings"}
+    with TestClient(app) as client:
+        graph = client.get("/api/topology", params=source).json()
+        query = {**source, "snapshot_revision": graph["snapshotRevision"]}
+        result = client.get(
+            "/api/topology/policy-findings", params={**query, "kind": "priority_tie"}
+        )
+        assert result.status_code == 200, result.text
+        assert "fixture-private" not in result.text and "opaque-policy-value" not in result.text
+        page = result.json()
+        assert page["kind"] == "priority_tie" and page["total"] == 1
+        (tie,) = page["items"]
+        assert tie["kind"] == "priority_tie"
+        declarations = client.get("/api/topology/policies", params=query).json()["items"]
+        assert [tie["first"], tie["second"]] == declarations[:2]
+        assert tie["first"]["priority"] == tie["second"]["priority"] == "10"
+        ids = {node["data"]["name"]: node["id"] for node in graph["nodes"]}
+        assert tie["differences"] == [
+            {
+                "setting": "dead-letter-exchange",
+                "first": {
+                    "value": "errors-a",
+                    "valueOmitted": False,
+                    "targetNodeId": ids["errors-a"],
+                },
+                "second": {
+                    "value": "errors-b",
+                    "valueOmitted": False,
+                    "targetNodeId": ids["errors-b"],
+                },
+                "resourceTypes": ["classic", "quorum"],
+            }
+        ]
+        assert tie["unavailableKeys"] == []
+        for side, name, policy in (
+            ("first", "orders-primary", "orders-a"),
+            ("second", "orders-secondary", "orders-b"),
+        ):
+            assert tie[f"{side}SelectedResources"] == [
+                {
+                    "nodeId": ids[name],
+                    "vhost": "/audit",
+                    "name": name,
+                    "resourceKind": "queue",
+                    "policyKind": "regular",
+                    "status": "selected",
+                    "policyName": policy,
+                }
+            ]
+
+
 def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -941,7 +1058,14 @@ def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
         assert response.status_code == 200, response.text
         assert response.headers["Cache-Control"] == "no-store"
         assert response.json()["snapshotRevision"] == graph["snapshotRevision"]
-        assert set(response.json()) == {"snapshotRevision", "rule", "offset", "limit", "total", "items"}
+        assert set(response.json()) == {
+            "snapshotRevision",
+            "rule",
+            "offset",
+            "limit",
+            "total",
+            "items",
+        }
 
     node_ids = {node["data"]["name"]: node["id"] for node in graph["nodes"]}
     queue_page = queues.json()
@@ -981,7 +1105,10 @@ def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
     assert binding_page["items"] == expected_bindings
     assert binding_page["total"] == next_page.json()["total"] == 6
     assert next_page.json()["items"] == expected_bindings[2:4]
-    assert len({row["edgeId"] for row in binding_page["items"] if row["classification"] == "unknown"}) == 2
+    assert (
+        len({row["edgeId"] for row in binding_page["items"] if row["classification"] == "unknown"})
+        == 2
+    )
     assert "private-binding" not in bindings.text
 
 
@@ -993,6 +1120,7 @@ def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
         "/api/topology/queue-limits",
         "/api/topology/policies",
         "/api/topology/policy-selections",
+        "/api/topology/policy-findings",
     ],
 )
 def test_inventory_obeys_viewer_ownership_revision_and_worker_capacity(

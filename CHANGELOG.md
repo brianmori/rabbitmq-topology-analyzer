@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Open Findings in Policy inventory to review declared dead-letter and alternate
+  exchange targets, including missing or undetermined targets. Inspect potential
+  priority ties with supported setting differences, eligible resource types, and
+  broker-observed selections. Open captured exchange targets in the graph.
 - Page effective queue setting changes in Compare captures. Review Before and
   After values with captured evidence for TTL, expiry, length and byte limits,
   overflow, stream retention, and the configured dead-letter exchange.
