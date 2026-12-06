@@ -151,7 +151,7 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
 }
 
 for (const profile of ["viewer", "analyst"] as const) {
-  test(`an OIDC ${profile} inspects shared service-account grants`, async ({ browser }) => {
+  test(`an OIDC ${profile} investigates shared service-account grants by vhost`, async ({ browser }) => {
     const context = await browserContext(browser, oidcOrigin);
     try {
       const page = await context.newPage();
@@ -170,17 +170,55 @@ for (const profile of ["viewer", "analyst"] as const) {
       const topology = await topologyResponse.json();
       expect(topology.nodes).toEqual([]);
 
-      const listRead = page.waitForResponse((response) => apiResponse(response, "POST", "/api/topology/principals"));
       await page.getByRole("button", { name: "Users and permissions", exact: true }).press("Enter");
       const report = page.getByRole("dialog", { name: "Users and permissions" });
-      const detailRead = page.waitForResponse((response) => apiResponse(response, "POST", "/api/topology/principals/detail"));
-      await report.getByRole("button", { name: account, exact: true }).press("Enter");
-      await expect(report.getByText("monitoring", { exact: true })).toBeVisible();
-      await expect(report.getByText(String.raw`^billing\.report\.requested$`, { exact: true })).toBeVisible();
+      await report.getByRole("button", { name: "By vhost", exact: true }).press("Enter");
+      const chooser = report.getByRole("region", { name: "By vhost" });
+      const search = chooser.getByRole("searchbox", { name: "Search vhosts" });
+      await expect(search).toBeFocused();
+      await search.fill("BILLING");
+      const searchRead = page.waitForResponse((response) =>
+        apiResponse(response, "POST", "/api/topology/vhost-permissions") &&
+        response.request().postDataJSON().search === "BILLING",
+      );
+      await search.press("Enter");
+      await expect(chooser.getByRole("status")).toHaveText("Vhosts 1–2 of 2");
+      await chooser.getByRole("button", { name: "/billing-idle", exact: true }).press("Enter");
+      const vhostDetail = report.getByRole("region", { name: "Vhost detail" });
+      await expect(vhostDetail.getByText("0 captured grants", { exact: true })).toHaveCount(2);
+      const billing = chooser.getByRole("button", { name: "/billing", exact: true });
+      const vhostRead = page.waitForResponse((response) =>
+        apiResponse(response, "POST", "/api/topology/vhost-permissions/detail") &&
+        response.request().postDataJSON().name === "/billing",
+      );
+      await billing.press("Enter");
+      const ordinary = vhostDetail.getByRole("region", { name: "Ordinary permissions" });
+      const topic = vhostDetail.getByRole("region", { name: "Topic permissions" });
+      const grant = ordinary.getByRole("button", { name: account, exact: true });
+      const pattern = String.raw`^billing\.report\.requested$`;
+      await expect(grant).toBeVisible();
+      await expect(ordinary.getByText(pattern, { exact: true })).toBeVisible();
+      await expect(topic.getByText("billing.events", { exact: true })).toBeVisible();
+      await expect(topic.getByText("Literal wildcard")).toBeVisible();
+      const caps = vhostDetail.getByRole("region", { name: "Configured caps" });
+      await expect(caps.getByText("Blocked (0)", { exact: true })).toBeVisible();
+      await expect(caps.getByText("Unavailable", { exact: true })).toBeVisible();
 
-      const list = await listRead;
+      const detailRead = page.waitForResponse((response) => apiResponse(response, "POST", "/api/topology/principals/detail"));
+      await grant.press("Enter");
+      const principalDetail = report.getByRole("region", { name: "Principal detail" });
+      await expect(principalDetail).toBeFocused();
+      await expect(principalDetail.getByRole("heading", { name: account, exact: true })).toBeVisible();
+      await expect(principalDetail.getByText("monitoring", { exact: true })).toBeVisible();
+      await expect(principalDetail.getByText(pattern, { exact: true })).toBeVisible();
+      await report.getByRole("button", { name: "Back to vhost" }).press("Enter");
+      await expect(search).toHaveValue("BILLING");
+      await expect(billing).toHaveAttribute("aria-pressed", "true");
+      await expect(grant).toBeFocused();
+      await expect(ordinary.getByText(pattern, { exact: true })).toBeVisible();
+
       const detail = await detailRead;
-      for (const response of [list, detail]) {
+      for (const response of [await searchRead, await vhostRead, detail]) {
         expect(response.status()).toBe(200);
         expect(response.headers()["cache-control"]).toBe("no-store");
         expect(new URL(response.url()).search).toBe("");
@@ -444,9 +482,12 @@ test("isolates same-subject browser sessions and cleans only the signing-out own
       source: "session", analysisId: "oidc-owner-a", snapshotRevision: analysis.snapshotRevision,
     };
     const reportHeaders = { "X-CSRF-Token": await csrf(other) };
-    for (const [suffix, fields] of [["", {}], ["/detail", { name: "guest" }]] as const) {
+    for (const [path, fields] of [
+      ["principals", {}], ["principals/detail", { name: "guest" }],
+      ["vhost-permissions", {}], ["vhost-permissions/detail", { name: "/" }],
+    ] as const) {
       expect(await browserPost(
-        otherPage, `/api/topology/principals${suffix}`, { ...reportSnapshot, ...fields }, reportHeaders,
+        otherPage, `/api/topology/${path}`, { ...reportSnapshot, ...fields }, reportHeaders,
       )).toEqual(missing);
     }
     const catalogue = await browserGet(otherPage, "/api/analyses");

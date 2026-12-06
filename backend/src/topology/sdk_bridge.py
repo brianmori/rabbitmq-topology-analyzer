@@ -26,12 +26,14 @@ from analyses.schemas import cluster_summary
 from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
     BindingDurabilityRow,
+    ConfiguredVhostCap,
     DeclarationCompatibilityPage,
     DeclarationCompatibilityRule,
     ExchangeNodeData,
     GraphNode,
     GraphPosition,
     OrdinaryPermission,
+    PermissionPage,
     PermissionPattern,
     PolicyDeclarationRow,
     PolicyExchangeReferenceRow,
@@ -55,6 +57,7 @@ from topology.schemas import (
     ShovelEndpointResourceKind,
     ShovelNodeData,
     TopicPermission,
+    TopicPermissionPatterns,
     TopologyDirectReference,
     TopologyDirectReferencesResponse,
     TopologyEdge,
@@ -70,7 +73,11 @@ from topology.schemas import (
     TopologyNodeKind,
     TopologyResponse,
     TopologyTraceResponse,
+    VhostOrdinaryGrant,
+    VhostPermissionDetail,
     VhostPermissionGroup,
+    VhostPermissionsPage,
+    VhostTopicGrant,
 )
 from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 
@@ -87,6 +94,9 @@ if TYPE_CHECKING:
         PolicyPriorityTieConsequence,
         QueueLimits,
         StreamRetention,
+        VhostLimit,
+        VhostPermission,
+        VhostTopicPermission,
     )
 
     from core.state import AnalysisSnapshot
@@ -105,6 +115,8 @@ if TYPE_CHECKING:
         TopologyFindingsQuery,
         TopologyNodeFindingKind,
         TopologyTraceQuery,
+        VhostPermissionDetailRequest,
+        VhostPermissionsRequest,
     )
 
 
@@ -126,6 +138,10 @@ class PolicyDeclarationNotFoundError(LookupError):
 
 class CapturedPrincipalNotFoundError(LookupError):
     """The requested name is absent from all captured principal evidence."""
+
+
+class CapturedVhostNotFoundError(LookupError):
+    """The requested name is absent from the SDK vhost inventory."""
 
 
 _SENSITIVE_POLICY_TEXT = re.compile(
@@ -175,20 +191,7 @@ def serialize_principal_permission_detail(
         permissions = tuple(
             VhostPermissionGroup(
                 vhost=vhost,
-                grants=tuple(
-                    OrdinaryPermission(
-                        configure=PermissionPattern(
-                            text=grant.configure_pattern, is_wildcard=grant.configure_is_wildcard
-                        ),
-                        write=PermissionPattern(
-                            text=grant.write_pattern, is_wildcard=grant.write_is_wildcard
-                        ),
-                        read=PermissionPattern(
-                            text=grant.read_pattern, is_wildcard=grant.read_is_wildcard
-                        ),
-                    )
-                    for _, grant in pairs
-                ),
+                grants=tuple(_ordinary_grant(grant) for _, grant in pairs),
             )
             for vhost, pairs in groupby(principal.permissions, key=itemgetter(0))
         )
@@ -198,10 +201,8 @@ def serialize_principal_permission_detail(
             TopicPermission(
                 vhost=vhost,
                 exchange=grant.exchange,
-                write=PermissionPattern(
-                    text=grant.write_pattern, is_wildcard=grant.write_is_wildcard
-                ),
-                read=PermissionPattern(text=grant.read_pattern, is_wildcard=grant.read_is_wildcard),
+                write=_write_pattern(grant),
+                read=_read_pattern(grant),
             )
             for vhost, grant in principal.topic_permissions
         )
@@ -212,6 +213,99 @@ def serialize_principal_permission_detail(
         management_tags=principal.tags,
         permissions=permissions,
         topic_permissions=topic_permissions,
+    )
+
+
+def _write_pattern(grant: VhostPermission | VhostTopicPermission) -> PermissionPattern:
+    return PermissionPattern(text=grant.write_pattern, is_wildcard=grant.write_is_wildcard)
+
+
+def _read_pattern(grant: VhostPermission | VhostTopicPermission) -> PermissionPattern:
+    return PermissionPattern(text=grant.read_pattern, is_wildcard=grant.read_is_wildcard)
+
+
+def _ordinary_grant(grant: VhostPermission) -> OrdinaryPermission:
+    return OrdinaryPermission(
+        configure=PermissionPattern(
+            text=grant.configure_pattern, is_wildcard=grant.configure_is_wildcard
+        ),
+        write=_write_pattern(grant),
+        read=_read_pattern(grant),
+    )
+
+
+def serialize_vhost_permissions(
+    topology: ClusterTopology, query: VhostPermissionsRequest
+) -> VhostPermissionsPage:
+    """Page SDK vhost names, including declarations with no routing resources."""
+    inventory = ClusterAuditor.from_topology(topology).vhost_permissions_inventory()
+    search = query.search.casefold()
+    matching = [row.vhost for row in inventory.vhosts if search in row.vhost.casefold()]
+    return VhostPermissionsPage(
+        snapshot_revision=query.snapshot_revision,
+        permissions_captured=inventory.permissions_captured,
+        topic_permissions_captured=inventory.topic_permissions_captured,
+        offset=query.offset,
+        limit=query.limit,
+        total=len(matching),
+        items=tuple(matching[query.offset : query.offset + query.limit]),
+    )
+
+
+def _grant_page[Grant, DTO](
+    grants: tuple[Grant, ...] | None,
+    offset: int,
+    limit: int,
+    project: Callable[[Grant], DTO],
+) -> PermissionPage[DTO] | None:
+    if grants is None:
+        return None
+    return PermissionPage(
+        offset=offset,
+        limit=limit,
+        total=len(grants),
+        items=tuple(project(grant) for grant in grants[offset : offset + limit]),
+    )
+
+
+def _configured_vhost_cap(limit: VhostLimit) -> ConfiguredVhostCap:
+    return ConfiguredVhostCap(
+        status=limit.status, value=str(limit.value) if limit.value is not None else None
+    )
+
+
+def serialize_vhost_permission_detail(
+    topology: ClusterTopology, query: VhostPermissionDetailRequest
+) -> VhostPermissionDetail:
+    """Project the selected vhost's cap evidence and requested grant pages."""
+    inventory = ClusterAuditor.from_topology(topology).vhost_permissions_inventory()
+    vhost = next((row for row in inventory.vhosts if row.vhost == query.name), None)
+    if vhost is None:
+        raise CapturedVhostNotFoundError
+    return VhostPermissionDetail(
+        snapshot_revision=query.snapshot_revision,
+        name=vhost.vhost,
+        max_queues=_configured_vhost_cap(vhost.max_queues),
+        max_connections=_configured_vhost_cap(vhost.max_connections),
+        permissions=_grant_page(
+            vhost.permissions,
+            query.permission_offset,
+            query.limit,
+            lambda grant: VhostOrdinaryGrant(
+                principal=grant.principal, grant=_ordinary_grant(grant)
+            ),
+        ),
+        topic_permissions=_grant_page(
+            vhost.topic_permissions,
+            query.topic_permission_offset,
+            query.limit,
+            lambda grant: VhostTopicGrant(
+                principal=grant.principal,
+                grant=TopicPermissionPatterns(
+                    exchange=grant.exchange, write=_write_pattern(grant), read=_read_pattern(grant)
+                ),
+            ),
+        ),
     )
 
 

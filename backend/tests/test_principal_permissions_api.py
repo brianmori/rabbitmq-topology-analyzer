@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 _LIST = "/api/topology/principals"
 _DETAIL = "/api/topology/principals/detail"
+_VHOSTS = "/api/topology/vhost-permissions"
+_VHOST_DETAIL = "/api/topology/vhost-permissions/detail"
 _USER = "BrokerAdmin / +"
 _HASH = "capture-test-private-hash-marker"
 _PATTERN = r"^<b>orders</b>\..*$"
@@ -39,6 +41,7 @@ def _definitions(**sections: object) -> dict[str, object]:
 
 def _full_capture() -> dict[str, object]:
     return _definitions(
+        vhosts=[{"name": name} for name in ("/z", "/a", "/cleared", "/no-routes / +")],
         users=[
             _user(_USER, "management", "administrator"),
             _user("conflicting", "management"),
@@ -55,7 +58,16 @@ def _full_capture() -> dict[str, object]:
             {"user": _USER, "vhost": "/a", "exchange": "events", "write": "^event", "read": ".*"},
             {"user": "topic-only", "vhost": "/z", "exchange": "topic", "write": "", "read": "^$"},
         ],
+        parameters=[
+            _limits("/a", {"max-queues": 0, "max-connections": "invalid"}),
+            _limits("/z", {"max-queues": 9_007_199_254_740_993, "max-connections": -7}),
+            _limits("/cleared", []),
+        ],
     )
+
+
+def _limits(vhost: str, value: object) -> dict[str, object]:
+    return {"vhost": vhost, "component": "vhost-limits", "name": "limits", "value": value}
 
 
 @pytest.fixture
@@ -272,8 +284,11 @@ def test_shared_report_is_readable_without_browser_session_in_none_mode(client: 
         assert field not in export.text
 
 
-@pytest.mark.parametrize(("path", "field"), [(_LIST, "search"), (_DETAIL, "name")])
-def test_principal_reads_reject_query_strings(client: TestClient, path: str, field: str) -> None:
+@pytest.mark.parametrize(
+    ("path", "field"),
+    [(_LIST, "search"), (_DETAIL, "name"), (_VHOSTS, "search"), (_VHOST_DETAIL, "name")],
+)
+def test_permission_reads_reject_query_strings(client: TestClient, path: str, field: str) -> None:
     body = {
         "source": "static",
         "analysisId": "shared",
@@ -302,7 +317,13 @@ def test_report_requires_viewer_owner_and_current_session_revision(client: TestC
         )
 
     app.dependency_overrides[get_principal] = viewer
-    for path, selection in ((_LIST, {}), (_DETAIL, {"name": _USER})):
+    reads = (
+        (_LIST, {}),
+        (_DETAIL, {"name": _USER}),
+        (_VHOSTS, {}),
+        (_VHOST_DETAIL, {"name": "/a"}),
+    )
+    for path, selection in reads:
         inaccessible = client.post(path, json={**replacement, **selection}, headers=another_owner)
         missing = client.post(
             path, json={**replacement, **selection, "analysis_id": "missing"}, headers=owner
@@ -323,7 +344,138 @@ def test_report_requires_viewer_owner_and_current_session_revision(client: TestC
         return Principal(principal_id="anonymous", roles=frozenset(), auth_mode=AuthMode.NONE)
 
     app.dependency_overrides[get_principal] = no_role
-    for path, selection in ((_LIST, {}), (_DETAIL, {"name": _USER})):
+    for path, selection in reads:
         response = client.post(path, json={**replacement, **selection}, headers=owner)
         assert response.status_code == 403
         assert response.json()["error"]["code"] == "forbidden"
+
+
+def test_vhost_inventory_search_paging_grants_and_caps(client: TestClient) -> None:
+    shared = next(
+        row for row in client.get("/api/analyses").json()["static"] if row["analysisId"] == "shared"
+    )
+    snapshot = {
+        "source": "static",
+        "analysisId": "shared",
+        "snapshotRevision": shared["snapshotRevision"],
+    }
+    first = client.post(_VHOSTS, json={**snapshot, "limit": 2})
+    assert first.status_code == 200
+    assert first.headers["Cache-Control"] == "no-store"
+    assert first.json() == {
+        "snapshotRevision": shared["snapshotRevision"],
+        "permissionsCaptured": True,
+        "topicPermissionsCaptured": True,
+        "offset": 0,
+        "limit": 2,
+        "total": 4,
+        "items": ["/a", "/cleared"],
+    }
+    next_page = client.post(_VHOSTS, json={**snapshot, "limit": 2, "offset": 2})
+    assert next_page.json()["items"] == ["/no-routes / +", "/z"]
+    search = client.post(_VHOSTS, json={**snapshot, "search": "ROUTES"})
+    assert search.json()["items"] == ["/no-routes / +"]
+    assert search.json()["total"] == 1
+    assert client.post(_VHOSTS, json={**snapshot, "limit": 101}).status_code == 422
+
+    detail = client.post(_VHOST_DETAIL, json={**snapshot, "name": "/a", "limit": 1})
+    assert detail.status_code == 200
+    assert detail.headers["Cache-Control"] == "no-store"
+    assert detail.json() == {
+        "snapshotRevision": shared["snapshotRevision"],
+        "name": "/a",
+        "maxQueues": {"status": "blocked", "value": "0"},
+        "maxConnections": {"status": "unavailable", "value": None},
+        "permissions": {
+            "offset": 0,
+            "limit": 1,
+            "total": 3,
+            "items": [
+                {
+                    "principal": _USER,
+                    "grant": {
+                        "configure": {"text": "^$", "isWildcard": False},
+                        "write": {"text": _PATTERN, "isWildcard": False},
+                        "read": {"text": "", "isWildcard": False},
+                    },
+                }
+            ],
+        },
+        "topicPermissions": {
+            "offset": 0,
+            "limit": 1,
+            "total": 1,
+            "items": [
+                {
+                    "principal": _USER,
+                    "grant": {
+                        "exchange": "events",
+                        "write": {"text": "^event", "isWildcard": False},
+                        "read": {"text": ".*", "isWildcard": True},
+                    },
+                }
+            ],
+        },
+    }
+    later = client.post(
+        _VHOST_DETAIL, json={**snapshot, "name": "/a", "limit": 1, "permissionOffset": 2}
+    )
+    assert later.json()["permissions"]["items"][0]["principal"] == "grant-only"
+    assert later.json()["topicPermissions"] == detail.json()["topicPermissions"]
+    topic_offset = client.post(
+        _VHOST_DETAIL, json={**snapshot, "name": "/a", "limit": 1, "topicPermissionOffset": 1}
+    )
+    assert topic_offset.json()["permissions"] == detail.json()["permissions"]
+    assert topic_offset.json()["topicPermissions"] == {
+        "offset": 1,
+        "limit": 1,
+        "total": 1,
+        "items": [],
+    }
+    unknown = client.post(_VHOST_DETAIL, json={**snapshot, "name": "/A"})
+    assert unknown.status_code == 404
+    assert unknown.json()["error"]["code"] == "captured_vhost_not_found"
+    for invalid in ({"limit": 101}, {"permissionOffset": -1}, {"topicPermissionOffset": -1}):
+        assert (
+            client.post(_VHOST_DETAIL, json={**snapshot, "name": "/a", **invalid}).status_code
+            == 422
+        )
+
+    for name, caps in (
+        ("/z", (("capped", "9007199254740993"), ("unlimited", "-7"))),
+        ("/cleared", (("cleared", None), ("cleared", None))),
+        ("/no-routes / +", (("unset", None), ("unset", None))),
+    ):
+        response = client.post(_VHOST_DETAIL, json={**snapshot, "name": name})
+        assert response.status_code == 200
+        row = response.json()
+        assert row["name"] == name
+        for cap, (status, value) in zip(("maxQueues", "maxConnections"), caps, strict=True):
+            assert row[cap] == {"status": status, "value": value}
+        if name == "/z":
+            assert row["permissions"]["items"][0]["grant"]["write"] == {
+                "text": ".*",
+                "isWildcard": True,
+            }
+        else:
+            assert row["permissions"]["total"] == row["topicPermissions"]["total"] == 0
+    assert _HASH not in detail.text
+
+
+@pytest.mark.parametrize("topics_captured", [False, True])
+def test_vhost_grant_sections_preserve_independent_presence(
+    client: TestClient, topics_captured: bool
+) -> None:
+    owner = {"X-Session-Token": str(uuid4())}
+    sections = {"topic_permissions": []} if topics_captured else {"permissions": []}
+    snapshot = _upload(client, owner, _definitions(**sections))
+    page = client.post(_VHOSTS, json=snapshot, headers=owner).json()
+    assert page["permissionsCaptured"] is not topics_captured
+    assert page["topicPermissionsCaptured"] is topics_captured
+    detail = client.post(_VHOST_DETAIL, json={**snapshot, "name": "/a"}, headers=owner).json()
+    empty = {"offset": 0, "limit": 20, "total": 0, "items": []}
+    assert detail["permissions"] == (None if topics_captured else empty)
+    assert detail["topicPermissions"] == (empty if topics_captured else None)
+    assert (
+        detail["maxQueues"] == detail["maxConnections"] == {"status": "unavailable", "value": None}
+    )

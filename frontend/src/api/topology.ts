@@ -55,6 +55,9 @@ import type {
   TopologyTraceResponse,
   TraceDirection,
   UploadResponse,
+  VhostPermissionDetail,
+  VhostPermissionSelection,
+  VhostPermissionsPage,
 } from "../types/topology";
 
 const SESSION_STORAGE_KEY = "rabbitmq-topology-session-token";
@@ -578,10 +581,10 @@ export function fetchPolicyFindings(
   return fetchPolicyPage<PolicyFindingsPage>("policy-findings", snapshot, offset, signal, { kind });
 }
 
-async function fetchPrincipalReport<Result extends { snapshotRevision: string }>(
-  path: "principals" | "principals/detail",
+async function fetchPermissionsReport<Result extends { snapshotRevision: string }>(
+  path: "principals" | "principals/detail" | "vhost-permissions" | "vhost-permissions/detail",
   snapshot: SnapshotIdentity,
-  parameters: { search: string; offset: number } | { name: string },
+  parameters: { search: string; offset: number } | { name: string } | VhostPermissionSelection,
   signal: AbortSignal,
 ): Promise<Result> {
   const authentication = authenticationGeneration;
@@ -602,7 +605,7 @@ async function fetchPrincipalReport<Result extends { snapshotRevision: string }>
     { ownerScoped: snapshot.source === "session" },
   );
   if (!response.ok) {
-    throw await apiError(response, "principal_permissions_unavailable", "The report could not be loaded.");
+    throw await apiError(response, "permissions_report_unavailable", "The report could not be loaded.");
   }
   const result = await response.json() as Result;
   assertAuthenticationGeneration(authentication);
@@ -613,15 +616,27 @@ async function fetchPrincipalReport<Result extends { snapshotRevision: string }>
 }
 
 export function fetchPrincipalPermissions(
-  snapshot: SnapshotIdentity, search: string, offset: number, signal: AbortSignal,
+  snapshot: SnapshotIdentity, parameters: { search: string; offset: number }, signal: AbortSignal,
 ): Promise<PrincipalPermissionsPage> {
-  return fetchPrincipalReport("principals", snapshot, { search, offset }, signal);
+  return fetchPermissionsReport("principals", snapshot, parameters, signal);
 }
 
 export function fetchPrincipalPermissionDetail(
-  snapshot: SnapshotIdentity, name: string, signal: AbortSignal,
+  snapshot: SnapshotIdentity, parameters: { name: string }, signal: AbortSignal,
 ): Promise<PrincipalPermissionDetail> {
-  return fetchPrincipalReport("principals/detail", snapshot, { name }, signal);
+  return fetchPermissionsReport("principals/detail", snapshot, parameters, signal);
+}
+
+export function fetchVhostPermissions(
+  snapshot: SnapshotIdentity, parameters: { search: string; offset: number }, signal: AbortSignal,
+): Promise<VhostPermissionsPage> {
+  return fetchPermissionsReport("vhost-permissions", snapshot, parameters, signal);
+}
+
+export function fetchVhostPermissionDetail(
+  snapshot: SnapshotIdentity, parameters: VhostPermissionSelection, signal: AbortSignal,
+): Promise<VhostPermissionDetail> {
+  return fetchPermissionsReport("vhost-permissions/detail", snapshot, parameters, signal);
 }
 
 /** Fetches a versioned topology file for the exact graph the user is viewing. */

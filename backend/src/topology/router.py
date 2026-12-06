@@ -43,9 +43,14 @@ from topology.schemas import (
     TopologySnapshotQuery,
     TopologyTraceQuery,
     TopologyTraceResponse,
+    VhostPermissionDetail,
+    VhostPermissionDetailRequest,
+    VhostPermissionsPage,
+    VhostPermissionsRequest,
 )
 from topology.sdk_bridge import (
     CapturedPrincipalNotFoundError,
+    CapturedVhostNotFoundError,
     DirectReferenceResourceInvalidError,
     DirectReferenceResourceNotFoundError,
     PolicyDeclarationNotFoundError,
@@ -56,7 +61,7 @@ from topology.sdk_bridge import (
 
 if TYPE_CHECKING:
     from core.state import AnalysisSnapshot
-    from topology.processing import TopologyReadQuery
+    from topology.processing import PermissionsReadQuery, TopologyReadQuery
 
 router = APIRouter(tags=["topology"], dependencies=[Depends(require_viewer)])
 
@@ -137,6 +142,10 @@ async def _read_topology(
     except CapturedPrincipalNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="captured_principal_not_found"
+        ) from exc
+    except CapturedVhostNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="captured_vhost_not_found"
         ) from exc
     except ImmediateCapacityUnavailableError as exc:
         raise HTTPException(
@@ -235,8 +244,8 @@ async def get_policy_findings(
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 
-async def _read_principal_permissions(
-    payload: PrincipalPermissionsRequest | PrincipalPermissionDetailRequest,
+async def _read_permissions(
+    payload: PermissionsReadQuery,
     owner_context: OwnerContext | None,
     request: Request,
 ) -> Response:
@@ -260,7 +269,7 @@ async def get_principal_permissions(
     request: Request,
 ) -> Response:
     """Page captured principal names in a readable capture."""
-    return await _read_principal_permissions(payload, owner_context, request)
+    return await _read_permissions(payload, owner_context, request)
 
 
 @router.post(
@@ -274,7 +283,29 @@ async def get_principal_permission_detail(
     request: Request,
 ) -> Response:
     """Return captured grants and tags for one exact principal name."""
-    return await _read_principal_permissions(payload, owner_context, request)
+    return await _read_permissions(payload, owner_context, request)
+
+
+@router.post("/topology/vhost-permissions", response_model=VhostPermissionsPage)
+async def get_vhost_permissions(
+    payload: VhostPermissionsRequest,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Page captured virtual hosts in a readable capture."""
+    return await _read_permissions(payload, owner_context, request)
+
+
+@router.post("/topology/vhost-permissions/detail", response_model=VhostPermissionDetail)
+async def get_vhost_permission_detail(
+    payload: VhostPermissionDetailRequest,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return grant pages and cap evidence for an exact captured virtual host."""
+    return await _read_permissions(payload, owner_context, request)
 
 
 @router.get("/topology/export")
