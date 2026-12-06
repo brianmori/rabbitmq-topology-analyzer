@@ -103,7 +103,7 @@ async function fulfillApi(route: Route, topology: TopologyFixture): Promise<void
       json: {
         authMode: "none",
         roles: ["analyst"],
-        capabilities: { viewTopology: true, runGraphOperations: true, manageUploads: true },
+        capabilities: { viewTopology: true, runGraphOperations: true, manageUploads: true, viewPrincipalPermissions: true },
       },
     });
     return;

@@ -14,6 +14,7 @@ import {
 } from "./api/topology";
 import { CaptureManager } from "./components/CaptureManager";
 import { CompareCaptures } from "./components/CompareCaptures";
+import { PrincipalPermissionsReport } from "./components/PrincipalPermissionsReport";
 import { TopologyExplorer } from "./components/TopologyExplorer";
 import { TopologyExportButton } from "./components/TopologyExportButton";
 import { clearSccRecovery, readStoredSccRecovery } from "./operations/scc";
@@ -217,6 +218,7 @@ function App() {
   const [resetGeneration, setResetGeneration] = useState(0);
   const [captureManagerOpen, setCaptureManagerOpen] = useState(false);
   const [comparisonOpen, setComparisonOpen] = useState(false);
+  const [principalReportOpen, setPrincipalReportOpen] = useState(false);
   const [operationActive, setOperationActive] = useState(
     () =>
       readStoredSccRecovery() !== null ||
@@ -243,6 +245,7 @@ function App() {
 
   const clearSnapshotOperationState = useCallback(() => {
     workspaceGeneration.current += 1;
+    setPrincipalReportOpen(false);
     clearOperationRecovery();
     setOperationActive(false);
   }, []);
@@ -262,6 +265,7 @@ function App() {
   }, [clearSnapshotOperationState]);
 
   const loadAnalysis = useCallback(async (requested: AnalysisSummary): Promise<void> => {
+    setPrincipalReportOpen(false);
     let analysis = requested;
     const missingSnapshots: AnalysisSummary[] = [];
 
@@ -742,6 +746,10 @@ function App() {
   const topologyKey = topologyState.kind === "ready"
     ? `${topologyState.topology.source}:${topologyState.topology.analysisId}:${topologyState.topology.snapshotRevision}`
     : undefined;
+  const principalReportSnapshot = access.capabilities.viewPrincipalPermissions &&
+    topologyState.kind === "ready"
+    ? topologyState.topology
+    : null;
 
   return (
     <>
@@ -874,6 +882,12 @@ function App() {
                 Compare captures
               </button>
             )}
+            {principalReportSnapshot && (
+              <button type="button" className="secondary-button" disabled={operationActive}
+                onClick={() => setPrincipalReportOpen(true)}>
+                Users and permissions
+              </button>
+            )}
             <button
               type="button"
               className="primary-button"
@@ -968,6 +982,18 @@ function App() {
       )}
       {access.capabilities.manageUploads && comparisonOpen && (
         <CompareCaptures onClose={() => setComparisonOpen(false)} />
+      )}
+      {principalReportSnapshot && principalReportOpen && (
+        <PrincipalPermissionsReport
+          key={topologyKey}
+          snapshot={principalReportSnapshot}
+          isWorkspaceCurrent={isWorkspaceCurrent}
+          onClose={() => setPrincipalReportOpen(false)}
+          onRefreshCapture={() => {
+            setPrincipalReportOpen(false);
+            void handleTopologyRetry();
+          }}
+        />
       )}
     </>
   );

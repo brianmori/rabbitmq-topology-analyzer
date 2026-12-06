@@ -16,6 +16,11 @@
       "clusters": [{"definitionsPath": "routing-fanout.definitions.json"}]
     },
     {
+      "analysisId": "service-accounts",
+      "label": "Shared service-account declarations",
+      "clusters": [{"definitionsPath": "service-accounts.definitions.json"}]
+    },
+    {
       "analysisId": "routing-policy",
       "label": "Routing with missing policy evidence",
       "clusters": [{"definitionsPath": "routing-policy.definitions.json"}]

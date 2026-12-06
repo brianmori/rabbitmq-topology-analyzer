@@ -69,6 +69,120 @@ function horizontalGraphCenterOffset(card: Element): number {
   return Math.abs(resource.left + resource.width / 2 - graph.left - graph.width / 2);
 }
 
+test("uploads an empty routing graph and inspects private users and permissions by principal", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const name = "Broker Admin / +";
+  const user = (name: string, tags: string[] = []) => ({
+    name, tags, password_hash: "test-private-hash-marker", hashing_algorithm: "rabbit_password_hashing_sha256",
+  });
+  const pattern = "^<b>orders</b>.*$";
+  const definitions = {
+    vhosts: [{ name: "/orders" }],
+    users: [user(name, ["management"]), user("z-no-grants"),
+      ...Array.from({ length: 19 }, (_, index) => user(`service-${String(index).padStart(2, "0")}`))],
+    permissions: [
+      { user: name, vhost: "/orders", configure: "^$", write: pattern, read: ".*" },
+      { user: "grant-only", vhost: "/orders", configure: "^$", write: "^$", read: "" },
+    ],
+    topic_permissions: [{ user: name, vhost: "/orders", exchange: "events", write: "^created$", read: ".*" }],
+  };
+  const file = (capture: object) => ({
+    name: "principals.definitions.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(capture)),
+  });
+
+  await page.goto("/");
+  const open = page.getByRole("button", { name: "Users and permissions", exact: true });
+  const report = page.getByRole("dialog", { name: "Users and permissions" });
+  await page.getByRole("combobox", { name: "Capture", exact: true }).selectOption("static:service-accounts");
+  await open.press("Enter");
+  await report.getByRole("button", { name: "svc/billing+report", exact: true }).press("Enter");
+  await expect(report.getByText(String.raw`^billing\.report\.requested$`, { exact: true })).toBeVisible();
+  await report.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const upload = page.getByRole("dialog", { name: "Manage captures" });
+  await upload.getByLabel("Analysis ID").fill("private-principals");
+  await upload.getByLabel("Definitions export").setInputFiles(file(definitions));
+  const uploaded = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/definitions/upload"));
+  await upload.getByRole("button", { name: "Upload capture" }).press("Enter");
+  const uploadResponse = await uploaded;
+  expect(uploadResponse.status()).toBe(201);
+  expect((await uploadResponse.json()).analysis.cluster.nodeCount).toBe(0);
+  await expect(upload.getByText("Uploaded private-principals.")).toBeVisible();
+  await upload.getByRole("button", { name: "Close" }).press("Enter");
+  await expect(page.locator(".canvas-empty")).toContainText("Nothing to display");
+
+  await open.press("Enter");
+  const search = report.getByLabel("Search principals");
+  const detail = report.getByRole("region", { name: "Principal detail" });
+  await expect(search).toBeFocused();
+  const resultCount = report.getByRole("region", { name: "By principal" }).getByRole("status");
+  await expect(resultCount).toHaveText("Principals 1–20 of 22");
+  const lastOnFirstPage = report.getByRole("button", { name: "service-17", exact: true });
+  await lastOnFirstPage.click();
+  await expect(detail.getByRole("heading", { name: "service-17", exact: true })).toBeInViewport();
+  await expect(detail.getByText("No management tags")).toBeInViewport();
+  expect(await textContrast(lastOnFirstPage)).toBeGreaterThanOrEqual(4.5);
+
+  await report.getByRole("button", { name: "Next", exact: true }).press("Enter");
+  await expect(resultCount).toHaveText("Principals 21–22 of 22");
+  await expect(report.getByRole("button", { name: "Next", exact: true })).toBeFocused();
+  await report.getByRole("button", { name: "z-no-grants", exact: true }).press("Enter");
+  await expect(detail.getByText("No management tags")).toBeVisible();
+  await expect(detail.getByText("0 captured grants", { exact: true })).toHaveCount(2);
+
+  await search.fill("BROKER");
+  const searchRead = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/topology/principals"));
+  await search.press("Enter");
+  const searchResponse = await searchRead;
+  expect(new URL(searchResponse.url()).search).toBe("");
+  expect(searchResponse.request().postDataJSON()).toMatchObject({ source: "session", search: "BROKER" });
+  await expect(resultCount).toHaveText("Principals 1–1 of 1");
+  const detailRead = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/topology/principals/detail"));
+  await report.getByRole("button", { name, exact: true }).press("Enter");
+  const detailResponse = await detailRead;
+  expect(new URL(detailResponse.url()).search).toBe("");
+  expect(detailResponse.request().postDataJSON()).toMatchObject({ source: "session", name });
+  await expect(detail.getByText("management", { exact: true })).toBeVisible();
+  const ordinary = detail.getByRole("region", { name: "Ordinary permissions" });
+  await expect(ordinary.getByText("/orders", { exact: true })).toBeVisible();
+  await expect(ordinary.locator("code").filter({ hasText: pattern })).toHaveText(pattern);
+  await expect(ordinary.locator("b")).toHaveCount(0);
+  await expect(ordinary.getByText("Literal wildcard")).toHaveCount(1);
+  const topic = detail.getByRole("region", { name: "Topic permissions" });
+  await expect(topic.getByText("events", { exact: true })).toBeVisible();
+  await expect(topic.getByText("^created$", { exact: true })).toBeVisible();
+
+  await search.fill("GRANT-ONLY");
+  await search.press("Enter");
+  const grantOnly = report.getByRole("button", { name: "grant-only", exact: true });
+  await grantOnly.press("Enter");
+  await expect(detail.getByText("Unavailable or conflicting tag evidence")).toBeVisible();
+  await expect(ordinary.getByText("Empty pattern")).toBeVisible();
+
+  const replacement = await page.request.post("/api/definitions/upload", {
+    headers: { "X-Session-Token": (await uploadResponse.request().headerValue("X-Session-Token"))! },
+    multipart: {
+      analysis_id: "private-principals",
+      definitions_file: file({ vhosts: definitions.vhosts, users: [user(name)], permissions: [] }),
+    },
+  });
+  expect(replacement.status()).toBe(200);
+  await grantOnly.press("Enter");
+  await expect(report.getByRole("alert")).toHaveText("The selected snapshot revision is no longer current.");
+  await expect(report.getByText("Unavailable or conflicting tag evidence")).toHaveCount(0);
+  await report.getByRole("button", { name: "Refresh capture" }).press("Enter");
+  await expect(report).toHaveCount(0);
+  await open.press("Enter");
+  await report.getByRole("button", { name, exact: true }).press("Enter");
+  await expect(topic.getByText("Not captured", { exact: true })).toBeVisible();
+  await expect(ordinary.getByText("0 captured grants", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(report).toHaveCount(0);
+  await expect(open).toBeFocused();
+});
+
 test("compares offline captures and pages changes without switching the workbench", async ({ page }) => {
   const before = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"));
   const after = JSON.parse(before.toString());

@@ -26,6 +26,7 @@ _CODE_MESSAGES: Mapping[str, str] = {
     "authentication_capacity_unavailable": "Authentication capacity is temporarily unavailable.",
     "authentication_failed": "Authentication could not be completed.",
     "capture_upload_too_large": "The combined capture files exceed the configured limit.",
+    "captured_principal_not_found": "The principal name is absent from this capture.",
     "comparison_after_invalid": "The After files are not a valid RabbitMQ capture.",
     "comparison_after_observations_incomplete": "Provide both After observation files together.",
     "comparison_before_invalid": "The Before files are not a valid RabbitMQ capture.",

@@ -366,7 +366,7 @@ async function installMockApi(page: Page, state: MockApiState) {
       await json(route, {
         authMode: "none",
         roles: ["viewer", "analyst"],
-        capabilities: { viewTopology: true, runGraphOperations: true, manageUploads: true },
+        capabilities: { viewTopology: true, runGraphOperations: true, manageUploads: true, viewPrincipalPermissions: true },
       });
       return;
     }

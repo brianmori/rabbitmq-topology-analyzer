@@ -77,6 +77,7 @@ const roleProfiles = [
       viewTopology: false,
       runGraphOperations: false,
       manageUploads: false,
+      viewPrincipalPermissions: false,
     },
   },
   {
@@ -86,6 +87,7 @@ const roleProfiles = [
       viewTopology: true,
       runGraphOperations: true,
       manageUploads: false,
+      viewPrincipalPermissions: true,
     },
   },
   {
@@ -95,6 +97,7 @@ const roleProfiles = [
       viewTopology: true,
       runGraphOperations: true,
       manageUploads: true,
+      viewPrincipalPermissions: true,
     },
   },
 ] as const;
@@ -261,6 +264,7 @@ describe("App", () => {
         viewTopology: false,
         runGraphOperations: false,
         manageUploads: false,
+        viewPrincipalPermissions: false,
       },
     } as const;
     const fetchMock = installApiFixtures({
@@ -827,6 +831,8 @@ describe("App", () => {
     await user.tab();
     expect(screen.getByRole("button", { name: "Compare captures" })).toHaveFocus();
     await user.tab();
+    expect(screen.getByRole("button", { name: "Users and permissions" })).toHaveFocus();
+    await user.tab();
     expect(screen.getByRole("button", { name: "Reset layout" })).toHaveFocus();
   });
 
@@ -860,17 +866,22 @@ describe("App", () => {
     expect(opener).toHaveFocus();
   });
 
-  it("removes all upload management affordances when the capability is false", async () => {
+  it("shows principal permissions to a viewer on a readable session capture", async () => {
+    const sessionAnalysis = { ...catalogueFixture.static[0], source: "session" } as const;
     installApiFixtures({
       "/api/access": {
         body: {
           ...accessFixture,
           roles: ["viewer"],
-          capabilities: { ...accessFixture.capabilities, manageUploads: false },
+          capabilities: {
+            ...accessFixture.capabilities, manageUploads: false,
+          },
         },
       },
-      "/api/analyses": { body: catalogueFixture },
-      [topologyUrl]: { body: topologyFixture },
+      "/api/analyses": { body: { static: [], session: [sessionAnalysis] } },
+      [topologyUrl.replace("source=static", "source=session")]: {
+        body: { ...topologyFixture, source: "session" },
+      },
     });
 
     render(<App />);
@@ -878,6 +889,8 @@ describe("App", () => {
     await screen.findByLabelText("RabbitMQ topology graph");
     expect(screen.queryByRole("button", { name: "Manage captures" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete capture" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Compare captures" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Users and permissions" })).toBeEnabled();
   });
 
   it("clears stale recovery so an empty upload-only catalogue keeps upload available", async () => {

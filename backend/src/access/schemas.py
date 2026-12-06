@@ -10,6 +10,7 @@ class AccessCapabilities(CamelModel):
     view_topology: bool
     run_graph_operations: bool
     manage_uploads: bool
+    view_principal_permissions: bool
 
 
 class AccessResponse(CamelModel):
