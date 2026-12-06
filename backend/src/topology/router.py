@@ -240,7 +240,7 @@ async def get_policy_findings(
     owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
     request: Request,
 ) -> Response:
-    """Return declared exchange references or potential ties on the exact capture."""
+    """Return one page of SDK policy findings on the exact capture."""
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 

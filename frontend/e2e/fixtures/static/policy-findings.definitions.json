@@ -2,7 +2,10 @@
   "rabbitmq_version": "4.2.3",
   "vhosts": [{"name": "/audit"}],
   "global_parameters": [{"name": "internal_cluster_id", "value": "policy-findings-fixture"}],
-  "parameters": [],
+  "parameters": [
+    {"component": "operator_policy", "vhost": "/audit", "name": "queue-cap",
+      "value": {"pattern": ".*", "apply-to": "queues", "priority": 2, "definition": {"max-length": 50}}}
+  ],
   "policies": [
     {"vhost": "/audit", "name": "orders-a", "pattern": "^orders-", "apply-to": "queues", "priority": 10,
       "definition": {"dead-letter-exchange": "errors-a", "fixture-private": "opaque-policy-value"}},
@@ -11,12 +14,26 @@
     {"vhost": "/audit", "name": "unused-alternate", "pattern": "^unused$", "apply-to": "exchanges", "priority": 1,
       "definition": {"alternate-exchange": "absent-alternate"}},
     {"vhost": "/audit", "name": "unsafe-alternate", "pattern": "^unsafe$", "apply-to": "exchanges", "priority": 1,
-      "definition": {"alternate-exchange": "amqp://fixture-user:fixture-secret@invalid.example"}}
+      "definition": {"alternate-exchange": "amqp://fixture-user:fixture-secret@invalid.example"}},
+    {"vhost": "/audit", "name": "queue-baseline", "pattern": "^review-", "apply-to": "queues", "priority": 5,
+      "definition": {"max-length-bytes": 100000}},
+    {"vhost": "/audit", "name": "quorum-first", "pattern": "^review-", "apply-to": "quorum_queues", "priority": 20,
+      "definition": {"max-length-bytes": 200000}},
+    {"vhost": "/audit", "name": "quorum-legacy", "pattern": "^review-", "apply-to": "quorum_queues", "priority": 1,
+      "definition": {"max-length-bytes": 50000}},
+    {"vhost": "/audit", "name": "all-resources", "pattern": ".*", "apply-to": "all", "priority": 4,
+      "definition": {"max-length-bytes": 50000}},
+    {"vhost": "/audit", "name": "anchored-match", "pattern": "^.*$", "apply-to": "queues", "priority": 0,
+      "definition": {"max-length-bytes": 25000}}
   ],
   "queues": [
     {"name": "orders-primary", "vhost": "/audit", "durable": true, "auto_delete": false,
       "arguments": {"x-queue-type": "classic"}},
     {"name": "orders-secondary", "vhost": "/audit", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "quorum"}},
+    {"name": "coverage-queue", "vhost": "/audit", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}},
+    {"name": "coverage-unavailable", "vhost": "/audit", "durable": true, "auto_delete": false,
       "arguments": {"x-queue-type": "quorum"}}
   ],
   "exchanges": [

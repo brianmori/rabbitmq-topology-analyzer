@@ -20,6 +20,13 @@ type PolicyRead =
 
 type PolicyReadError = { read: PolicyRead; message: string };
 
+const FINDING_TYPES = {
+  exchange_reference: { label: "Exchange references", empty: "No declared exchange references in this capture." },
+  priority_tie: { label: "Potential priority ties", empty: "No potential priority ties in this capture." },
+  shadowing: { label: "Policy shadowing", empty: "No policy shadowing in the captured declarations." },
+  catch_all: { label: "Catch-all coverage", empty: "No policies with the literal pattern .* in this capture." },
+} satisfies Record<PolicyFindingKind, { label: string; empty: string }>;
+
 function policyKey({ clusterId, vhost, kind, name }: PolicyIdentity): string {
   return JSON.stringify([clusterId, vhost, kind, name]);
 }
@@ -75,17 +82,9 @@ export function PolicyInventory({
   const [selection, setSelection] = useState<PolicyIdentity | null>(null);
   const [observations, setObservations] = useState<PolicyInventoryPage<PolicySelection> | null>(null);
   const [findingKind, setFindingKind] = useState<PolicyFindingKind>("exchange_reference");
-  const [findingPages, setFindingPages] = useState<Record<PolicyFindingKind, PolicyFindingsPage | null>>({
-    exchange_reference: null,
-    priority_tie: null,
-  });
+  const [findingPages, setFindingPages] = useState<Partial<Record<PolicyFindingKind, PolicyFindingsPage>>>({});
   const [loading, setLoading] = useState<PolicyRead["kind"] | null>(null);
-  const [errors, setErrors] = useState<Record<PolicyRead["kind"], PolicyReadError | null>>({
-    declarations: null,
-    selections: null,
-    exchange_reference: null,
-    priority_tie: null,
-  });
+  const [errors, setErrors] = useState<Partial<Record<PolicyRead["kind"], PolicyReadError | null>>>({});
   const request = useRef<AbortController | null>(null);
   const declarationsStatusRef = useRef<HTMLParagraphElement>(null);
   const observationsStatusRef = useRef<HTMLParagraphElement>(null);
@@ -242,13 +241,12 @@ export function PolicyInventory({
       <label className="routing-field policy-finding-type">
         Finding type
         <select value={findingKind} onChange={(event) => setFindingKind(event.target.value as PolicyFindingKind)}>
-          <option value="exchange_reference">Exchange references</option>
-          <option value="priority_tie">Potential priority ties</option>
+          {Object.entries(FINDING_TYPES).map(([kind, { label }]) => <option key={kind} value={kind}>{label}</option>)}
         </select>
       </label>
-      {feedback(findingKind, findingsStatusRef, findings && (findings.total === 0
-        ? (findingKind === "exchange_reference" ? "No declared exchange references in this capture." : "No potential priority ties in this capture.")
-        : `Findings ${findings.offset + 1}–${findings.offset + findings.items.length} of ${findings.total}`))}
+      {feedback(findingKind, findingsStatusRef, findings ? (findings.total === 0
+        ? FINDING_TYPES[findingKind].empty
+        : `Findings ${findings.offset + 1}–${findings.offset + findings.items.length} of ${findings.total}`) : null)}
       {findings && <>
         {findings.items.length > 0 && <PolicyFindingRows page={findings} resourceVisibility={resourceVisibility}
           onNavigateResource={onNavigateResource} />}

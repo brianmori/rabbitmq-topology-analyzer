@@ -137,6 +137,57 @@ async function openRoutingCapture(page: Page, capture: string) {
   return panel;
 }
 
+test("a Basic viewer inspects policy shadowing and catch-all coverage on a shared static capture", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    await page.getByRole("combobox", { name: "Capture", exact: true }).selectOption("static:policy-findings");
+    await page.getByRole("button", { name: "Open policy inventory" }).press("Enter");
+    const panel = page.getByRole("tabpanel", { name: "Policy inventory" });
+    await panel.getByRole("button", { name: "Findings", exact: true }).press("Enter");
+    const findings = panel.getByRole("region", { name: "Policy findings" });
+    const type = findings.getByRole("combobox", { name: "Finding type" });
+    await type.selectOption({ label: "Policy shadowing" });
+    const partial = findings.locator("details").filter({ hasText: "Partially shadowed" });
+    await expect(partial.locator("summary")).toBeVisible();
+    await expect(partial.locator("ul")).toHaveCount(0);
+    await partial.locator("summary").press("Enter");
+    await expect(partial.getByText("Declaration evidence", { exact: true })).toBeVisible();
+    await expect(partial.getByText("Quorum queues", { exact: true })).toBeVisible();
+    await expect(partial.getByText("Classic queues, Streams", { exact: true })).toBeVisible();
+    await expect(partial.getByRole("list", { name: "Higher-priority policies" })).toContainText("quorum-first");
+    const full = findings.locator("details").filter({ hasText: "Fully shadowed" });
+    await full.locator("summary").press("Enter");
+    await expect(full.getByText("None", { exact: true })).toBeVisible();
+
+    await type.selectOption({ label: "Catch-all coverage" });
+    const zero = findings.locator("details").filter({ hasText: "Operator policy queue-cap" });
+    await expect(zero.locator("summary")).toBeVisible();
+    await expect(zero.locator("ul")).toHaveCount(0);
+    await zero.locator("summary").press("Enter");
+    await expect(zero.getByRole("heading", { name: "0 observed selections" })).toBeVisible();
+    await expect(zero.getByRole("heading", { name: "Selection evidence unavailable for 1 resource" })).toBeVisible();
+    await expect(zero.getByRole("button", { name: "Queue coverage-unavailable · vhost /audit", exact: true })).toBeVisible();
+
+    const coverage = findings.locator("details").filter({ hasText: "Regular policy all-resources" });
+    await coverage.locator("summary").press("Enter");
+    await expect(coverage.getByRole("heading", { name: "2 observed selections" })).toBeVisible();
+    const selections = coverage.getByRole("list", { name: "Broker-observed selections" });
+    await expect(selections.getByRole("button", { name: "Queue coverage-queue · vhost /audit", exact: true })).toBeVisible();
+    await selections.getByRole("button", { name: "Exchange errors-b · vhost /audit", exact: true }).press("Enter");
+    await expect(page.getByRole("region", { name: "Resource details" }).getByText("errors-b", { exact: true })).toBeVisible();
+    await page.getByRole("tab", { name: "Policy inventory", exact: true }).click();
+    await expect(type).toHaveValue("catch_all");
+    await expect(coverage.getByRole("heading", { name: "2 observed selections" })).toBeVisible();
+    await coverage.locator("summary").press("Enter");
+    await expect(coverage.locator("ul")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a Basic viewer checks queue policy and reads the scope of each verdict", async ({ browser }) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {

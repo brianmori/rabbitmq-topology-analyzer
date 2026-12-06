@@ -5,7 +5,15 @@
   "parameters": [],
   "policies": [
     {"vhost": "/audit", "name": "unused-alternate", "pattern": "^unused$", "apply-to": "exchanges", "priority": 1,
-      "definition": {"alternate-exchange": "absent-alternate"}}
+      "definition": {"alternate-exchange": "absent-alternate"}},
+    {"vhost": "/audit", "name": "queue-baseline", "pattern": "^review-", "apply-to": "queues", "priority": 5,
+      "definition": {"max-length-bytes": 100000}},
+    {"vhost": "/audit", "name": "quorum-first", "pattern": "^review-", "apply-to": "quorum_queues", "priority": 20,
+      "definition": {"max-length-bytes": 200000}},
+    {"vhost": "/audit", "name": "quorum-legacy", "pattern": "^review-", "apply-to": "quorum_queues", "priority": 1,
+      "definition": {"max-length-bytes": 50000}},
+    {"vhost": "/audit", "name": "all-resources", "pattern": ".*", "apply-to": "all", "priority": 4,
+      "definition": {"max-length-bytes": 50000}}
   ],
   "queues": [
     {"name": "orders-primary", "vhost": "/audit", "durable": true, "auto_delete": false,

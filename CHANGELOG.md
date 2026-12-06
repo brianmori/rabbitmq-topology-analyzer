@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exchange targets, including missing or undetermined targets. Inspect potential
   priority ties with supported setting differences, eligible resource types, and
   broker-observed selections. Open captured exchange targets in the graph.
+- Review full and partial Policy shadowing in Policy inventory Findings, including
+  the higher-priority declarations and eligible resource types they cover.
+  Catch-all coverage lists broker-observed selections and unavailable selection
+  evidence for literal `.*` policies, with links to captured queues and exchanges.
 - Page effective queue setting changes in Compare captures. Review Before and
   After values with captured evidence for TTL, expiry, length and byte limits,
   overflow, stream retention, and the configured dead-letter exchange.

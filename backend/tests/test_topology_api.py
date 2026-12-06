@@ -1057,8 +1057,11 @@ def test_policy_priority_tie_exposes_supported_differences_and_observed_selectio
         assert page["kind"] == "priority_tie" and page["total"] == 1
         (tie,) = page["items"]
         assert tie["kind"] == "priority_tie"
-        declarations = client.get("/api/topology/policies", params=query).json()["items"]
-        assert [tie["first"], tie["second"]] == declarations[:2]
+        declarations = {
+            row["name"]: row
+            for row in client.get("/api/topology/policies", params=query).json()["items"]
+        }
+        assert (tie["first"], tie["second"]) == (declarations["orders-a"], declarations["orders-b"])
         assert tie["first"]["priority"] == tie["second"]["priority"] == "10"
         ids = {node["data"]["name"]: node["id"] for node in graph["nodes"]}
         assert tie["differences"] == [
@@ -1093,6 +1096,124 @@ def test_policy_priority_tie_exposes_supported_differences_and_observed_selectio
                     "policyName": policy,
                 }
             ]
+
+
+@pytest.mark.parametrize("analysis_id", ["policy-findings", "policy-findings-definitions"])
+def test_policy_shadowing_pages_full_and_partial_declaration_evidence(
+    monkeypatch: pytest.MonkeyPatch, analysis_id: str
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    source = {"source": "static", "analysis_id": analysis_id}
+    path = "/api/topology/policy-findings"
+    with TestClient(app) as client:
+        revision = client.get("/api/topology", params=source).json()["snapshotRevision"]
+        query = {**source, "snapshot_revision": revision, "kind": "shadowing"}
+        for offset, (name, higher, remaining) in enumerate(
+            [
+                ("queue-baseline", ["quorum-first"], ["classic", "stream"]),
+                ("quorum-legacy", ["queue-baseline", "quorum-first"], []),
+            ]
+        ):
+            response = client.get(path, params={**query, "limit": 1, "offset": offset})
+            assert response.status_code == 200, response.text
+            assert response.headers["Cache-Control"] == "no-store"
+            page = response.json()
+            assert page["snapshotRevision"] == revision
+            assert (page["kind"], page["offset"], page["limit"], page["total"]) == (
+                "shadowing",
+                offset,
+                1,
+                2,
+            )
+            (row,) = page["items"]
+            assert set(row) == {
+                "kind",
+                "declaration",
+                "higherPriorityPolicies",
+                "coveredResourceTypes",
+                "remainingResourceTypes",
+                "fullyShadowed",
+            }
+            assert row["kind"] == "shadowing"
+            assert row["declaration"]["name"] == name
+            assert row["declaration"]["pattern"] == "^review-"
+            assert [policy["name"] for policy in row["higherPriorityPolicies"]] == higher
+            assert row["coveredResourceTypes"] == ["quorum"]
+            assert row["remainingResourceTypes"] == remaining
+            assert row["fullyShadowed"] == (not remaining)
+
+
+def test_policy_catch_all_reports_named_selections_and_evidence_gaps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    source = {"source": "static", "analysis_id": "policy-findings"}
+    path = "/api/topology/policy-findings"
+    with TestClient(app) as client:
+        graph = client.get("/api/topology", params=source).json()
+        query = {**source, "snapshot_revision": graph["snapshotRevision"], "kind": "catch_all"}
+        response = client.get(path, params=query)
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        page = response.json()
+        assert page["kind"] == "catch_all"
+        assert page["snapshotRevision"] == graph["snapshotRevision"]
+        assert page["total"] == 2
+        operator, regular = page["items"]
+        ids = {node["data"]["name"]: node["id"] for node in graph["nodes"]}
+        for row, kind, policy in (
+            (operator, "operator", "queue-cap"),
+            (regular, "regular", "all-resources"),
+        ):
+            assert set(row) == {"kind", "declaration", "selectedResources", "missingSelections"}
+            assert row["kind"] == "catch_all"
+            assert row["declaration"]["kind"] == kind
+            assert row["declaration"]["name"] == policy
+            assert row["declaration"]["pattern"] == ".*"
+            assert row["missingSelections"] == [
+                {
+                    "nodeId": ids["coverage-unavailable"],
+                    "name": "coverage-unavailable",
+                    "vhost": "/audit",
+                    "resourceKind": "queue",
+                    "policyKind": kind,
+                    "policyName": None,
+                    "status": "not_captured",
+                }
+            ]
+        assert operator["selectedResources"] == []
+        assert regular["selectedResources"] == [
+            {
+                "nodeId": ids[name],
+                "name": name,
+                "vhost": "/audit",
+                "resourceKind": kind,
+                "policyKind": "regular",
+                "policyName": "all-resources",
+                "status": "selected",
+            }
+            for name, kind in [("coverage-queue", "queue"), ("errors-b", "exchange")]
+        ]
+        second = client.get(path, params={**query, "offset": 1, "limit": 1}).json()
+        assert second["items"] == [regular] and second["total"] == 2
+
+        partial = {**source, "analysis_id": "policy-findings-definitions"}
+        partial_graph = client.get("/api/topology", params=partial).json()
+        result = client.get(
+            path,
+            params={
+                **partial,
+                "snapshot_revision": partial_graph["snapshotRevision"],
+                "kind": "catch_all",
+            },
+        )
+        assert result.status_code == 200, result.text
+        (row,) = result.json()["items"]
+        assert row["declaration"] == regular["declaration"]
+        assert row["selectedResources"] == []
+        assert [item["name"] for item in row["missingSelections"]] == ["orders-primary"]
 
 
 def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
@@ -1172,18 +1293,20 @@ def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
 
 
 @pytest.mark.parametrize(
-    "path",
+    ("path", "filters"),
     [
-        "/api/topology/findings",
-        "/api/topology/declaration-compatibility",
-        "/api/topology/queue-limits",
-        "/api/topology/policies",
-        "/api/topology/policy-selections",
-        "/api/topology/policy-findings",
+        ("/api/topology/findings", {}),
+        ("/api/topology/declaration-compatibility", {}),
+        ("/api/topology/queue-limits", {}),
+        ("/api/topology/policies", {}),
+        ("/api/topology/policy-selections", {}),
+        ("/api/topology/policy-findings", {}),
+        ("/api/topology/policy-findings", {"kind": "shadowing"}),
+        ("/api/topology/policy-findings", {"kind": "catch_all"}),
     ],
 )
 def test_inventory_obeys_viewer_ownership_revision_and_worker_capacity(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, filters: dict[str, str]
 ) -> None:
     monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
     snapshot = replace(_sdk_loaded_snapshot(tmp_path), source=AnalysisSource.SESSION)
@@ -1193,6 +1316,7 @@ def test_inventory_obeys_viewer_ownership_revision_and_worker_capacity(
         "source": "session",
         "analysis_id": snapshot.analysis_id,
         "snapshot_revision": snapshot.snapshot_revision,
+        **filters,
     }
 
     async def viewer() -> Principal:

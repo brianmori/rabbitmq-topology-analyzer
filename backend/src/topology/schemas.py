@@ -437,10 +437,12 @@ class PolicyInventoryPage[T: CamelModel](CamelModel):
 
 
 class PolicyFindingKind(StrEnum):
-    """The two SDK reports available in Policy inventory Findings."""
+    """The SDK reports available in Policy inventory Findings."""
 
     EXCHANGE_REFERENCE = "exchange_reference"
     PRIORITY_TIE = "priority_tie"
+    SHADOWING = "shadowing"
+    CATCH_ALL = "catch_all"
 
 
 class PolicyFindingsQuery(PolicyInventoryQuery):
@@ -489,7 +491,29 @@ class PolicyPriorityTieRow(CamelModel):
     second_selected_resources: tuple[PolicySelectionRow, ...]
 
 
-type PolicyFinding = PolicyExchangeReferenceRow | PolicyPriorityTieRow
+class PolicyShadowingRow(CamelModel):
+    """SDK declaration evidence of full or partial priority coverage."""
+
+    kind: Literal[PolicyFindingKind.SHADOWING] = PolicyFindingKind.SHADOWING
+    declaration: PolicyDeclarationRow
+    higher_priority_policies: tuple[PolicyDeclarationRow, ...]
+    covered_resource_types: tuple[str, ...]
+    remaining_resource_types: tuple[str, ...]
+    fully_shadowed: bool
+
+
+class CatchAllPolicyRow(CamelModel):
+    """A literal catch-all with observed selections and capture gaps."""
+
+    kind: Literal[PolicyFindingKind.CATCH_ALL] = PolicyFindingKind.CATCH_ALL
+    declaration: PolicyDeclarationRow
+    selected_resources: tuple[PolicySelectionRow, ...]
+    missing_selections: tuple[PolicySelectionRow, ...]
+
+
+type PolicyFinding = (
+    PolicyExchangeReferenceRow | PolicyPriorityTieRow | PolicyShadowingRow | CatchAllPolicyRow
+)
 
 
 class PolicyFindingsPage(PolicyInventoryPage[PolicyFinding]):
