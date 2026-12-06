@@ -29,12 +29,14 @@ async def get_access(
         The safe role and capability view for this request.
     """
     can_view = principal.permits(AppRole.VIEWER)
+    can_analyze = principal.permits(AppRole.ANALYST)
     return AccessResponse(
         auth_mode=principal.auth_mode,
         roles=tuple(sorted(principal.roles, key=lambda role: role.value)),
         capabilities=AccessCapabilities(
             view_topology=can_view,
             run_graph_operations=can_view,
-            manage_uploads=principal.permits(AppRole.ANALYST),
+            manage_uploads=can_analyze,
+            view_principal_permissions=can_view,
         ),
     )

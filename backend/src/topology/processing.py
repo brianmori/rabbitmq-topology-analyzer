@@ -9,12 +9,15 @@ from topology.schemas import (
     PolicyFindingsQuery,
     PolicyInventoryQuery,
     PolicySelectionsQuery,
+    PrincipalPermissionDetailRequest,
+    PrincipalPermissionsRequest,
     QueueLimitsQuery,
     TopologyDirectReferencesQuery,
     TopologyFindingsQuery,
     TopologyTraceQuery,
 )
 from topology.sdk_bridge import (
+    CapturedPrincipalNotFoundError,
     DirectReferenceResourceInvalidError,
     DirectReferenceResourceNotFoundError,
     PolicyDeclarationNotFoundError,
@@ -23,6 +26,8 @@ from topology.sdk_bridge import (
     serialize_policy_findings,
     serialize_policy_inventory,
     serialize_policy_selections,
+    serialize_principal_permission_detail,
+    serialize_principal_permissions,
     serialize_queue_limits,
     serialize_topology_direct_references,
     serialize_topology_findings,
@@ -46,6 +51,8 @@ type TopologyReadQuery = (
     | DeclarationCompatibilityQuery
     | QueueLimitsQuery
     | PolicyInventoryQuery
+    | PrincipalPermissionsRequest
+    | PrincipalPermissionDetailRequest
 )
 
 _PROCESS_NAMES = {
@@ -57,6 +64,8 @@ _PROCESS_NAMES = {
     PolicyInventoryQuery: "analysis-policy-inventory",
     PolicyFindingsQuery: "analysis-policy-findings",
     PolicySelectionsQuery: "analysis-policy-selections",
+    PrincipalPermissionsRequest: "analysis-principal-permissions",
+    PrincipalPermissionDetailRequest: "analysis-principal-permission-detail",
 }
 
 
@@ -86,6 +95,10 @@ def _project_topology_read(topology: ClusterTopology, query: TopologyReadQuery) 
             result = serialize_policy_findings(topology, query)
         case PolicyInventoryQuery():
             result = serialize_policy_inventory(topology, query)
+        case PrincipalPermissionsRequest():
+            result = serialize_principal_permissions(topology, query)
+        case PrincipalPermissionDetailRequest():
+            result = serialize_principal_permission_detail(topology, query)
     return result
 
 
@@ -102,6 +115,8 @@ def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:
         connection.send(("unknown_reference_resource",))
     except PolicyDeclarationNotFoundError:
         connection.send(("unknown_policy_declaration",))
+    except CapturedPrincipalNotFoundError:
+        connection.send(("unknown_captured_principal",))
     except BaseException:
         connection.send(("failure",))
     finally:
@@ -134,5 +149,7 @@ async def process_topology_read(
             raise DirectReferenceResourceNotFoundError
         case ("unknown_policy_declaration",):
             raise PolicyDeclarationNotFoundError
+        case ("unknown_captured_principal",):
+            raise CapturedPrincipalNotFoundError
         case _:
             raise ImmediateProcessError

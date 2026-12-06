@@ -39,6 +39,75 @@ class TopologySnapshotQuery(TopologyQuery, SnapshotRevisionQuery):
     """Select the exact revision of an accessible snapshot."""
 
 
+class PrincipalPermissionsRequest(TopologySnapshotQuery, CamelModel):
+    """Search and page exact principal names on one capture revision."""
+
+    search: str = ""
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class PrincipalPermissionDetailRequest(TopologySnapshotQuery, CamelModel):
+    """Select one exact principal name without changing its spelling."""
+
+    name: str
+
+
+class PrincipalPermissionsPage(CamelModel):
+    """A page of names with capture-wide section evidence."""
+
+    snapshot_revision: str
+    users_captured: bool
+    permission_count: int | None
+    topic_permission_count: int | None
+    offset: int
+    limit: int
+    total: int
+    items: tuple[str, ...]
+
+
+class PermissionPattern(CamelModel):
+    """Verbatim pattern text and the SDK's literal wildcard classification."""
+
+    text: str
+    is_wildcard: bool
+
+
+class OrdinaryPermission(CamelModel):
+    """Captured patterns for one ordinary grant."""
+
+    configure: PermissionPattern
+    write: PermissionPattern
+    read: PermissionPattern
+
+
+class VhostPermissionGroup(CamelModel):
+    """Ordinary grants for a principal in a single virtual host."""
+
+    vhost: str
+    grants: tuple[OrdinaryPermission, ...]
+
+
+class TopicPermission(CamelModel):
+    """One captured topic grant with its virtual host and exchange."""
+
+    vhost: str
+    exchange: str
+    write: PermissionPattern
+    read: PermissionPattern
+
+
+class PrincipalPermissionDetail(CamelModel):
+    """The allowlisted captured declarations for one exact principal."""
+
+    snapshot_revision: str
+    name: str
+    users_captured: bool
+    management_tags: tuple[str, ...] | None
+    permissions: tuple[VhostPermissionGroup, ...] | None
+    topic_permissions: tuple[TopicPermission, ...] | None
+
+
 class TopologyDirectReferencesQuery(TopologySnapshotQuery):
     """Select a queue or exchange identity on a specific snapshot."""
 

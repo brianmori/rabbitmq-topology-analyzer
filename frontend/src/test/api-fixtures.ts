@@ -47,6 +47,7 @@ export const accessFixture = {
     viewTopology: true,
     runGraphOperations: true,
     manageUploads: true,
+    viewPrincipalPermissions: true,
   },
 } as const satisfies AccessResponse;
 

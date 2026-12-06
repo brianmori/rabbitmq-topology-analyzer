@@ -55,7 +55,45 @@ export interface AccessResponse {
     viewTopology: boolean;
     runGraphOperations: boolean;
     manageUploads: boolean;
+    viewPrincipalPermissions: boolean;
   };
+}
+
+export interface PrincipalPermissionsPage {
+  snapshotRevision: string;
+  usersCaptured: boolean;
+  permissionCount: number | null;
+  topicPermissionCount: number | null;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<string>;
+}
+
+export interface PermissionPattern {
+  text: string;
+  isWildcard: boolean;
+}
+
+export interface PrincipalPermissionDetail {
+  snapshotRevision: string;
+  name: string;
+  usersCaptured: boolean;
+  managementTags: ReadonlyArray<string> | null;
+  permissions: ReadonlyArray<{
+    vhost: string;
+    grants: ReadonlyArray<{
+      configure: PermissionPattern;
+      write: PermissionPattern;
+      read: PermissionPattern;
+    }>;
+  }> | null;
+  topicPermissions: ReadonlyArray<{
+    vhost: string;
+    exchange: string;
+    write: PermissionPattern;
+    read: PermissionPattern;
+  }> | null;
 }
 
 export type TopologyNodeKind = "exchange" | "queue" | "shovel";

@@ -315,3 +315,21 @@ export async function browserGet(
     { path, ownerToken },
   );
 }
+
+/** Submit an API read body through the browser's real cookie and Origin boundary. */
+export async function browserPost(
+  page: Page,
+  path: string,
+  body: Record<string, unknown>,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; body: unknown }> {
+  return page.evaluate(async ({ path, body, headers }) => {
+    const response = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  }, { path, body, headers });
+}

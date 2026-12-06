@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 
 from analyses.validation import validate_analysis_id
 from core.concurrency import blocking_route, run_blocking
+from core.query import NoQuery  # noqa: TC001 - FastAPI resolves at runtime.
 from core.security import require_viewer
 from core.session import OwnerContext, get_optional_owner_context
 from core.state import AnalysisSource, resolve_analysis
@@ -26,6 +27,10 @@ from topology.schemas import (
     PolicyInventoryQuery,
     PolicySelectionRow,
     PolicySelectionsQuery,
+    PrincipalPermissionDetail,
+    PrincipalPermissionDetailRequest,
+    PrincipalPermissionsPage,
+    PrincipalPermissionsRequest,
     QueueLimitsPage,
     QueueLimitsQuery,
     TopologyDirectReferencesQuery,
@@ -40,6 +45,7 @@ from topology.schemas import (
     TopologyTraceResponse,
 )
 from topology.sdk_bridge import (
+    CapturedPrincipalNotFoundError,
     DirectReferenceResourceInvalidError,
     DirectReferenceResourceNotFoundError,
     PolicyDeclarationNotFoundError,
@@ -127,6 +133,10 @@ async def _read_topology(
     except PolicyDeclarationNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="policy_declaration_not_found"
+        ) from exc
+    except CapturedPrincipalNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="captured_principal_not_found"
         ) from exc
     except ImmediateCapacityUnavailableError as exc:
         raise HTTPException(
@@ -223,6 +233,48 @@ async def get_policy_findings(
 ) -> Response:
     """Return declared exchange references or potential ties on the exact capture."""
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
+
+
+async def _read_principal_permissions(
+    payload: PrincipalPermissionsRequest | PrincipalPermissionDetailRequest,
+    owner_context: OwnerContext | None,
+    request: Request,
+) -> Response:
+    try:
+        return await _read_topology(
+            payload, owner_context, request, cancelled_code="request_cancelled"
+        )
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
+
+
+@router.post(
+    "/topology/principals",
+    response_model=PrincipalPermissionsPage,
+)
+async def get_principal_permissions(
+    payload: PrincipalPermissionsRequest,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Page captured principal names in a readable capture."""
+    return await _read_principal_permissions(payload, owner_context, request)
+
+
+@router.post(
+    "/topology/principals/detail",
+    response_model=PrincipalPermissionDetail,
+)
+async def get_principal_permission_detail(
+    payload: PrincipalPermissionDetailRequest,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Return captured grants and tags for one exact principal name."""
+    return await _read_principal_permissions(payload, owner_context, request)
 
 
 @router.get("/topology/export")

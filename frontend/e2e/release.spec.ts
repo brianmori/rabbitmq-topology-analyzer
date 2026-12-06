@@ -366,7 +366,7 @@ async function installMockApi(page: Page, state: MockApiState) {
       await json(route, {
         authMode: "none",
         roles: ["viewer", "analyst"],
-        capabilities: { viewTopology: true, runGraphOperations: true, manageUploads: true },
+        capabilities: { viewTopology: true, runGraphOperations: true, manageUploads: true, viewPrincipalPermissions: true },
       });
       return;
     }
@@ -1357,7 +1357,7 @@ async function renderedEdgeGeometry(page: Page, edges: TopologyResponse["edges"]
   }, edges);
 }
 
-test("draws distinct parallel, reciprocal and self-loop paths with individually reachable inspectors after drag", async ({ page }, testInfo) => {
+test("updates distinct parallel, reciprocal and self-loop paths after drag and fits their inspectors", async ({ page }, testInfo) => {
   const { state, edges } = edgeGeometryState();
   await openReadyApp(page, state);
   const generation = await completedLayoutGeneration(page);
@@ -1417,7 +1417,6 @@ test("draws distinct parallel, reciprocal and self-loop paths with individually 
     expect(Math.hypot(edge.start.x - edge.sourceHandle.x, edge.start.y - edge.sourceHandle.y), JSON.stringify(edge)).toBeLessThan(2);
     expect(Math.hypot(edge.end.x - edge.targetHandle.x, edge.end.y - edge.targetHandle.y)).toBeLessThan(2);
     expect(edge.end.x).toBeGreaterThan(edge.beforeEnd.x);
-    expect(edge.pointerReachable, JSON.stringify(edge)).toBe(true);
   }
   expect(after.find((edge) => edge.id === loop.id)!.selfLoopOutsideBody).toBe(true);
   expect(await completedLayoutGeneration(page)).toBe(generation);
@@ -1425,9 +1424,15 @@ test("draws distinct parallel, reciprocal and self-loop paths with individually 
   expect(state.topologyRequests).toHaveLength(1);
   const draggedPositions = await page.locator(".react-flow__node").evaluateAll((nodes) =>
     nodes.map((node) => (node as HTMLElement).style.transform));
+  // Dragging preserves the viewport. Fit the changed routes before checking
+  // that every inspector can be reached with the pointer.
   await page.getByRole("button", { name: "Fit view", exact: true }).click();
   await expect.poll(async () => (await renderedEdgeGeometry(page, edges))
-    .every((edge) => edge.pointerReachable)).toBe(true);
+    .filter((edge) => !edge.pointerReachable)).toEqual([]);
+  for (const edge of edges) {
+    await page.locator(`.edge-inspect-button[data-edge-id="${edge.id}"]`).click();
+    await expect(details.getByText(edge.id, { exact: true })).toBeVisible();
+  }
   expect(await completedLayoutGeneration(page)).toBe(generation);
   expect(await page.locator(".react-flow__node").evaluateAll((nodes) =>
     nodes.map((node) => (node as HTMLElement).style.transform))).toEqual(draggedPositions);

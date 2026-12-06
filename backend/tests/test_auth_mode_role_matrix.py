@@ -287,6 +287,7 @@ def test_none_mode_preserves_synthetic_analyst_behavior() -> None:
             "viewTopology": True,
             "runGraphOperations": True,
             "manageUploads": True,
+            "viewPrincipalPermissions": True,
         },
     }
     assert catalogue.status_code == 200
@@ -350,6 +351,7 @@ def test_authenticated_role_and_product_isolation_matrix(
             "viewTopology": view_topology,
             "runGraphOperations": run_graph_operations,
             "manageUploads": manage_uploads,
+            "viewPrincipalPermissions": view_topology,
         },
     }
     assert catalogue.status_code == product_status

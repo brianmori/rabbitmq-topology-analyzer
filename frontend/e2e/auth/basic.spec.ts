@@ -4,6 +4,7 @@ import {
   basicPassword,
   browserContext,
   browserGet,
+  browserPost,
   harnessState,
   observeFetchHeaders,
   assertNoExplicitAuthorization,
@@ -91,6 +92,22 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
       await expect(page.getByRole("button", { name: "Manage captures" })).toHaveCount(
         profile === "analyst" ? 1 : 0,
       );
+      await expect(page.getByRole("button", { name: "Users and permissions" })).toHaveCount(
+        profile === "no-role" ? 0 : 1,
+      );
+      const topology = await browserGet(page, "/api/topology?source=static&analysis_id=service-accounts");
+      const revision = (topology.body as { snapshotRevision?: string }).snapshotRevision;
+      const sharedSnapshot = {
+        source: "static", analysisId: "service-accounts", snapshotRevision: revision ?? `sha256:${"a".repeat(64)}`,
+      };
+      for (const suffix of ["", "/detail"]) {
+        const body = suffix ? { ...sharedSnapshot, name: "svc/billing+report" } : sharedSnapshot;
+        const response = await browserPost(page, `/api/topology/principals${suffix}`, body);
+        expect(response.status).toBe(profile === "no-role" ? 403 : 200);
+        if (profile !== "no-role") {
+          expect(response.body).toMatchObject(suffix ? { name: "svc/billing+report" } : { items: ["svc/billing+report"] });
+        }
+      }
       if (profile !== "analyst") {
         const probe = `basic-role-${profile}`;
         const owner =

@@ -57,6 +57,7 @@ def test_access_reports_disabled_mode_analyst_capabilities(client: TestClient) -
             "viewTopology": True,
             "runGraphOperations": True,
             "manageUploads": True,
+            "viewPrincipalPermissions": True,
         },
     }
 
@@ -77,6 +78,7 @@ def test_access_flattens_viewer_permissions_into_capabilities(client: TestClient
             "viewTopology": True,
             "runGraphOperations": True,
             "manageUploads": False,
+            "viewPrincipalPermissions": True,
         },
     }
 

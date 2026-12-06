@@ -35,6 +35,8 @@ import type {
   PolicyIdentity,
   PolicyInventoryPage,
   PolicySelection,
+  PrincipalPermissionDetail,
+  PrincipalPermissionsPage,
   QueueLimitsFilters,
   QueueLimitsPage,
   QuorumPage,
@@ -574,6 +576,52 @@ export function fetchPolicyFindings(
   snapshot: SnapshotIdentity, kind: PolicyFindingKind, offset: number, signal: AbortSignal,
 ) {
   return fetchPolicyPage<PolicyFindingsPage>("policy-findings", snapshot, offset, signal, { kind });
+}
+
+async function fetchPrincipalReport<Result extends { snapshotRevision: string }>(
+  path: "principals" | "principals/detail",
+  snapshot: SnapshotIdentity,
+  parameters: { search: string; offset: number } | { name: string },
+  signal: AbortSignal,
+): Promise<Result> {
+  const authentication = authenticationGeneration;
+  const response = await apiFetch(
+    `/api/topology/${path}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source: snapshot.source,
+        analysisId: snapshot.analysisId,
+        snapshotRevision: snapshot.snapshotRevision,
+        ...parameters,
+      }),
+      signal,
+      cache: "no-store",
+    },
+    { ownerScoped: snapshot.source === "session" },
+  );
+  if (!response.ok) {
+    throw await apiError(response, "principal_permissions_unavailable", "The report could not be loaded.");
+  }
+  const result = await response.json() as Result;
+  assertAuthenticationGeneration(authentication);
+  if (result.snapshotRevision !== snapshot.snapshotRevision) {
+    throw new ApiError(409, "snapshot_revision_mismatch", "The selected snapshot revision is no longer current.", null);
+  }
+  return result;
+}
+
+export function fetchPrincipalPermissions(
+  snapshot: SnapshotIdentity, search: string, offset: number, signal: AbortSignal,
+): Promise<PrincipalPermissionsPage> {
+  return fetchPrincipalReport("principals", snapshot, { search, offset }, signal);
+}
+
+export function fetchPrincipalPermissionDetail(
+  snapshot: SnapshotIdentity, name: string, signal: AbortSignal,
+): Promise<PrincipalPermissionDetail> {
+  return fetchPrincipalReport("principals/detail", snapshot, { name }, signal);
 }
 
 /** Fetches a versioned topology file for the exact graph the user is viewing. */

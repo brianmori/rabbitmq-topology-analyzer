@@ -1,6 +1,8 @@
 """Adapt public SDK topology values to explicit safe graph DTOs."""
 
 import re
+from itertools import groupby
+from operator import itemgetter
 from typing import TYPE_CHECKING
 
 from rabbitmq_management_sdk import ClusterAuditor
@@ -29,6 +31,8 @@ from topology.schemas import (
     ExchangeNodeData,
     GraphNode,
     GraphPosition,
+    OrdinaryPermission,
+    PermissionPattern,
     PolicyDeclarationRow,
     PolicyExchangeReferenceRow,
     PolicyFindingKind,
@@ -39,6 +43,8 @@ from topology.schemas import (
     PolicySelectionRow,
     PolicySettingDifferenceRow,
     PolicySettingValue,
+    PrincipalPermissionDetail,
+    PrincipalPermissionsPage,
     QueueDeclarationRow,
     QueueLimitsPage,
     QueueLimitsRow,
@@ -48,6 +54,7 @@ from topology.schemas import (
     SafeShovelEndpoint,
     ShovelEndpointResourceKind,
     ShovelNodeData,
+    TopicPermission,
     TopologyDirectReference,
     TopologyDirectReferencesResponse,
     TopologyEdge,
@@ -63,6 +70,7 @@ from topology.schemas import (
     TopologyNodeKind,
     TopologyResponse,
     TopologyTraceResponse,
+    VhostPermissionGroup,
 )
 from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 
@@ -88,6 +96,8 @@ if TYPE_CHECKING:
         PolicyFindingsQuery,
         PolicyInventoryQuery,
         PolicySelectionsQuery,
+        PrincipalPermissionDetailRequest,
+        PrincipalPermissionsRequest,
         QueueLimitSetting,
         QueueLimitsQuery,
         TopologyDirectReferencesQuery,
@@ -114,11 +124,95 @@ class PolicyDeclarationNotFoundError(LookupError):
     """The SDK has no unique declaration for the requested policy identity."""
 
 
+class CapturedPrincipalNotFoundError(LookupError):
+    """The requested name is absent from all captured principal evidence."""
+
+
 _SENSITIVE_POLICY_TEXT = re.compile(
     r"://|^\s*(?:basic|bearer)\s+|\b(?:password|passwd|token|secret)\s*=|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     re.IGNORECASE,
 )
+
+
+def serialize_principal_permissions(
+    topology: ClusterTopology, query: PrincipalPermissionsRequest
+) -> PrincipalPermissionsPage:
+    """Page the SDK's ordered names and preserve independent section presence."""
+    inventory = ClusterAuditor.from_topology(topology).principal_permissions_inventory()
+    search = query.search.casefold()
+    matching = [row.principal for row in inventory.principals if search in row.principal.casefold()]
+    return PrincipalPermissionsPage(
+        snapshot_revision=query.snapshot_revision,
+        users_captured=inventory.users_captured,
+        permission_count=(
+            sum(len(row.permissions or ()) for row in inventory.principals)
+            if inventory.permissions_captured
+            else None
+        ),
+        topic_permission_count=(
+            sum(len(row.topic_permissions or ()) for row in inventory.principals)
+            if inventory.topic_permissions_captured
+            else None
+        ),
+        offset=query.offset,
+        limit=query.limit,
+        total=len(matching),
+        items=tuple(matching[query.offset : query.offset + query.limit]),
+    )
+
+
+def serialize_principal_permission_detail(
+    topology: ClusterTopology, query: PrincipalPermissionDetailRequest
+) -> PrincipalPermissionDetail:
+    """Project only exact-name SDK evidence, preserving verbatim patterns."""
+    auditor = ClusterAuditor.from_topology(topology)
+    principal = auditor.principal_lookup(query.name)
+    if principal is None:
+        raise CapturedPrincipalNotFoundError
+    permissions = None
+    if principal.permissions is not None:
+        permissions = tuple(
+            VhostPermissionGroup(
+                vhost=vhost,
+                grants=tuple(
+                    OrdinaryPermission(
+                        configure=PermissionPattern(
+                            text=grant.configure_pattern, is_wildcard=grant.configure_is_wildcard
+                        ),
+                        write=PermissionPattern(
+                            text=grant.write_pattern, is_wildcard=grant.write_is_wildcard
+                        ),
+                        read=PermissionPattern(
+                            text=grant.read_pattern, is_wildcard=grant.read_is_wildcard
+                        ),
+                    )
+                    for _, grant in pairs
+                ),
+            )
+            for vhost, pairs in groupby(principal.permissions, key=itemgetter(0))
+        )
+    topic_permissions = None
+    if principal.topic_permissions is not None:
+        topic_permissions = tuple(
+            TopicPermission(
+                vhost=vhost,
+                exchange=grant.exchange,
+                write=PermissionPattern(
+                    text=grant.write_pattern, is_wildcard=grant.write_is_wildcard
+                ),
+                read=PermissionPattern(text=grant.read_pattern, is_wildcard=grant.read_is_wildcard),
+            )
+            for vhost, grant in principal.topic_permissions
+        )
+    return PrincipalPermissionDetail(
+        snapshot_revision=query.snapshot_revision,
+        name=principal.principal,
+        users_captured=auditor.principal_permissions_inventory().users_captured,
+        management_tags=principal.tags,
+        permissions=permissions,
+        topic_permissions=topic_permissions,
+    )
 
 
 def _safe_endpoint(endpoint: ResourceEndpoint) -> SafeShovelEndpoint:

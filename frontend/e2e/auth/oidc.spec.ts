@@ -5,6 +5,7 @@ import {
   advanceOidcClock,
   basicOrigin,
   browserGet,
+  browserPost,
   csrf,
   harnessState,
   loginOidc,
@@ -99,6 +100,17 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
         ).toBe(403);
         await expect(page.getByRole("button", { name: "Run cyclic components" })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Run structural cycles" })).toHaveCount(0);
+        await expect(page.getByRole("button", { name: "Users and permissions" })).toHaveCount(0);
+        const reportSnapshot = {
+          source: "static", analysisId: "service-accounts", snapshotRevision: `sha256:${"a".repeat(64)}`,
+        };
+        const reportHeaders = { "X-CSRF-Token": await csrf(context) };
+        for (const [suffix, fields] of [["", {}], ["/detail", { name: "svc/billing+report" }]] as const) {
+          const denied = await browserPost(
+            page, `/api/topology/principals${suffix}`, { ...reportSnapshot, ...fields }, reportHeaders,
+          );
+          expect(denied.status).toBe(403);
+        }
         for (const operation of ["scc-runs", "cycle-runs"]) {
           const denied = await context.request.post(`${oidcOrigin}/api/${operation}`, {
             headers: {
@@ -130,6 +142,69 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
           bodyReads: 0,
           status: 403,
         });
+      }
+      await assertBoundary();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const profile of ["viewer", "analyst"] as const) {
+  test(`an OIDC ${profile} inspects shared service-account grants`, async ({ browser }) => {
+    const context = await browserContext(browser, oidcOrigin);
+    try {
+      const page = await context.newPage();
+      await observeFetchHeaders(page);
+      const assertBoundary = observeOidcBoundary(page);
+      await loginOidc(page, profile);
+      const analysisId = "service-accounts";
+      const account = "svc/billing+report";
+      const topologyRead = page.waitForResponse((response) =>
+        apiResponse(response, "GET", "/api/topology") &&
+        new URL(response.url()).searchParams.get("analysis_id") === analysisId,
+      );
+      await page.getByRole("combobox", { name: "Capture", exact: true }).selectOption(`static:${analysisId}`);
+      const topologyResponse = await topologyRead;
+      expect(topologyResponse.status()).toBe(200);
+      const topology = await topologyResponse.json();
+      expect(topology.nodes).toEqual([]);
+
+      const listRead = page.waitForResponse((response) => apiResponse(response, "POST", "/api/topology/principals"));
+      await page.getByRole("button", { name: "Users and permissions", exact: true }).press("Enter");
+      const report = page.getByRole("dialog", { name: "Users and permissions" });
+      const detailRead = page.waitForResponse((response) => apiResponse(response, "POST", "/api/topology/principals/detail"));
+      await report.getByRole("button", { name: account, exact: true }).press("Enter");
+      await expect(report.getByText("monitoring", { exact: true })).toBeVisible();
+      await expect(report.getByText(String.raw`^billing\.report\.requested$`, { exact: true })).toBeVisible();
+
+      const list = await listRead;
+      const detail = await detailRead;
+      for (const response of [list, detail]) {
+        expect(response.status()).toBe(200);
+        expect(response.headers()["cache-control"]).toBe("no-store");
+        expect(new URL(response.url()).search).toBe("");
+        expect(response.request().postDataJSON()).toMatchObject({
+          source: "static", analysisId, snapshotRevision: topology.snapshotRevision,
+        });
+      }
+      expect(detail.request().postDataJSON().name).toBe(account);
+      await report.getByRole("button", { name: "Close" }).click();
+      for (const label of ["Manage captures", "Compare captures"]) {
+        await expect(page.getByRole("button", { name: label })).toHaveCount(profile === "analyst" ? 1 : 0);
+      }
+
+      if (profile === "viewer") {
+        const capture = { name: "definitions.json", mimeType: "application/json", buffer: Buffer.from("{}") };
+        const denied = await context.request.post(`${oidcOrigin}/api/capture-comparisons`, {
+          headers: { Origin: oidcOrigin, "X-CSRF-Token": await csrf(context) },
+          multipart: {
+            before_definitions_file: capture,
+            after_definitions_file: capture,
+            confirm_same_cluster: "true",
+          },
+        });
+        expect(denied.status()).toBe(403);
       }
       await assertBoundary();
     } finally {
@@ -365,6 +440,15 @@ test("isolates same-subject browser sessions and cleans only the signing-out own
       `/api/cycle-runs/${cycles.runId}/cycles/0${query}`,
     ])
       expect(await browserGet(otherPage, path)).toEqual(missing);
+    const reportSnapshot = {
+      source: "session", analysisId: "oidc-owner-a", snapshotRevision: analysis.snapshotRevision,
+    };
+    const reportHeaders = { "X-CSRF-Token": await csrf(other) };
+    for (const [suffix, fields] of [["", {}], ["/detail", { name: "guest" }]] as const) {
+      expect(await browserPost(
+        otherPage, `/api/topology/principals${suffix}`, { ...reportSnapshot, ...fields }, reportHeaders,
+      )).toEqual(missing);
+    }
     const catalogue = await browserGet(otherPage, "/api/analyses");
     expect(JSON.stringify(catalogue.body)).not.toContain("oidc-owner-a");
     const mutationHeaders = { Origin: oidcOrigin, "X-CSRF-Token": await csrf(other) };
