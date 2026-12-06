@@ -505,6 +505,50 @@ test("inspects policy declarations and broker selections independently", async (
   await expect(selections.getByText(/No policy selected/)).toHaveCount(0);
 });
 
+test("inspects policy exchange references and potential ties in the selected capture", async ({ page }) => {
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture" });
+  await capture.selectOption("static:policy-findings");
+  await layoutReady(page);
+  const exchanges = page.getByRole("checkbox", { name: /Exchanges/ });
+  await exchanges.uncheck();
+  const openInventory = page.getByRole("button", { name: "Open policy inventory" });
+  await openInventory.click();
+  const panel = page.getByRole("tabpanel", { name: "Policy inventory" });
+  await panel.getByRole("button", { name: "Findings", exact: true }).press("Enter");
+  const findings = panel.getByRole("region", { name: "Policy findings" });
+  const missing = findings.getByRole("listitem").filter({ hasText: "unused-alternate" });
+  await expect(missing.getByText("Missing", { exact: true })).toBeVisible();
+  await expect(missing.getByText("Exchange absent-alternate · vhost /audit", { exact: true })).toBeVisible();
+  const captured = findings.getByRole("listitem").filter({ hasText: "policy orders-a" });
+  await expect(captured.getByText("Present", { exact: true })).toBeVisible();
+  await captured.getByRole("button", { name: "Reveal Exchange errors-a · vhost /audit" }).press("Enter");
+  const inspector = page.getByRole("region", { name: "Resource details" });
+  await expect(inspector.getByText("errors-a", { exact: true })).toBeVisible();
+  await expect(exchanges).toBeChecked();
+
+  await page.getByRole("tab", { name: "Policy inventory", exact: true }).click();
+  await expect(missing.getByText("Missing", { exact: true })).toBeVisible();
+  const kind = findings.getByRole("combobox", { name: "Finding type" });
+  await kind.selectOption("priority_tie");
+  const tie = findings.locator("details").filter({ hasText: "Potential tie" });
+  await tie.locator("summary").press("Enter");
+  const difference = tie.getByRole("row").filter({ hasText: "dead-letter-exchange" });
+  await expect(difference.getByRole("button", { name: "Exchange errors-a · vhost /audit" })).toBeVisible();
+  await expect(difference.getByRole("button", { name: "Exchange errors-b · vhost /audit" })).toBeVisible();
+  await expect(difference).toContainText("Classic queues, Quorum queues");
+  await expect(tie.getByRole("list", { name: "Broker-observed selections for orders-a" })).toContainText("orders-primary");
+  await expect(tie.getByRole("list", { name: "Broker-observed selections for orders-b" })).toContainText("orders-secondary");
+
+  await capture.selectOption("static:policy-findings-definitions");
+  await openInventory.click();
+  await panel.getByRole("button", { name: "Findings", exact: true }).click();
+  await expect(kind).toHaveValue("exchange_reference");
+  await expect(missing.getByText("Undetermined", { exact: true })).toBeVisible();
+  await expect(missing.getByText("Exchange absent-alternate · vhost /audit", { exact: true })).toBeVisible();
+  await expect(captured).toHaveCount(0);
+});
+
 test("loads the catalogue and runs real analyses over plain HTTP on a private hostname", async ({
   page,
   baseURL,

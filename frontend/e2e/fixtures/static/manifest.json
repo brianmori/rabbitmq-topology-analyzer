@@ -58,6 +58,20 @@
       "clusters": [{"definitionsPath": "policy-inventory.definitions.json"}]
     },
     {
+      "analysisId": "policy-findings",
+      "label": "Policy findings fixture",
+      "clusters": [{
+        "definitionsPath": "policy-findings.definitions.json",
+        "queuesPath": "policy-findings.queues.json",
+        "exchangesPath": "policy-findings.exchanges.json"
+      }]
+    },
+    {
+      "analysisId": "policy-findings-definitions",
+      "label": "Policy findings with definitions only",
+      "clusters": [{"definitionsPath": "policy-findings-partial.definitions.json"}]
+    },
+    {
       "analysisId": "quorum-resilience",
       "label": "Quorum resilience fixture",
       "clusters": [{

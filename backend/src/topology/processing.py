@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from jobs.immediate import ImmediateProcessError, run_immediate_process
 from topology.schemas import (
     DeclarationCompatibilityQuery,
+    PolicyFindingsQuery,
     PolicyInventoryQuery,
     PolicySelectionsQuery,
     QueueLimitsQuery,
@@ -19,6 +20,7 @@ from topology.sdk_bridge import (
     PolicyDeclarationNotFoundError,
     TraceResourceInvalidError,
     serialize_declaration_compatibility,
+    serialize_policy_findings,
     serialize_policy_inventory,
     serialize_policy_selections,
     serialize_queue_limits,
@@ -53,6 +55,7 @@ _PROCESS_NAMES = {
     DeclarationCompatibilityQuery: "analysis-declaration-compatibility",
     QueueLimitsQuery: "analysis-queue-limits",
     PolicyInventoryQuery: "analysis-policy-inventory",
+    PolicyFindingsQuery: "analysis-policy-findings",
     PolicySelectionsQuery: "analysis-policy-selections",
 }
 
@@ -79,6 +82,8 @@ def _project_topology_read(topology: ClusterTopology, query: TopologyReadQuery) 
             result = serialize_queue_limits(topology, query)
         case PolicySelectionsQuery():
             result = serialize_policy_selections(topology, query)
+        case PolicyFindingsQuery():
+            result = serialize_policy_findings(topology, query)
         case PolicyInventoryQuery():
             result = serialize_policy_inventory(topology, query)
     return result

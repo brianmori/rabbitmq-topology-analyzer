@@ -11,6 +11,8 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
     ConfigurationStatus,
     ConfigurationUncertainty,
     DirectReferenceRole,
+    PolicyExchangeReferenceKind,
+    PolicyExchangeReferenceStatus,
     PolicyKind,
     PolicySelectionStatus,
     QueueDeclarationStatus,
@@ -246,13 +248,18 @@ class PolicySelectionsQuery(PolicyInventoryQuery):
         return self
 
 
-class PolicyDeclarationRow(CamelModel):
-    """Only the SDK policy identity and allowlisted declaration header."""
+class PolicyIdentityRow(CamelModel):
+    """A policy's complete SDK identity."""
 
     cluster_id: str | None
     vhost: str
     kind: PolicyKind
     name: str
+
+
+class PolicyDeclarationRow(PolicyIdentityRow):
+    """The SDK policy identity and allowlisted declaration header."""
+
     pattern: str
     apply_to: str
     priority: str
@@ -272,13 +279,75 @@ class PolicySelectionRow(CamelModel):
 
 
 class PolicyInventoryPage[T: CamelModel](CamelModel):
-    """One revision-bound page of declarations or selection evidence."""
+    """One revision-bound policy inventory page."""
 
     snapshot_revision: str
     offset: int
     limit: int
     total: int
     items: tuple[T, ...]
+
+
+class PolicyFindingKind(StrEnum):
+    """The two SDK reports available in Policy inventory Findings."""
+
+    EXCHANGE_REFERENCE = "exchange_reference"
+    PRIORITY_TIE = "priority_tie"
+
+
+class PolicyFindingsQuery(PolicyInventoryQuery):
+    """Page a policy finding category in the authorized snapshot."""
+
+    kind: PolicyFindingKind = PolicyFindingKind.EXCHANGE_REFERENCE
+
+
+class PolicyExchangeReferenceRow(CamelModel):
+    """A declared exchange reference and the SDK's target status."""
+
+    kind: Literal[PolicyFindingKind.EXCHANGE_REFERENCE] = PolicyFindingKind.EXCHANGE_REFERENCE
+    policy: PolicyIdentityRow
+    setting: PolicyExchangeReferenceKind
+    status: PolicyExchangeReferenceStatus
+    target_name: str | None
+    target_node_id: str | None
+
+
+class PolicySettingValue(CamelModel):
+    """One safe declared setting value, with an optional captured exchange link."""
+
+    value: str | None
+    value_omitted: bool
+    target_node_id: str | None
+
+
+class PolicySettingDifferenceRow(CamelModel):
+    """A supported SDK difference and the eligible resource types for its setting."""
+
+    setting: str
+    first: PolicySettingValue
+    second: PolicySettingValue
+    resource_types: tuple[str, ...]
+
+
+class PolicyPriorityTieRow(CamelModel):
+    """Potentially tied declarations with differing settings and observed selections."""
+
+    kind: Literal[PolicyFindingKind.PRIORITY_TIE] = PolicyFindingKind.PRIORITY_TIE
+    first: PolicyDeclarationRow
+    second: PolicyDeclarationRow
+    differences: tuple[PolicySettingDifferenceRow, ...]
+    unavailable_keys: tuple[str, ...]
+    first_selected_resources: tuple[PolicySelectionRow, ...]
+    second_selected_resources: tuple[PolicySelectionRow, ...]
+
+
+type PolicyFinding = PolicyExchangeReferenceRow | PolicyPriorityTieRow
+
+
+class PolicyFindingsPage(PolicyInventoryPage[PolicyFinding]):
+    """A page of the selected report, identified even when it has no rows."""
+
+    kind: PolicyFindingKind
 
 
 type TraceDirection = Literal["downstream", "upstream", "both"]

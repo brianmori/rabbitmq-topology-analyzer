@@ -1,5 +1,6 @@
 """Adapt public SDK topology values to explicit safe graph DTOs."""
 
+import re
 from typing import TYPE_CHECKING
 
 from rabbitmq_management_sdk import ClusterAuditor
@@ -7,6 +8,8 @@ from rabbitmq_management_sdk.topology import ExchangeNode as SdkExchangeNode
 from rabbitmq_management_sdk.topology import (
     NodeId,
     NodeKind,
+    PolicyExchangeReferenceKind,
+    PolicyExchangeReferenceStatus,
     PolicyId,
     PolicySelectionStatus,
     ResourceEndpoint,
@@ -27,8 +30,15 @@ from topology.schemas import (
     GraphNode,
     GraphPosition,
     PolicyDeclarationRow,
+    PolicyExchangeReferenceRow,
+    PolicyFindingKind,
+    PolicyFindingsPage,
+    PolicyIdentityRow,
     PolicyInventoryPage,
+    PolicyPriorityTieRow,
     PolicySelectionRow,
+    PolicySettingDifferenceRow,
+    PolicySettingValue,
     QueueDeclarationRow,
     QueueLimitsPage,
     QueueLimitsRow,
@@ -61,7 +71,11 @@ if TYPE_CHECKING:
     from rabbitmq_management_sdk.topology import (
         ClusterTopology,
         ConfigurationValue,
+        PolicyDeclaration,
+        PolicyExchangeReference,
+        PolicyInventory,
         PolicyKind,
+        PolicyPriorityTieConsequence,
         QueueLimits,
         StreamRetention,
     )
@@ -69,6 +83,8 @@ if TYPE_CHECKING:
     from core.state import AnalysisSnapshot
     from topology.schemas import (
         DeclarationCompatibilityQuery,
+        PolicyFinding,
+        PolicyFindingsQuery,
         PolicyInventoryQuery,
         PolicySelectionsQuery,
         QueueLimitSetting,
@@ -95,6 +111,13 @@ class DirectReferenceResourceNotFoundError(LookupError):
 
 class PolicyDeclarationNotFoundError(LookupError):
     """The SDK has no unique declaration for the requested policy identity."""
+
+
+_SENSITIVE_POLICY_TEXT = re.compile(
+    r"://|^\s*(?:basic|bearer)\s+|\b(?:password|passwd|token|secret)\s*=|"
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    re.IGNORECASE,
+)
 
 
 def _safe_endpoint(endpoint: ResourceEndpoint) -> SafeShovelEndpoint:
@@ -448,33 +471,54 @@ def serialize_queue_limits(topology: ClusterTopology, query: QueueLimitsQuery) -
     )
 
 
+def _policy_declaration_row(
+    declaration: PolicyDeclaration, inventory: PolicyInventory
+) -> PolicyDeclarationRow:
+    policy = declaration.id
+    return PolicyDeclarationRow(
+        cluster_id=policy.cluster_id,
+        vhost=policy.vhost,
+        name=policy.name,
+        kind=policy.kind,
+        pattern=declaration.pattern,
+        apply_to=declaration.apply_to,
+        priority=str(declaration.priority),
+        has_unique_declaration=policy in inventory.by_policy,
+    )
+
+
 def serialize_policy_inventory(
     topology: ClusterTopology, query: PolicyInventoryQuery
 ) -> PolicyInventoryPage[PolicyDeclarationRow]:
     """Page the SDK policy headers without sending their definition values."""
     inventory = ClusterAuditor.from_topology(topology).policy_inventory()
-    rows = []
-    for coverage in inventory.policies[query.offset : query.offset + query.limit]:
-        declaration = coverage.declaration
-        policy = declaration.id
-        rows.append(
-            PolicyDeclarationRow(
-                cluster_id=policy.cluster_id,
-                vhost=policy.vhost,
-                name=policy.name,
-                kind=policy.kind,
-                pattern=declaration.pattern,
-                apply_to=declaration.apply_to,
-                priority=str(declaration.priority),
-                has_unique_declaration=policy in inventory.by_policy,
-            )
-        )
     return PolicyInventoryPage[PolicyDeclarationRow](
         snapshot_revision=query.snapshot_revision,
         offset=query.offset,
         limit=query.limit,
         total=len(inventory.policies),
-        items=tuple(rows),
+        items=tuple(
+            _policy_declaration_row(coverage.declaration, inventory)
+            for coverage in inventory.policies[query.offset : query.offset + query.limit]
+        ),
+    )
+
+
+def _policy_selection_row(
+    topology: ClusterTopology,
+    resource: NodeId,
+    kind: PolicyKind,
+    status: PolicySelectionStatus,
+    policy_name: str | None,
+) -> PolicySelectionRow:
+    return PolicySelectionRow(
+        node_id=node_wire_id(resource, is_missing=resource not in topology.all_node_ids),
+        vhost=resource.vhost,
+        name=resource.name,
+        resource_kind="queue" if resource.kind is NodeKind.QUEUE else "exchange",
+        policy_kind=kind,
+        status=status,
+        policy_name=policy_name,
     )
 
 
@@ -484,22 +528,6 @@ def serialize_policy_selections(
     """Project all SDK observations or the SDK-confirmed membership of one policy."""
     auditor = ClusterAuditor.from_topology(topology)
     window = slice(query.offset, query.offset + query.limit)
-
-    def row(
-        resource: NodeId,
-        kind: PolicyKind,
-        status: PolicySelectionStatus,
-        policy_name: str | None,
-    ) -> PolicySelectionRow:
-        return PolicySelectionRow(
-            node_id=node_wire_id(resource, is_missing=resource not in topology.all_node_ids),
-            vhost=resource.vhost,
-            name=resource.name,
-            resource_kind="queue" if resource.kind is NodeKind.QUEUE else "exchange",
-            policy_kind=kind,
-            status=status,
-            policy_name=policy_name,
-        )
 
     if (
         query.policy_vhost is not None
@@ -514,17 +542,119 @@ def serialize_policy_selections(
             raise PolicyDeclarationNotFoundError
         total = len(coverage.selected_resources)
         items = tuple(
-            row(resource, policy.kind, PolicySelectionStatus.SELECTED, policy.name)
+            _policy_selection_row(
+                topology, resource, policy.kind, PolicySelectionStatus.SELECTED, policy.name
+            )
             for resource in coverage.selected_resources[window]
         )
     else:
         observations = auditor.policy_inventory().selections
         total = len(observations)
         items = tuple(
-            row(observation.resource, observation.kind, observation.status, observation.policy_name)
+            _policy_selection_row(
+                topology,
+                observation.resource,
+                observation.kind,
+                observation.status,
+                observation.policy_name,
+            )
             for observation in observations[window]
         )
     return PolicyInventoryPage[PolicySelectionRow](
+        snapshot_revision=query.snapshot_revision,
+        offset=query.offset,
+        limit=query.limit,
+        total=total,
+        items=items,
+    )
+
+
+def _policy_exchange_reference_row(
+    topology: ClusterTopology, reference: PolicyExchangeReference
+) -> PolicyExchangeReferenceRow:
+    policy, target = reference.policy, reference.target
+    name = None if _SENSITIVE_POLICY_TEXT.search(target.name) else target.name
+    captured = (
+        reference.status is PolicyExchangeReferenceStatus.PRESENT
+        and target in topology.all_node_ids
+    )
+    return PolicyExchangeReferenceRow(
+        policy=PolicyIdentityRow(
+            cluster_id=policy.cluster_id, vhost=policy.vhost, kind=policy.kind, name=policy.name
+        ),
+        setting=reference.kind,
+        status=reference.status,
+        target_name=name,
+        target_node_id=node_wire_id(target) if captured and name is not None else None,
+    )
+
+
+def _policy_setting_value(
+    topology: ClusterTopology, policy: PolicyId, setting: str, value: str | int | None
+) -> PolicySettingValue:
+    text = str(value) if value is not None else None
+    omitted = text is not None and _SENSITIVE_POLICY_TEXT.search(text) is not None
+    target_id = None
+    if isinstance(value, str) and not omitted and setting in PolicyExchangeReferenceKind:
+        target = NodeId(policy.vhost, value, NodeKind.EXCHANGE, policy.cluster_id)
+        if target in topology.all_node_ids:
+            target_id = node_wire_id(target)
+    return PolicySettingValue(
+        value=None if omitted else text, value_omitted=omitted, target_node_id=target_id
+    )
+
+
+def _policy_priority_tie_row(
+    topology: ClusterTopology, inventory: PolicyInventory, consequence: PolicyPriorityTieConsequence
+) -> PolicyPriorityTieRow:
+    first, second = consequence.tie.first, consequence.tie.second
+
+    def observed(policy: PolicyId, resources: tuple[NodeId, ...]) -> tuple[PolicySelectionRow, ...]:
+        return tuple(
+            _policy_selection_row(
+                topology, resource, policy.kind, PolicySelectionStatus.SELECTED, policy.name
+            )
+            for resource in resources
+        )
+
+    return PolicyPriorityTieRow(
+        first=_policy_declaration_row(first, inventory),
+        second=_policy_declaration_row(second, inventory),
+        differences=tuple(
+            PolicySettingDifferenceRow(
+                setting=item.key,
+                first=_policy_setting_value(topology, first.id, item.key, item.first_value),
+                second=_policy_setting_value(topology, second.id, item.key, item.second_value),
+                resource_types=item.resource_types,
+            )
+            for item in consequence.differences
+        ),
+        unavailable_keys=consequence.unavailable_keys,
+        first_selected_resources=observed(first.id, consequence.first_selected_resources),
+        second_selected_resources=observed(second.id, consequence.second_selected_resources),
+    )
+
+
+def serialize_policy_findings(
+    topology: ClusterTopology, query: PolicyFindingsQuery
+) -> PolicyFindingsPage:
+    """Page SDK declaration findings with safe settings and captured graph links."""
+    auditor = ClusterAuditor.from_topology(topology)
+    window = slice(query.offset, query.offset + query.limit)
+    items: tuple[PolicyFinding, ...]
+    if query.kind is PolicyFindingKind.EXCHANGE_REFERENCE:
+        references = auditor.policy_exchange_references()
+        total = len(references)
+        items = tuple(_policy_exchange_reference_row(topology, item) for item in references[window])
+    else:
+        findings = auditor.policy_priority_tie_consequences()
+        inventory = auditor.policy_inventory()
+        total = len(findings)
+        items = tuple(
+            _policy_priority_tie_row(topology, inventory, item) for item in findings[window]
+        )
+    return PolicyFindingsPage(
+        kind=query.kind,
         snapshot_revision=query.snapshot_revision,
         offset=query.offset,
         limit=query.limit,

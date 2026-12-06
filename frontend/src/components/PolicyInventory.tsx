@@ -1,27 +1,27 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { ApiError, fetchPolicyDeclarations, fetchPolicySelections } from "../api/topology";
+import { ApiError, fetchPolicyDeclarations, fetchPolicyFindings, fetchPolicySelections } from "../api/topology";
 import { REPORT_WAIT_MESSAGE, useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   PolicyDeclaration,
+  PolicyFindingKind,
+  PolicyFindingsPage,
   PolicyIdentity,
   PolicyInventoryPage,
   PolicySelection,
   TopologyResponse,
 } from "../types/topology";
-import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
+import { PolicyDeclarationDetails, PolicyFindingRows, PolicyLabel, PolicySelectionResource } from "./PolicyInventoryRows";
+import type { ResourceVisibility } from "./ResourceNavigation";
 
 type PolicyRead =
   | { kind: "declarations"; offset: number }
-  | { kind: "selections"; offset: number; policy: PolicyIdentity | null };
+  | { kind: "selections"; offset: number; policy: PolicyIdentity | null }
+  | { kind: PolicyFindingKind; offset: number };
 
 type PolicyReadError = { read: PolicyRead; message: string };
 
 function policyKey({ clusterId, vhost, kind, name }: PolicyIdentity): string {
   return JSON.stringify([clusterId, vhost, kind, name]);
-}
-
-function policyLabel({ kind, name, vhost }: PolicyIdentity): string {
-  return `${kind === "regular" ? "Regular" : "Operator"} policy ${name} · vhost ${vhost || "(empty)"}`;
 }
 
 function selectionLabel({ status, policyName }: PolicySelection): string {
@@ -70,19 +70,30 @@ export function PolicyInventory({
   active, snapshot, computeRunActive, onPendingChange, resourceVisibility, onNavigateResource,
   requestErrorMessage, isWorkspaceCurrent,
 }: PolicyInventoryProps) {
+  const [view, setView] = useState<"inventory" | "findings">("inventory");
   const [declarations, setDeclarations] = useState<PolicyInventoryPage<PolicyDeclaration> | null>(null);
   const [selection, setSelection] = useState<PolicyIdentity | null>(null);
   const [observations, setObservations] = useState<PolicyInventoryPage<PolicySelection> | null>(null);
+  const [findingKind, setFindingKind] = useState<PolicyFindingKind>("exchange_reference");
+  const [findingPages, setFindingPages] = useState<Record<PolicyFindingKind, PolicyFindingsPage | null>>({
+    exchange_reference: null,
+    priority_tie: null,
+  });
   const [loading, setLoading] = useState<PolicyRead["kind"] | null>(null);
   const [errors, setErrors] = useState<Record<PolicyRead["kind"], PolicyReadError | null>>({
     declarations: null,
     selections: null,
+    exchange_reference: null,
+    priority_tie: null,
   });
   const request = useRef<AbortController | null>(null);
   const declarationsStatusRef = useRef<HTMLParagraphElement>(null);
   const observationsStatusRef = useRef<HTMLParagraphElement>(null);
+  const findingsStatusRef = useRef<HTMLParagraphElement>(null);
   const selectedPolicyKey = selection && policyKey(selection);
-  const opening = active && !declarations && !errors.declarations && loading !== "declarations";
+  const findings = findingPages[findingKind];
+  const openingDeclarations = active && view === "inventory" && !declarations && !errors.declarations;
+  const openingFindings = active && view === "findings" && !findings && !errors[findingKind];
 
   useLayoutEffect(() => () => {
     if (request.current) {
@@ -119,9 +130,15 @@ export function PolicyInventory({
       if (read.kind === "declarations") {
         const result = await fetchPolicyDeclarations(snapshot, read.offset, controller.signal);
         if (canApply(result)) setDeclarations(result);
-      } else {
+      } else if (read.kind === "selections") {
         const result = await fetchPolicySelections(snapshot, read.offset, controller.signal, read.policy ?? undefined);
         if (canApply(result)) setObservations(result);
+      } else {
+        const result = await fetchPolicyFindings(snapshot, read.kind, read.offset, controller.signal);
+        if (canApply(result)) {
+          if (result.kind === read.kind) setFindingPages((current) => ({ ...current, [result.kind]: result }));
+          else setReadError("The policy findings response did not match the selected finding type.");
+        }
       }
     } catch (error) {
       if (isCurrent()) {
@@ -139,18 +156,19 @@ export function PolicyInventory({
     }
   }
 
-  useReportOnOpen(opening && !computeRunActive && !loading, () => void load({ kind: "declarations", offset: 0 }));
+  const mayOpenReport = !computeRunActive && loading === null;
+  useReportOnOpen(openingDeclarations && mayOpenReport, () => void load({ kind: "declarations", offset: 0 }));
+  useReportOnOpen(openingFindings && mayOpenReport, () => void load({ kind: findingKind, offset: 0 }));
 
   function feedback(kind: PolicyRead["kind"], statusRef: RefObject<HTMLParagraphElement | null>, summary: string | null) {
     const failure = errors[kind];
-    const declarationsRead = kind === "declarations";
-    const initialDeclarations = declarationsRead && opening;
-    const loadingText = declarationsRead ? "Loading policy declarations…" : "Loading observed selections…";
+    const initialLoad = (kind === "declarations" && openingDeclarations) || (kind === findingKind && openingFindings);
+    const reportName = kind === "declarations" ? "policy declarations" : kind === "selections" ? "observed selections" : "policy findings";
     return <>
       <p ref={statusRef} role="status" tabIndex={-1}
         className={failure ? "report-status result-warning" : "report-status"}>
-        {initialDeclarations && computeRunActive ? REPORT_WAIT_MESSAGE
-          : loading === kind || initialDeclarations ? loadingText
+        {initialLoad && computeRunActive && loading !== kind ? REPORT_WAIT_MESSAGE
+          : loading === kind || initialLoad ? `Loading ${reportName}…`
           : failure?.message ?? summary}
       </p>
       {failure && <div>
@@ -158,67 +176,85 @@ export function PolicyInventory({
           statusRef.current?.focus();
           void load(failure.read);
         }}>
-          Retry {declarationsRead ? "declarations" : "observations"}
+          Retry {kind === "declarations" ? "declarations" : kind === "selections" ? "observations" : "findings"}
         </button>
       </div>}
     </>;
   }
 
-  return <div className="policy-inventory">
-    <section className="routing-evidence" aria-labelledby="policy-declarations-title">
-      <h3 id="policy-declarations-title">Declared policies</h3>
-      {feedback("declarations", declarationsStatusRef, declarations && (
-        declarations.total === 0 ? "No policy declarations in this capture."
-          : `Policies ${declarations.offset + 1}–${declarations.offset + declarations.items.length} of ${declarations.total}`
-      ))}
-      {declarations && <>
-        {declarations.items.length > 0 && <ul className="routing-coverage-list" aria-label="Declared policies">
-          {declarations.items.map((policy, index) => <li key={declarations.offset + index}>
-            {policy.hasUniqueDeclaration
-              ? <button type="button" className="text-button" aria-disabled={computeRunActive}
-                  aria-current={selectedPolicyKey === policyKey(policy)}
-                  aria-controls="policy-observations"
-                  onClick={() => void load({ kind: "selections", offset: 0, policy })}>{policyLabel(policy)}</button>
-              : <strong>{policyLabel(policy)}</strong>}
-            <dl className="details-list policy-declaration">
-              <div><dt>Pattern</dt><dd><code>{policy.pattern || "(empty)"}</code></dd></div>
-              <div><dt>Applies to</dt><dd>{policy.applyTo}</dd></div>
-              <div><dt>Priority</dt><dd>{policy.priority}</dd></div>
-            </dl>
-            {!policy.hasUniqueDeclaration && <p className="muted">Multiple declarations share this policy identity.</p>}
-          </li>)}
-        </ul>}
-        <PolicyPages label="Policy declaration pages" page={declarations} disabled={computeRunActive}
-          onPage={(offset) => void load({ kind: "declarations", offset })} />
+  return <>
+    <div className="policy-view-switch" role="group" aria-label="Policy inventory view">
+      <button type="button" className="secondary-button" aria-pressed={view === "inventory"}
+        onClick={() => setView("inventory")}>Inventory</button>
+      <button type="button" className="secondary-button" aria-pressed={view === "findings"}
+        onClick={() => setView("findings")}>Findings</button>
+    </div>
+    {view === "inventory" ? <div className="policy-inventory">
+      <section className="routing-evidence" aria-labelledby="policy-declarations-title">
+        <h3 id="policy-declarations-title">Declared policies</h3>
+        {feedback("declarations", declarationsStatusRef, declarations && (
+          declarations.total === 0 ? "No policy declarations in this capture."
+            : `Policies ${declarations.offset + 1}–${declarations.offset + declarations.items.length} of ${declarations.total}`
+        ))}
+        {declarations && <>
+          {declarations.items.length > 0 && <ul className="routing-coverage-list" aria-label="Declared policies">
+            {declarations.items.map((policy, index) => <li key={declarations.offset + index}>
+              {policy.hasUniqueDeclaration
+                ? <button type="button" className="text-button" aria-disabled={computeRunActive}
+                    aria-current={selectedPolicyKey === policyKey(policy)}
+                    aria-controls="policy-observations"
+                    onClick={() => void load({ kind: "selections", offset: 0, policy })}><PolicyLabel policy={policy} /></button>
+                : <strong><PolicyLabel policy={policy} /></strong>}
+              <PolicyDeclarationDetails policy={policy} />
+              {!policy.hasUniqueDeclaration && <p className="muted">Multiple declarations share this policy identity.</p>}
+            </li>)}
+          </ul>}
+          <PolicyPages label="Policy declaration pages" page={declarations} disabled={computeRunActive}
+            onPage={(offset) => void load({ kind: "declarations", offset })} />
+        </>}
+      </section>
+      <section id="policy-observations" className="routing-evidence" aria-labelledby="policy-observations-title">
+        <h3 id="policy-observations-title">Observed selections</h3>
+        <div>
+          <button type="button" className="secondary-button" aria-disabled={computeRunActive}
+            onClick={() => void load({ kind: "selections", offset: 0, policy: null })}>View all resource observations</button>
+        </div>
+        {selection && <p><strong><PolicyLabel policy={selection} /></strong></p>}
+        {feedback("selections", observationsStatusRef, observations && (
+          observations.total === 0
+            ? (selection ? "No confirmed selections for this policy in this capture." : "No queue or exchange observations to display.")
+            : `Selection rows ${observations.offset + 1}–${observations.offset + observations.items.length} of ${observations.total}`
+        ))}
+        {observations && <>
+          {observations.items.length > 0 && <ul className="routing-coverage-list" aria-label="Resource policy selections">
+            {observations.items.map((row) =>
+              <li key={`${row.nodeId}/${row.policyKind}`} className="routing-coverage-row">
+                <PolicySelectionResource row={row} resourceVisibility={resourceVisibility} onNavigateResource={onNavigateResource} />
+                <span>{row.policyKind === "regular" ? "Regular policy" : "Operator policy"} · {selectionLabel(row)}</span>
+              </li>)}
+          </ul>}
+          <PolicyPages label="Policy observation pages" page={observations} disabled={computeRunActive}
+            onPage={(offset) => void load({ kind: "selections", offset, policy: selection })} />
+        </>}
+      </section>
+    </div> : <section className="routing-evidence policy-findings" aria-labelledby="policy-findings-title">
+      <h3 id="policy-findings-title">Policy findings</h3>
+      <label className="routing-field policy-finding-type">
+        Finding type
+        <select value={findingKind} onChange={(event) => setFindingKind(event.target.value as PolicyFindingKind)}>
+          <option value="exchange_reference">Exchange references</option>
+          <option value="priority_tie">Potential priority ties</option>
+        </select>
+      </label>
+      {feedback(findingKind, findingsStatusRef, findings && (findings.total === 0
+        ? (findingKind === "exchange_reference" ? "No declared exchange references in this capture." : "No potential priority ties in this capture.")
+        : `Findings ${findings.offset + 1}–${findings.offset + findings.items.length} of ${findings.total}`))}
+      {findings && <>
+        {findings.items.length > 0 && <PolicyFindingRows page={findings} resourceVisibility={resourceVisibility}
+          onNavigateResource={onNavigateResource} />}
+        <PolicyPages label="Policy finding pages" page={findings} disabled={computeRunActive}
+          onPage={(offset) => void load({ kind: findingKind, offset })} />
       </>}
-    </section>
-    <section id="policy-observations" className="routing-evidence" aria-labelledby="policy-observations-title">
-      <h3 id="policy-observations-title">Observed selections</h3>
-      <div>
-        <button type="button" className="secondary-button" aria-disabled={computeRunActive}
-          onClick={() => void load({ kind: "selections", offset: 0, policy: null })}>View all resource observations</button>
-      </div>
-      {selection && <p><strong>{policyLabel(selection)}</strong></p>}
-      {feedback("selections", observationsStatusRef, observations && (
-        observations.total === 0
-          ? (selection ? "No confirmed selections for this policy in this capture." : "No queue or exchange observations to display.")
-          : `Selection rows ${observations.offset + 1}–${observations.offset + observations.items.length} of ${observations.total}`
-      ))}
-      {observations && <>
-        {observations.items.length > 0 && <ul className="routing-coverage-list" aria-label="Resource policy selections">
-          {observations.items.map((row) => {
-            const name = row.resourceKind === "exchange" && row.name === "" ? "(default exchange)" : row.name || "(empty)";
-            const label = `${row.resourceKind === "queue" ? "Queue" : "Exchange"} ${name} · vhost ${row.vhost || "(empty)"}`;
-            return <li key={`${row.nodeId}/${row.policyKind}`} className="routing-coverage-row">
-              <ResourceNavigation label={label} visibility={resourceVisibility(row.nodeId)}
-                onNavigate={() => onNavigateResource(row.nodeId)} />
-              <span>{row.policyKind === "regular" ? "Regular policy" : "Operator policy"} · {selectionLabel(row)}</span>
-            </li>;
-          })}
-        </ul>}
-        <PolicyPages label="Policy observation pages" page={observations} disabled={computeRunActive}
-          onPage={(offset) => void load({ kind: "selections", offset, policy: selection })} />
-      </>}
-    </section>
-  </div>;
+    </section>}
+  </>;
 }
