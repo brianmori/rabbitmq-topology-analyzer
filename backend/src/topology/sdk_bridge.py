@@ -26,6 +26,7 @@ from analyses.schemas import cluster_summary
 from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
     BindingDurabilityRow,
+    CatchAllPolicyRow,
     ConfiguredVhostCap,
     DeclarationCompatibilityPage,
     DeclarationCompatibilityRule,
@@ -45,6 +46,7 @@ from topology.schemas import (
     PolicySelectionRow,
     PolicySettingDifferenceRow,
     PolicySettingValue,
+    PolicyShadowingRow,
     PrincipalPermissionDetail,
     PrincipalPermissionsPage,
     QueueDeclarationRow,
@@ -85,6 +87,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from rabbitmq_management_sdk.topology import (
+        CatchAllPolicyScope,
         ClusterTopology,
         ConfigurationValue,
         PolicyDeclaration,
@@ -92,6 +95,7 @@ if TYPE_CHECKING:
         PolicyInventory,
         PolicyKind,
         PolicyPriorityTieConsequence,
+        PolicyShadowing,
         QueueLimits,
         StreamRetention,
         VhostLimit,
@@ -811,14 +815,6 @@ def _policy_priority_tie_row(
 ) -> PolicyPriorityTieRow:
     first, second = consequence.tie.first, consequence.tie.second
 
-    def observed(policy: PolicyId, resources: tuple[NodeId, ...]) -> tuple[PolicySelectionRow, ...]:
-        return tuple(
-            _policy_selection_row(
-                topology, resource, policy.kind, PolicySelectionStatus.SELECTED, policy.name
-            )
-            for resource in resources
-        )
-
     return PolicyPriorityTieRow(
         first=_policy_declaration_row(first, inventory),
         second=_policy_declaration_row(second, inventory),
@@ -832,8 +828,59 @@ def _policy_priority_tie_row(
             for item in consequence.differences
         ),
         unavailable_keys=consequence.unavailable_keys,
-        first_selected_resources=observed(first.id, consequence.first_selected_resources),
-        second_selected_resources=observed(second.id, consequence.second_selected_resources),
+        first_selected_resources=_observed_policy_selections(
+            topology, first.id, consequence.first_selected_resources
+        ),
+        second_selected_resources=_observed_policy_selections(
+            topology, second.id, consequence.second_selected_resources
+        ),
+    )
+
+
+def _observed_policy_selections(
+    topology: ClusterTopology, policy: PolicyId, resources: tuple[NodeId, ...]
+) -> tuple[PolicySelectionRow, ...]:
+    return tuple(
+        _policy_selection_row(
+            topology, resource, policy.kind, PolicySelectionStatus.SELECTED, policy.name
+        )
+        for resource in resources
+    )
+
+
+def _policy_shadowing_row(
+    inventory: PolicyInventory, finding: PolicyShadowing
+) -> PolicyShadowingRow:
+    return PolicyShadowingRow(
+        declaration=_policy_declaration_row(finding.declaration, inventory),
+        higher_priority_policies=tuple(
+            _policy_declaration_row(policy, inventory)
+            for policy in finding.higher_priority_policies
+        ),
+        covered_resource_types=finding.covered_resource_types,
+        remaining_resource_types=finding.remaining_resource_types,
+        fully_shadowed=finding.fully_shadowed,
+    )
+
+
+def _catch_all_policy_row(
+    topology: ClusterTopology, inventory: PolicyInventory, finding: CatchAllPolicyScope
+) -> CatchAllPolicyRow:
+    return CatchAllPolicyRow(
+        declaration=_policy_declaration_row(finding.declaration, inventory),
+        selected_resources=_observed_policy_selections(
+            topology, finding.declaration.id, finding.selected_resources
+        ),
+        missing_selections=tuple(
+            _policy_selection_row(
+                topology,
+                selection.resource,
+                selection.kind,
+                selection.status,
+                selection.policy_name,
+            )
+            for selection in finding.missing_selections
+        ),
     )
 
 
@@ -844,17 +891,32 @@ def serialize_policy_findings(
     auditor = ClusterAuditor.from_topology(topology)
     window = slice(query.offset, query.offset + query.limit)
     items: tuple[PolicyFinding, ...]
-    if query.kind is PolicyFindingKind.EXCHANGE_REFERENCE:
-        references = auditor.policy_exchange_references()
-        total = len(references)
-        items = tuple(_policy_exchange_reference_row(topology, item) for item in references[window])
-    else:
-        findings = auditor.policy_priority_tie_consequences()
-        inventory = auditor.policy_inventory()
-        total = len(findings)
-        items = tuple(
-            _policy_priority_tie_row(topology, inventory, item) for item in findings[window]
-        )
+    match query.kind:
+        case PolicyFindingKind.EXCHANGE_REFERENCE:
+            references = auditor.policy_exchange_references()
+            total = len(references)
+            items = tuple(
+                _policy_exchange_reference_row(topology, item) for item in references[window]
+            )
+        case PolicyFindingKind.PRIORITY_TIE:
+            ties = auditor.policy_priority_tie_consequences()
+            inventory = auditor.policy_inventory()
+            total = len(ties)
+            items = tuple(
+                _policy_priority_tie_row(topology, inventory, item) for item in ties[window]
+            )
+        case PolicyFindingKind.SHADOWING:
+            shadowing = auditor.policy_shadowing()
+            inventory = auditor.policy_inventory()
+            total = len(shadowing)
+            items = tuple(_policy_shadowing_row(inventory, item) for item in shadowing[window])
+        case PolicyFindingKind.CATCH_ALL:
+            scopes = auditor.catch_all_policy_scopes()
+            inventory = auditor.policy_inventory()
+            total = len(scopes)
+            items = tuple(
+                _catch_all_policy_row(topology, inventory, item) for item in scopes[window]
+            )
     return PolicyFindingsPage(
         kind=query.kind,
         snapshot_revision=query.snapshot_revision,

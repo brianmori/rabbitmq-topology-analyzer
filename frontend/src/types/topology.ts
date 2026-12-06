@@ -271,8 +271,6 @@ export interface PolicyInventoryPage<Row> {
   items: ReadonlyArray<Row>;
 }
 
-export type PolicyFindingKind = "exchange_reference" | "priority_tie";
-
 export interface PolicyExchangeReference {
   kind: "exchange_reference";
   policy: PolicyIdentity;
@@ -303,7 +301,26 @@ export interface PolicyPriorityTie {
   secondSelectedResources: ReadonlyArray<PolicySelection>;
 }
 
-export interface PolicyFindingsPage extends PolicyInventoryPage<PolicyExchangeReference | PolicyPriorityTie> {
+export interface PolicyShadowing {
+  kind: "shadowing";
+  declaration: PolicyDeclaration;
+  higherPriorityPolicies: ReadonlyArray<PolicyDeclaration>;
+  coveredResourceTypes: ReadonlyArray<string>;
+  remainingResourceTypes: ReadonlyArray<string>;
+  fullyShadowed: boolean;
+}
+
+export interface CatchAllPolicy {
+  kind: "catch_all";
+  declaration: PolicyDeclaration;
+  selectedResources: ReadonlyArray<PolicySelection>;
+  missingSelections: ReadonlyArray<PolicySelection>;
+}
+
+export type PolicyFinding = PolicyExchangeReference | PolicyPriorityTie | PolicyShadowing | CatchAllPolicy;
+export type PolicyFindingKind = PolicyFinding["kind"];
+
+export interface PolicyFindingsPage extends PolicyInventoryPage<PolicyFinding> {
   kind: PolicyFindingKind;
 }
 

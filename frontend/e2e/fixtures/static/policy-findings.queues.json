@@ -4,5 +4,10 @@
     "policy": "orders-a", "operator_policy": null},
   {"name": "orders-secondary", "vhost": "/audit", "durable": true, "auto_delete": false,
     "type": "quorum", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "quorum"},
-    "policy": "orders-b", "operator_policy": null}
+    "policy": "orders-b", "operator_policy": null},
+  {"name": "coverage-queue", "vhost": "/audit", "durable": true, "auto_delete": false,
+    "type": "classic", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"},
+    "policy": "all-resources", "operator_policy": null},
+  {"name": "coverage-unavailable", "vhost": "/audit", "durable": true, "auto_delete": false,
+    "type": "quorum", "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "quorum"}}
 ]
