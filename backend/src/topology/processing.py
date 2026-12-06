@@ -15,9 +15,12 @@ from topology.schemas import (
     TopologyDirectReferencesQuery,
     TopologyFindingsQuery,
     TopologyTraceQuery,
+    VhostPermissionDetailRequest,
+    VhostPermissionsRequest,
 )
 from topology.sdk_bridge import (
     CapturedPrincipalNotFoundError,
+    CapturedVhostNotFoundError,
     DirectReferenceResourceInvalidError,
     DirectReferenceResourceNotFoundError,
     PolicyDeclarationNotFoundError,
@@ -32,6 +35,8 @@ from topology.sdk_bridge import (
     serialize_topology_direct_references,
     serialize_topology_findings,
     serialize_topology_trace,
+    serialize_vhost_permission_detail,
+    serialize_vhost_permissions,
 )
 
 if TYPE_CHECKING:
@@ -44,6 +49,13 @@ if TYPE_CHECKING:
     from jobs.scheduler import JobScheduler
 
 
+type PermissionsReadQuery = (
+    PrincipalPermissionsRequest
+    | PrincipalPermissionDetailRequest
+    | VhostPermissionsRequest
+    | VhostPermissionDetailRequest
+)
+
 type TopologyReadQuery = (
     TopologyTraceQuery
     | TopologyDirectReferencesQuery
@@ -51,8 +63,7 @@ type TopologyReadQuery = (
     | DeclarationCompatibilityQuery
     | QueueLimitsQuery
     | PolicyInventoryQuery
-    | PrincipalPermissionsRequest
-    | PrincipalPermissionDetailRequest
+    | PermissionsReadQuery
 )
 
 _PROCESS_NAMES = {
@@ -66,6 +77,8 @@ _PROCESS_NAMES = {
     PolicySelectionsQuery: "analysis-policy-selections",
     PrincipalPermissionsRequest: "analysis-principal-permissions",
     PrincipalPermissionDetailRequest: "analysis-principal-permission-detail",
+    VhostPermissionsRequest: "analysis-vhost-permissions",
+    VhostPermissionDetailRequest: "analysis-vhost-permission-detail",
 }
 
 
@@ -99,6 +112,10 @@ def _project_topology_read(topology: ClusterTopology, query: TopologyReadQuery) 
             result = serialize_principal_permissions(topology, query)
         case PrincipalPermissionDetailRequest():
             result = serialize_principal_permission_detail(topology, query)
+        case VhostPermissionsRequest():
+            result = serialize_vhost_permissions(topology, query)
+        case VhostPermissionDetailRequest():
+            result = serialize_vhost_permission_detail(topology, query)
     return result
 
 
@@ -117,6 +134,8 @@ def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:
         connection.send(("unknown_policy_declaration",))
     except CapturedPrincipalNotFoundError:
         connection.send(("unknown_captured_principal",))
+    except CapturedVhostNotFoundError:
+        connection.send(("unknown_captured_vhost",))
     except BaseException:
         connection.send(("failure",))
     finally:
@@ -151,5 +170,7 @@ async def process_topology_read(
             raise PolicyDeclarationNotFoundError
         case ("unknown_captured_principal",):
             raise CapturedPrincipalNotFoundError
+        case ("unknown_captured_vhost",):
+            raise CapturedVhostNotFoundError
         case _:
             raise ImmediateProcessError

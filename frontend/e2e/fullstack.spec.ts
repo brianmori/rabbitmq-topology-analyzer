@@ -76,13 +76,15 @@ test("uploads an empty routing graph and inspects private users and permissions 
     name, tags, password_hash: "test-private-hash-marker", hashing_algorithm: "rabbit_password_hashing_sha256",
   });
   const pattern = "^<b>orders</b>.*$";
+  const serviceNames = Array.from({ length: 19 }, (_, index) => `service-${String(index).padStart(2, "0")}`);
   const definitions = {
-    vhosts: [{ name: "/orders" }],
-    users: [user(name, ["management"]), user("z-no-grants"),
-      ...Array.from({ length: 19 }, (_, index) => user(`service-${String(index).padStart(2, "0")}`))],
+    vhosts: [{ name: "/orders" },
+      ...Array.from({ length: 21 }, (_, index) => ({ name: `/empty-${String(index).padStart(2, "0")}` }))],
+    users: [user(name, ["management"]), user("z-no-grants"), ...serviceNames.map((service) => user(service))],
     permissions: [
       { user: name, vhost: "/orders", configure: "^$", write: pattern, read: ".*" },
       { user: "grant-only", vhost: "/orders", configure: "^$", write: "^$", read: "" },
+      ...serviceNames.map((service) => ({ user: service, vhost: "/orders", configure: "^$", write: "^$", read: "^$" })),
     ],
     topic_permissions: [{ user: name, vhost: "/orders", exchange: "events", write: "^created$", read: ".*" }],
   };
@@ -161,6 +163,54 @@ test("uploads an empty routing graph and inspects private users and permissions 
   await expect(detail.getByText("Unavailable or conflicting tag evidence")).toBeVisible();
   await expect(ordinary.getByText("Empty pattern")).toBeVisible();
 
+  await report.getByRole("button", { name: "By vhost", exact: true }).press("Enter");
+  const vhosts = report.getByRole("region", { name: "By vhost" });
+  await expect(vhosts.getByRole("status")).toHaveText("Vhosts 1–20 of 22");
+  await vhosts.getByRole("button", { name: "Next" }).press("Enter");
+  await expect(vhosts.getByRole("status")).toHaveText("Vhosts 21–22 of 22");
+  const vhostDetail = report.getByRole("region", { name: "Vhost detail" });
+  const vhostTopic = vhostDetail.getByRole("region", { name: "Topic permissions" });
+  const vhostOrdinary = vhostDetail.getByRole("region", { name: "Ordinary permissions" });
+  await vhosts.getByRole("button", { name: "/empty-20", exact: true }).press("Enter");
+  await expect(vhostTopic.getByText("0 captured grants", { exact: true })).toBeVisible();
+  await vhosts.getByRole("button", { name: "/orders", exact: true }).press("Enter");
+  const grantOnlyFromVhost = vhostOrdinary.getByRole("button", { name: "grant-only", exact: true });
+  await expect(vhostOrdinary.getByText("Empty pattern", { exact: true })).toBeVisible();
+  await grantOnlyFromVhost.press("Enter");
+  await expect(detail.getByRole("heading", { name: "grant-only", exact: true })).toBeVisible();
+  await expect(detail.getByText("Unavailable or conflicting tag evidence")).toBeVisible();
+  await report.getByRole("button", { name: "Back to vhost" }).press("Enter");
+  await expect(vhosts.getByRole("status")).toHaveText("Vhosts 21–22 of 22");
+  await expect(grantOnlyFromVhost).toBeFocused();
+
+  const grantPageStatus = vhostOrdinary.getByRole("status");
+  const grantDetailsPath = "**/api/topology/vhost-permissions/detail";
+  let resumeGrantPage: (() => void) | undefined;
+  const nextGrantPage = new Promise<void>((resolvePage) => { resumeGrantPage = resolvePage; });
+  await page.route(grantDetailsPath, async (route) => {
+    if (route.request().postDataJSON().permissionOffset === 20) await nextGrantPage;
+    await route.continue();
+  });
+  try {
+    await expect(grantPageStatus).toHaveText("Grants 1–20 of 21");
+    await vhostOrdinary.getByRole("button", { name: "Next", exact: true }).press("Enter");
+    await expect(grantPageStatus).toHaveText("Loading grants…");
+    await expect(grantOnlyFromVhost).toBeDisabled();
+    await expect(vhostTopic.getByRole("button", { name, exact: true })).toBeDisabled();
+  } finally {
+    resumeGrantPage?.();
+  }
+  await expect(grantPageStatus).toHaveText("Grants 21–21 of 21");
+  await page.unroute(grantDetailsPath);
+  const lastGrant = vhostOrdinary.getByRole("button", { name: "service-18", exact: true });
+  await lastGrant.press("Enter");
+  await expect(detail.getByRole("heading", { name: "service-18", exact: true })).toBeVisible();
+  await report.getByRole("button", { name: "Back to vhost" }).press("Enter");
+  await expect(grantPageStatus).toHaveText("Grants 21–21 of 21");
+  await expect(lastGrant).toBeFocused();
+  await report.getByRole("button", { name: "By principal", exact: true }).press("Enter");
+  await expect(report.getByRole("button", { name: "Back to vhost" })).toHaveCount(0);
+
   const replacement = await page.request.post("/api/definitions/upload", {
     headers: { "X-Session-Token": (await uploadResponse.request().headerValue("X-Session-Token"))! },
     multipart: {
@@ -178,6 +228,13 @@ test("uploads an empty routing graph and inspects private users and permissions 
   await report.getByRole("button", { name, exact: true }).press("Enter");
   await expect(topic.getByText("Not captured", { exact: true })).toBeVisible();
   await expect(ordinary.getByText("0 captured grants", { exact: true })).toBeVisible();
+  await report.getByRole("button", { name: "By vhost", exact: true }).press("Enter");
+  const vhostSearch = vhosts.getByRole("searchbox", { name: "Search vhosts" });
+  await vhostSearch.fill("/orders");
+  await vhostSearch.press("Enter");
+  await vhosts.getByRole("button", { name: "/orders", exact: true }).press("Enter");
+  await expect(vhostTopic.getByText("Not captured", { exact: true })).toBeVisible();
+  await expect(vhostOrdinary.getByText("0 captured grants", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(report).toHaveCount(0);
   await expect(open).toBeFocused();

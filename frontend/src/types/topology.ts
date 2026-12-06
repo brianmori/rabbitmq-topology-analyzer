@@ -59,20 +59,35 @@ export interface AccessResponse {
   };
 }
 
-export interface PrincipalPermissionsPage {
+export interface PermissionPage<T> {
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<T>;
+}
+
+export interface PrincipalPermissionsPage extends PermissionPage<string> {
   snapshotRevision: string;
   usersCaptured: boolean;
   permissionCount: number | null;
   topicPermissionCount: number | null;
-  offset: number;
-  limit: number;
-  total: number;
-  items: ReadonlyArray<string>;
 }
 
 export interface PermissionPattern {
   text: string;
   isWildcard: boolean;
+}
+
+interface OrdinaryPermission {
+  configure: PermissionPattern;
+  write: PermissionPattern;
+  read: PermissionPattern;
+}
+
+interface TopicPermissionPatterns {
+  exchange: string;
+  write: PermissionPattern;
+  read: PermissionPattern;
 }
 
 export interface PrincipalPermissionDetail {
@@ -82,18 +97,35 @@ export interface PrincipalPermissionDetail {
   managementTags: ReadonlyArray<string> | null;
   permissions: ReadonlyArray<{
     vhost: string;
-    grants: ReadonlyArray<{
-      configure: PermissionPattern;
-      write: PermissionPattern;
-      read: PermissionPattern;
-    }>;
+    grants: ReadonlyArray<OrdinaryPermission>;
   }> | null;
-  topicPermissions: ReadonlyArray<{
-    vhost: string;
-    exchange: string;
-    write: PermissionPattern;
-    read: PermissionPattern;
-  }> | null;
+  topicPermissions: ReadonlyArray<TopicPermissionPatterns & { vhost: string }> | null;
+}
+
+export interface VhostPermissionsPage extends PermissionPage<string> {
+  snapshotRevision: string;
+  permissionsCaptured: boolean;
+  topicPermissionsCaptured: boolean;
+}
+
+export interface VhostPermissionSelection {
+  name: string;
+  permissionOffset: number;
+  topicPermissionOffset: number;
+}
+
+export interface ConfiguredVhostCap {
+  status: "capped" | "blocked" | "unlimited" | "cleared" | "unset" | "unavailable";
+  value: string | null;
+}
+
+export interface VhostPermissionDetail {
+  snapshotRevision: string;
+  name: string;
+  maxQueues: ConfiguredVhostCap;
+  maxConnections: ConfiguredVhostCap;
+  permissions: PermissionPage<{ principal: string; grant: OrdinaryPermission }> | null;
+  topicPermissions: PermissionPage<{ principal: string; grant: TopicPermissionPatterns }> | null;
 }
 
 export type TopologyNodeKind = "exchange" | "queue" | "shovel";

@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   host, and topic grants by virtual host and exchange, including in captures
   with no routing resources. Scroll the list and detail independently.
   Principal searches and lookups keep names and search text out of request URLs.
+- Open By vhost in Users and permissions to search captured vhosts, page
+  ordinary and topic grants, and inspect configured queue and connection caps.
+  Follow a grant to its exact principal and return to the selected vhost.
+  The report distinguishes omitted grants from zero captured grants and
+  blocked caps from unavailable evidence.
 - Check policy from a captured queue’s details. Choose policy selection,
   effective byte-limit, or configured dead-letter exchange conditions and
   review the overall verdict and SDK evidence for each condition.

@@ -1,6 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { ApiError, fetchPrincipalPermissionDetail, fetchPrincipalPermissions } from "../api/topology";
-import type { PermissionPattern, PrincipalPermissionDetail, PrincipalPermissionsPage, TopologyResponse } from "../types/topology";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import {
+  ApiError, fetchPrincipalPermissionDetail, fetchPrincipalPermissions,
+  fetchVhostPermissionDetail, fetchVhostPermissions,
+} from "../api/topology";
+import type { PrincipalPermissionDetail, TopologyResponse, VhostPermissionSelection } from "../types/topology";
+import { GrantCount, Pattern, PermissionChooser, type NamePageRequest } from "./PermissionsReportParts";
+import { VhostPermissionsDetail } from "./VhostPermissionsDetail";
 
 interface ReportError {
   message: string;
@@ -19,20 +24,83 @@ function reportError(error: unknown): ReportError {
   };
 }
 
-function grantCount(count: number | null): string {
-  if (count === null) return "Not captured";
-  return `${count} captured grant${count === 1 ? "" : "s"}`;
+function createReportReads() {
+  let tail = Promise.resolve();
+  let active: AbortController | undefined;
+  return {
+    enqueue(read: (signal: AbortSignal) => Promise<void>) {
+      // The server may have one worker slot, released only after reaping the child.
+      tail = tail.then(async () => {
+        const controller = new AbortController();
+        active = controller;
+        try {
+          await read(controller.signal);
+        } finally {
+          active = undefined;
+        }
+      });
+    },
+    abortActive() {
+      active?.abort();
+    },
+  };
 }
 
-function Pattern({ label, pattern }: { label: string; pattern: PermissionPattern }) {
+function usePermissionsRead<Request, Data>(
+  reads: ReturnType<typeof createReportReads>,
+  snapshot: TopologyResponse,
+  isWorkspaceCurrent: () => boolean,
+  request: Request | undefined,
+  fetchRead: (snapshot: TopologyResponse, request: Request, signal: AbortSignal) => Promise<Data>,
+) {
+  const [read, setRead] = useState<{ request: Request; result: ReportResult<Data> }>();
+  const current = read && read.request === request ? read.result : undefined;
+  useEffect(() => {
+    if (request === undefined || current) return;
+    let obsolete = false;
+    reads.enqueue(async (signal) => {
+      if (obsolete || !isWorkspaceCurrent()) return;
+      const apply = (result: ReportResult<Data>) => {
+        if (!obsolete && !signal.aborted && isWorkspaceCurrent()) {
+          setRead({ request, result });
+        }
+      };
+      try {
+        apply({ data: await fetchRead(snapshot, request, signal) });
+      } catch (error) {
+        apply({ error: reportError(error) });
+      }
+    });
+    return () => { obsolete = true; };
+  }, [current, fetchRead, isWorkspaceCurrent, reads, request, snapshot]);
+  return {
+    data: current && "data" in current ? current.data : undefined,
+    error: current && "error" in current ? current.error : undefined,
+    previous: read && "data" in read.result ? read.result.data : undefined,
+    pending: request !== undefined && current === undefined,
+  };
+}
+
+function DetailStatus({ kind, pending, loaded, error, onRetry }: {
+  kind: "principal" | "vhost";
+  pending: boolean;
+  loaded: boolean;
+  error: ReportError | undefined;
+  onRetry: () => void;
+}) {
   return (
-    <div>
-      <dt>{label}</dt>
-      <dd>
-        {pattern.text === "" ? <em>Empty pattern</em> : <code>{pattern.text}</code>}
-        {pattern.isWildcard && <span className="principal-wildcard">Literal wildcard</span>}
-      </dd>
-    </div>
+    <>
+      {pending && !loaded && <p>Loading {kind} detail…</p>}
+      <p role="status" className="visually-hidden">
+        {pending ? `Loading ${kind} detail…` : loaded && `Captured ${kind} detail loaded.`}
+      </p>
+      {error && (
+        <>
+          <p role="alert">{error.message}</p>
+          <button type="button" className="secondary-button" onClick={onRetry}>Retry detail</button>
+        </>
+      )}
+    </>
   );
 }
 
@@ -63,7 +131,7 @@ function PrincipalDetail({ detail }: { detail: PrincipalPermissionDetail }) {
               </dl>
             ))}
           </div>
-        )) : <p>{grantCount(detail.permissions === null ? null : 0)}</p>}
+        )) : <p><GrantCount count={detail.permissions === null ? null : 0} /></p>}
       </section>
       <section aria-label="Topic permissions">
         <h4>Topic permissions</h4>
@@ -74,7 +142,7 @@ function PrincipalDetail({ detail }: { detail: PrincipalPermissionDetail }) {
             <Pattern label="Write" pattern={grant.write} />
             <Pattern label="Read" pattern={grant.read} />
           </dl>
-        )) : <p>{grantCount(detail.topicPermissions === null ? null : 0)}</p>}
+        )) : <p><GrantCount count={detail.topicPermissions === null ? null : 0} /></p>}
       </section>
     </>
   );
@@ -91,74 +159,77 @@ export function PrincipalPermissionsReport({
   snapshot, isWorkspaceCurrent, onClose, onRefreshCapture,
 }: ReportProps) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const searchField = useRef<HTMLInputElement>(null);
-  const detailPanel = useRef<HTMLElement>(null);
+  const principalSearch = useRef<HTMLInputElement>(null);
+  const vhostSearch = useRef<HTMLInputElement>(null);
+  const principalPanel = useRef<HTMLElement>(null);
+  const vhostPanel = useRef<HTMLElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
-  const [search, setSearch] = useState("");
-  const [pageRequest, setPageRequest] = useState({ search: "", offset: 0 });
-  const [pageRead, setPageRead] = useState<{
-    request: typeof pageRequest;
-    result: ReportResult<PrincipalPermissionsPage>;
-  }>();
-  const [selection, setSelection] = useState<{ name: string }>();
-  const [detailRead, setDetailRead] = useState<{
-    request: NonNullable<typeof selection>;
-    result: ReportResult<PrincipalPermissionDetail>;
-  }>();
+  const focusAfterSwitch = useRef<HTMLElement | null>(null);
+  const [reads] = useState(createReportReads);
+  const [view, setView] = useState<"principal" | "vhost">("principal");
+  const [vhostOpener, setVhostOpener] = useState<HTMLButtonElement>();
+  const [principalPageRequest, setPrincipalPageRequest] = useState<NamePageRequest>({ search: "", offset: 0 });
+  const [vhostPageRequest, setVhostPageRequest] = useState<NamePageRequest>({ search: "", offset: 0 });
+  const [principalSelection, setPrincipalSelection] = useState<{ name: string }>();
+  const [vhostSelection, setVhostSelection] = useState<VhostPermissionSelection>();
 
   useEffect(() => {
     const element = dialog.current;
     const opener = document.activeElement;
     element?.showModal();
-    searchField.current?.focus();
+    principalSearch.current?.focus();
     return () => {
+      reads.abortActive();
       element?.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
-  }, []);
+  }, [reads]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const apply = (result: ReportResult<PrincipalPermissionsPage>) => {
-      if (!controller.signal.aborted && isWorkspaceCurrent()) {
-        setPageRead({ request: pageRequest, result });
-      }
-    };
-    void fetchPrincipalPermissions(snapshot, pageRequest.search, pageRequest.offset, controller.signal)
-      .then((data) => apply({ data }), (error: unknown) => apply({ error: reportError(error) }));
-    return () => controller.abort();
-  }, [isWorkspaceCurrent, pageRequest, snapshot]);
+    focusAfterSwitch.current?.focus({ preventScroll: true });
+    focusAfterSwitch.current = null;
+  }, [view]);
 
-  useEffect(() => {
-    if (!selection) return;
-    const controller = new AbortController();
-    const apply = (result: ReportResult<PrincipalPermissionDetail>) => {
-      if (!controller.signal.aborted && isWorkspaceCurrent()) {
-        setDetailRead({ request: selection, result });
-      }
-    };
-    void fetchPrincipalPermissionDetail(snapshot, selection.name, controller.signal)
-      .then((data) => apply({ data }), (error: unknown) => apply({ error: reportError(error) }));
-    return () => controller.abort();
-  }, [isWorkspaceCurrent, selection, snapshot]);
-
-  const pageResult = pageRead?.request === pageRequest ? pageRead.result : undefined;
-  const detailResult = detailRead && detailRead.request === selection ? detailRead.result : undefined;
-  const page = pageResult && "data" in pageResult ? pageResult.data : undefined;
-  const detail = detailResult && "data" in detailResult ? detailResult.data : undefined;
-  const pageError = pageResult && "error" in pageResult ? pageResult.error : undefined;
-  const detailError = detailResult && "error" in detailResult ? detailResult.error : undefined;
-  const captureError = [pageError, detailError].find((error) => error?.captureUnavailable);
-  const hasPrevious = page !== undefined && page.offset > 0;
-  const hasNext = page !== undefined && page.offset + page.items.length < page.total;
+  const principalPage = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
+    view === "principal" ? principalPageRequest : undefined, fetchPrincipalPermissions);
+  const principal = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
+    view === "principal" ? principalSelection : undefined, fetchPrincipalPermissionDetail);
+  const vhostPage = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
+    view === "vhost" ? vhostPageRequest : undefined, fetchVhostPermissions);
+  const vhost = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
+    view === "vhost" ? vhostSelection : undefined, fetchVhostPermissionDetail);
+  const captureError = [principalPage.error, principal.error, vhostPage.error, vhost.error]
+    .find((error) => error?.captureUnavailable);
+  const principalNames = principalPage.data ?? principalPage.previous;
+  const vhostNames = vhostPage.data ?? vhostPage.previous;
+  const vhostDetail = vhost.data ?? (vhost.previous?.name === vhostSelection?.name ? vhost.previous : undefined);
 
   useEffect(() => {
     if (captureError) refreshButton.current?.focus();
   }, [captureError]);
 
-  function readPage(nextSearch: string, offset: number) {
-    setSelection(undefined);
-    setPageRequest({ search: nextSearch, offset });
+  function switchView(nextView: "principal" | "vhost", focus: HTMLElement | null) {
+    if (nextView === view) return;
+    focusAfterSwitch.current = focus;
+    if (nextView === "vhost") setVhostOpener(undefined);
+    setView(nextView);
+  }
+
+  function selectPrincipal(name: string) {
+    if (principalPanel.current) principalPanel.current.scrollTop = 0;
+    setPrincipalSelection({ name });
+  }
+
+  function selectVhost(name: string) {
+    if (vhostPanel.current) vhostPanel.current.scrollTop = 0;
+    setVhostOpener(undefined);
+    setVhostSelection({ name, permissionOffset: 0, topicPermissionOffset: 0 });
+  }
+
+  function retryDetail<Request>(panel: RefObject<HTMLElement | null>, selection: Request | undefined,
+    setSelection: (request: Request | undefined) => void) {
+    panel.current?.focus();
+    if (selection) setSelection({ ...selection });
   }
 
   return (
@@ -184,83 +255,73 @@ export function PrincipalPermissionsReport({
           </button>
         </div>
       ) : (
-        <div className="principal-report__body">
-          <section className="principal-chooser" aria-labelledby="principal-list-title">
-            <h3 id="principal-list-title">By principal</h3>
-            <form className="principal-search" onSubmit={(event) => {
-              event.preventDefault();
-              readPage(search, 0);
-            }}>
-              <label htmlFor="principal-search">Search principals</label>
-              <div>
-                <input ref={searchField} id="principal-search" type="search" value={search}
-                  onChange={(event) => setSearch(event.target.value)} />
-                <button type="submit" className="secondary-button">Search</button>
-              </div>
-            </form>
-            {page && (
-              <dl className="principal-capture-evidence">
-                <div><dt>Users</dt><dd>{page.usersCaptured ? "Captured" : "Not captured"}</dd></div>
-                <div><dt>Ordinary permissions</dt><dd>{grantCount(page.permissionCount)}</dd></div>
-                <div><dt>Topic permissions</dt><dd>{grantCount(page.topicPermissionCount)}</dd></div>
-              </dl>
-            )}
-            <div className="principal-page-controls">
-              <button type="button" className="secondary-button" aria-disabled={!hasPrevious}
-                onClick={() => { if (hasPrevious) readPage(pageRequest.search, Math.max(0, page.offset - page.limit)); }}>
-                Previous
+        <>
+          <div className="principal-report__views" role="group" aria-label="Report view">
+            <button type="button" className="secondary-button" aria-pressed={view === "principal"}
+              onClick={() => switchView("principal", principalSearch.current)}>By principal</button>
+            <button type="button" className="secondary-button" aria-pressed={view === "vhost"}
+              onClick={() => switchView("vhost", vhostSearch.current)}>By vhost</button>
+            {view === "principal" && vhostOpener && (
+              <button type="button" className="secondary-button"
+                onClick={() => switchView("vhost", vhostOpener.isConnected ? vhostOpener : vhostPanel.current)}>
+                Back to vhost
               </button>
-              <p role="status">
-                {!pageResult ? "Loading principals…" : page?.items.length
-                  ? `Principals ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`
-                  : page && (pageRequest.search ? "No matching principals" : "No principals in the captured sections")}
-              </p>
-              <button type="button" className="secondary-button" aria-disabled={!hasNext}
-                onClick={() => { if (hasNext) readPage(pageRequest.search, page.offset + page.limit); }}>
-                Next
-              </button>
-            </div>
-            {pageError && (
-              <>
-                <p role="alert">{pageError.message}</p>
-                <button type="button" className="secondary-button" onClick={() => {
-                  searchField.current?.focus();
-                  readPage(pageRequest.search, pageRequest.offset);
-                }}>Retry principals</button>
-              </>
             )}
-            {page && page.items.length > 0 && (
-              <ul className="principal-list">
-                {page.items.map((name) => (
-                  <li key={name}>
-                    <button type="button" className="secondary-button" aria-pressed={selection?.name === name}
-                      onClick={() => setSelection({ name })}>
-                      {name || "Empty principal name"}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-          <section className="principal-detail" aria-label="Principal detail" ref={detailPanel} tabIndex={0}>
-            {!selection && <p>Select a principal to inspect its declarations.</p>}
-            {selection && !detailResult && <p>Loading principal detail…</p>}
-            <p role="status" className="visually-hidden">
-              {selection && !detailResult && "Loading principal detail…"}
-              {detail && "Captured principal detail loaded."}
-            </p>
-            {detailError && (
-              <>
-                <p role="alert">{detailError.message}</p>
-                <button type="button" className="secondary-button" onClick={() => {
-                  detailPanel.current?.focus();
-                  setSelection(selection && { ...selection });
-                }}>Retry detail</button>
-              </>
-            )}
-            {detail && <PrincipalDetail detail={detail} />}
-          </section>
-        </div>
+          </div>
+          <div className="principal-report__body" hidden={view !== "principal"}>
+            <PermissionChooser kind="principal" request={principalPageRequest} page={principalPage.data}
+              error={principalPage.error?.message} selected={principalSelection?.name} searchField={principalSearch}
+              onPage={(request) => { setPrincipalSelection(undefined); setPrincipalPageRequest(request); }}
+              onSelect={selectPrincipal}>
+              {principalNames && (
+                <dl className="principal-capture-evidence">
+                  <div><dt>Users</dt><dd>{principalNames.usersCaptured ? "Captured" : "Not captured"}</dd></div>
+                  <div><dt>Ordinary permissions</dt><dd><GrantCount count={principalNames.permissionCount} /></dd></div>
+                  <div><dt>Topic permissions</dt><dd><GrantCount count={principalNames.topicPermissionCount} /></dd></div>
+                </dl>
+              )}
+            </PermissionChooser>
+            <section className="principal-detail" aria-label="Principal detail" ref={principalPanel} tabIndex={0}>
+              {!principalSelection && <p>Select a principal to inspect its declarations.</p>}
+              <DetailStatus kind="principal" pending={principal.pending} loaded={!!principal.data}
+                error={principal.error}
+                onRetry={() => retryDetail(principalPanel, principalSelection, setPrincipalSelection)} />
+              {principal.data && <PrincipalDetail detail={principal.data} />}
+            </section>
+          </div>
+          <div className="principal-report__body" hidden={view !== "vhost"}>
+            <PermissionChooser kind="vhost" request={vhostPageRequest} page={vhostPage.data}
+              error={vhostPage.error?.message} selected={vhostSelection?.name} searchField={vhostSearch}
+              onPage={(request) => {
+                setVhostOpener(undefined);
+                setVhostSelection(undefined);
+                setVhostPageRequest(request);
+              }}
+              onSelect={selectVhost}>
+              {vhostNames && (
+                <dl className="principal-capture-evidence">
+                  <div><dt>Ordinary permissions</dt><dd>{vhostNames.permissionsCaptured ? "Captured" : "Not captured"}</dd></div>
+                  <div><dt>Topic permissions</dt><dd>{vhostNames.topicPermissionsCaptured ? "Captured" : "Not captured"}</dd></div>
+                </dl>
+              )}
+            </PermissionChooser>
+            <section className="principal-detail" aria-label="Vhost detail" ref={vhostPanel} tabIndex={0}>
+              {!vhostSelection && <p>Select a vhost to inspect its grants and configured caps.</p>}
+              <DetailStatus kind="vhost" pending={vhost.pending} loaded={!!vhostDetail}
+                error={vhost.error} onRetry={() => retryDetail(vhostPanel, vhostSelection, setVhostSelection)} />
+              {vhostSelection && vhostDetail && (
+                <VhostPermissionsDetail detail={vhostDetail} pending={vhost.pending}
+                  onOpenPrincipal={(name, opener) => {
+                    setVhostOpener(opener);
+                    selectPrincipal(name);
+                    switchView("principal", principalPanel.current);
+                  }}
+                  onPermissionPage={(offset) => setVhostSelection({ ...vhostSelection, permissionOffset: offset })}
+                  onTopicPermissionPage={(offset) => setVhostSelection({ ...vhostSelection, topicPermissionOffset: offset })} />
+              )}
+            </section>
+          </div>
+        </>
       )}
     </dialog>
   );

@@ -17,6 +17,7 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
     PolicySelectionStatus,
     QueueDeclarationStatus,
     StreamRetentionStatus,
+    VhostLimitStatus,
 )
 
 from analyses.schemas import ClusterSummary  # noqa: TC001 - Pydantic resolves at runtime.
@@ -39,8 +40,8 @@ class TopologySnapshotQuery(TopologyQuery, SnapshotRevisionQuery):
     """Select the exact revision of an accessible snapshot."""
 
 
-class PrincipalPermissionsRequest(TopologySnapshotQuery, CamelModel):
-    """Search and page exact principal names on one capture revision."""
+class PermissionNamesRequest(TopologySnapshotQuery, CamelModel):
+    """Search and page exact names on one capture revision."""
 
     search: str = ""
     offset: int = Field(default=0, ge=0)
@@ -53,17 +54,26 @@ class PrincipalPermissionDetailRequest(TopologySnapshotQuery, CamelModel):
     name: str
 
 
-class PrincipalPermissionsPage(CamelModel):
+class PrincipalPermissionsRequest(PermissionNamesRequest):
+    """Search and page captured principal names."""
+
+
+class PermissionPage[T](CamelModel):
+    """A bounded page of SDK evidence."""
+
+    offset: int
+    limit: int
+    total: int
+    items: tuple[T, ...]
+
+
+class PrincipalPermissionsPage(PermissionPage[str]):
     """A page of names with capture-wide section evidence."""
 
     snapshot_revision: str
     users_captured: bool
     permission_count: int | None
     topic_permission_count: int | None
-    offset: int
-    limit: int
-    total: int
-    items: tuple[str, ...]
 
 
 class PermissionPattern(CamelModel):
@@ -88,13 +98,18 @@ class VhostPermissionGroup(CamelModel):
     grants: tuple[OrdinaryPermission, ...]
 
 
-class TopicPermission(CamelModel):
-    """One captured topic grant with its virtual host and exchange."""
+class TopicPermissionPatterns(CamelModel):
+    """Patterns for one topic grant on its captured exchange."""
 
-    vhost: str
     exchange: str
     write: PermissionPattern
     read: PermissionPattern
+
+
+class TopicPermission(TopicPermissionPatterns):
+    """A principal's topic grant with its virtual host."""
+
+    vhost: str
 
 
 class PrincipalPermissionDetail(CamelModel):
@@ -106,6 +121,59 @@ class PrincipalPermissionDetail(CamelModel):
     management_tags: tuple[str, ...] | None
     permissions: tuple[VhostPermissionGroup, ...] | None
     topic_permissions: tuple[TopicPermission, ...] | None
+
+
+class VhostPermissionsRequest(PermissionNamesRequest):
+    """Search and page virtual hosts from the captured inventory."""
+
+
+class VhostPermissionsPage(PermissionPage[str]):
+    """A page of vhosts with capture-wide section presence."""
+
+    snapshot_revision: str
+    permissions_captured: bool
+    topic_permissions_captured: bool
+
+
+class VhostPermissionDetailRequest(TopologySnapshotQuery, CamelModel):
+    """Select an exact vhost and a page from each independent grant section."""
+
+    name: str
+    permission_offset: int = Field(default=0, ge=0)
+    topic_permission_offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class VhostOrdinaryGrant(CamelModel):
+    """The exact principal and patterns for one ordinary grant."""
+
+    principal: str
+    grant: OrdinaryPermission
+
+
+class VhostTopicGrant(CamelModel):
+    """The exact principal and exchange evidence for one topic grant."""
+
+    principal: str
+    grant: TopicPermissionPatterns
+
+
+class ConfiguredVhostCap(CamelModel):
+    """SDK cap status and original integer in lossless decimal text."""
+
+    status: VhostLimitStatus
+    value: str | None
+
+
+class VhostPermissionDetail(CamelModel):
+    """Allowlisted grants and configured caps for one exact virtual host."""
+
+    snapshot_revision: str
+    name: str
+    max_queues: ConfiguredVhostCap
+    max_connections: ConfiguredVhostCap
+    permissions: PermissionPage[VhostOrdinaryGrant] | None
+    topic_permissions: PermissionPage[VhostTopicGrant] | None
 
 
 class TopologyDirectReferencesQuery(TopologySnapshotQuery):
