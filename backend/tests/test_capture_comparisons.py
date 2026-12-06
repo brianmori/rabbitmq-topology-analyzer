@@ -260,6 +260,139 @@ def test_declaration_fields_and_observed_policy_changes_are_allowlisted(
     assert "rabbitmq.internal" not in response.text
 
 
+def test_effective_policy_settings_compare_values_under_the_same_selections(
+    test_app: TestClient,
+) -> None:
+    before, after = _definitions("policy-inventory"), _definitions("policy-inventory")
+    for capture, ttl, byte_limit in ((before, 3_600_000, 100_000), (after, 60_000, 80_000)):
+        capture["policies"][1]["definition"].update(
+            {"message-ttl": ttl, "max-length-bytes": byte_limit}
+        )
+        capture["parameters"][0]["value"]["definition"]["max-length-bytes"] = 50_000
+    queues = json.loads((_FIXTURES / "policy-inventory.queues.json").read_text())
+    exchanges = json.loads((_FIXTURES / "policy-inventory.exchanges.json").read_text())
+    files = _files(before, after)
+    for side in ("before", "after"):
+        files[f"{side}_queues_file"] = _part(queues)
+        files[f"{side}_exchanges_file"] = _part(exchanges)
+
+    owner = _headers()
+    response = test_app.post(_API, headers=owner, files=files)
+    assert response.status_code == 201, response.text
+    report = response.json()
+    path = f"{_API}/{report['comparisonId']}/changes"
+    selection = test_app.get(path, headers=owner, params={"category": "policy_selections"}).json()
+    assert all(row["change"] == "unavailable" for row in selection["items"])
+    policy = test_app.get(path, headers=owner, params={"category": "regular_policies"}).json()
+    assert [(row["vhost"], row["name"], row["changedFields"]) for row in policy["items"]] == [
+        ("/east", "shared", ["definition"])
+    ]
+
+    category = "effective_queue_settings"
+    result = test_app.get(path, headers=owner, params={"category": category, "limit": 100})
+    assert result.status_code == 200, result.text
+    assert result.headers["Cache-Control"] == "no-store"
+    rows = result.json()["items"]
+    changed = [row for row in rows if row["change"] == "changed"]
+    (ttl,) = changed
+    assert ttl["type"] == "effective_queue_setting"
+    assert ttl["queue"] == {"vhost": "/east", "name": "events"}
+    assert ttl["setting"] == "message_ttl_ms"
+    for side, value in (("before", "3600000"), ("after", "60000")):
+        assert ttl[side] == {
+            "status": "known",
+            "value": value,
+            "evidence": [
+                {
+                    "source": "regular_policy",
+                    "policyName": "shared",
+                    "value": value,
+                    "valueOmitted": False,
+                }
+            ],
+            "uncertainties": [],
+        }
+    assert not any(
+        row["queue"] == ttl["queue"] and row["setting"] == "max_length_bytes" for row in rows
+    )
+    assert "opaque-policy-value" not in result.text
+    first = test_app.get(path, headers=owner, params={"category": category, "limit": 1}).json()
+    second = test_app.get(
+        path, headers=owner, params={"category": category, "limit": 1, "offset": 1}
+    ).json()
+    assert first["items"] == rows[:1] == [ttl]
+    assert second["items"] == rows[1:2] and second["items"][0]["change"] == "unavailable"
+    assert first["total"] == second["total"] == len(rows)
+    summary = next(item for item in report["categories"] if item["category"] == category)
+    assert summary["indeterminate"] and summary["count"] == len(rows)
+    assert test_app.get(path, headers=_headers(), params={"category": category}).status_code == 404
+
+
+def test_effective_settings_preserve_precision_and_sdk_states(test_app: TestClient) -> None:
+    before, after = _definitions("queue-limits"), _definitions("queue-limits")
+    after["policies"][0]["definition"]["max-length"] = 200
+    after["queues"][1]["arguments"].update({"x-expires": 45_000, "x-max-length-bytes": 0})
+    after["queues"][1]["arguments"]["x-overflow"] = "drop-head"
+    after["queues"][2]["arguments"].update(
+        {"x-max-age": "1h", "x-max-length-bytes": 9_007_199_254_740_995}
+    )
+    after["queues"][3]["arguments"]["x-max-age"] = "3h"
+    after["queues"][4]["arguments"] = {"x-queue-type": "classic", "x-dead-letter-exchange": ""}
+    before_queues = json.loads((_FIXTURES / "queue-limits.queues.json").read_text())
+    after_queues = json.loads((_FIXTURES / "queue-limits.queues.json").read_text())
+    after_queues[0]["effective_policy_definition"]["max-length"] = 200
+    after_queues[1]["arguments"]["x-overflow"] = "drop-head"
+    after_queues[4].update({"type": "classic", "arguments": {"x-queue-type": "classic"}})
+    files = _files(before, after)
+    for side, queues in (("before", before_queues), ("after", after_queues)):
+        files[f"{side}_queues_file"] = _part(queues)
+        files[f"{side}_exchanges_file"] = _part([])
+
+    owner = _headers()
+    response = test_app.post(_API, headers=owner, files=files)
+    assert response.status_code == 201, response.text
+    result = test_app.get(
+        f"{_API}/{response.json()['comparisonId']}/changes",
+        headers=owner,
+        params={"category": "effective_queue_settings", "limit": 100},
+    )
+    assert result.status_code == 200, result.text
+    assert "opaque-invalid-duration" not in result.text
+    rows = {
+        (row["queue"]["vhost"], row["queue"]["name"], row["setting"]): row
+        for row in result.json()["items"]
+    }
+    for setting, left, right in (
+        ("queue_expiry_ms", "30000", "45000"),
+        ("max_length_bytes", "8192", "0"),
+        ("overflow", "reject-publish", "drop-head"),
+    ):
+        row = rows[("/ops", "events", setting)]
+        assert row["change"] == "changed"
+        assert (row["before"]["value"], row["after"]["value"]) == (left, right)
+    assert rows[("/payments", "events", "max_length")]["after"]["value"] == "200"
+    age = rows[("/payments", "events-archive", "stream_max_age_ms")]
+    assert (age["before"]["value"], age["after"]["value"]) == ("7200000", "3600000")
+    assert "1h" in [item["value"] for item in age["after"]["evidence"]]
+    byte_limit = rows[("/payments", "events-archive", "stream_max_length_bytes")]
+    assert (byte_limit["before"]["value"], byte_limit["after"]["value"]) == (
+        "9007199254740993",
+        "9007199254740995",
+    )
+    unresolved = rows[("/ops", "opaque-retention", "stream_max_age_ms")]
+    assert unresolved["change"] == "unavailable"
+    assert unresolved["before"]["status"] == "unknown"
+    assert unresolved["before"]["evidence"][0]["valueOmitted"] is True
+    assert unresolved["after"]["value"] == "10800000"
+    dlx = rows[("/ops", "unbounded", "dead_letter_exchange")]
+    assert dlx["change"] == "changed"
+    assert dlx["before"]["status"] == "not_applicable"
+    assert dlx["after"]["status"] == "known" and dlx["after"]["value"] == ""
+    assert dlx["after"]["evidence"][0]["value"] == ""
+    ttl = rows[("/ops", "unbounded", "message_ttl_ms")]
+    assert (ttl["before"]["status"], ttl["after"]["status"]) == ("not_applicable", "unset")
+
+
 def test_validation_and_aggregate_limit_share_upload_boundaries(
     test_app: TestClient, staged_dirs: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

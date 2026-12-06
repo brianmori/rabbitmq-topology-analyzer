@@ -1,6 +1,5 @@
 """Adapt public SDK topology values to explicit safe graph DTOs."""
 
-import re
 from typing import TYPE_CHECKING
 
 from rabbitmq_management_sdk import ClusterAuditor
@@ -19,6 +18,7 @@ from rabbitmq_management_sdk.topology import ShovelNode as SdkShovelNode
 from rabbitmq_management_sdk.topology import TopologyNode as SdkTopologyNode
 
 from analyses.schemas import cluster_summary
+from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
     BindingDurabilityRow,
     DeclarationCompatibilityPage,
@@ -30,8 +30,6 @@ from topology.schemas import (
     PolicyInventoryPage,
     PolicySelectionRow,
     QueueDeclarationRow,
-    QueueLimitEvidence,
-    QueueLimitSetting,
     QueueLimitsPage,
     QueueLimitsRow,
     QueueNodeData,
@@ -62,7 +60,6 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import (
         ClusterTopology,
-        ConfigurationEvidence,
         ConfigurationValue,
         PolicyKind,
         QueueLimits,
@@ -74,6 +71,7 @@ if TYPE_CHECKING:
         DeclarationCompatibilityQuery,
         PolicyInventoryQuery,
         PolicySelectionsQuery,
+        QueueLimitSetting,
         QueueLimitsQuery,
         TopologyDirectReferencesQuery,
         TopologyFinding,
@@ -81,9 +79,6 @@ if TYPE_CHECKING:
         TopologyNodeFindingKind,
         TopologyTraceQuery,
     )
-
-
-_CAPTURED_STREAM_AGE = re.compile(r"[0-9]{1,4300}[YMDhms]")
 
 
 class TraceResourceInvalidError(ValueError):
@@ -397,38 +392,8 @@ def serialize_declaration_compatibility(
     )
 
 
-def _queue_limit_evidence(item: ConfigurationEvidence) -> QueueLimitEvidence:
-    value = item.value
-    safe_value: str | None
-    if isinstance(value, int):
-        safe_value = str(value)
-    elif (
-        item.key in {"max-age", "x-max-age"} and value and _CAPTURED_STREAM_AGE.fullmatch(value)
-    ) or (item.key in {"overflow", "x-overflow"} and value in QueueOverflowMode):
-        safe_value = value
-    else:
-        safe_value = None
-    return QueueLimitEvidence(
-        source=item.source,
-        policy_name=item.policy_name,
-        value=safe_value,
-        value_omitted=value is not None and safe_value is None,
-    )
-
-
-def _queue_limit_setting[T: str](
-    setting: ConfigurationValue[int] | ConfigurationValue[str], value: T | None
-) -> QueueLimitSetting[T]:
-    return QueueLimitSetting(
-        status=setting.status,
-        value=value,
-        evidence=tuple(_queue_limit_evidence(item) for item in setting.evidence),
-        uncertainties=setting.uncertainties,
-    )
-
-
 def _numeric_queue_setting(setting: ConfigurationValue[int]) -> QueueLimitSetting[str]:
-    return _queue_limit_setting(setting, None if setting.value is None else str(setting.value))
+    return serialize_queue_setting(setting, None if setting.value is None else str(setting.value))
 
 
 def _queue_limits_row(item: QueueLimits, stream: StreamRetention | None) -> QueueLimitsRow:
@@ -443,7 +408,7 @@ def _queue_limits_row(item: QueueLimits, stream: StreamRetention | None) -> Queu
         queue_expiry_ms=_numeric_queue_setting(limits.queue_expiry_ms),
         max_length=_numeric_queue_setting(limits.max_length),
         max_length_bytes=_numeric_queue_setting(limits.max_length_bytes),
-        overflow=_queue_limit_setting(
+        overflow=serialize_queue_setting(
             limits.overflow,
             QueueOverflowMode(overflow)
             if overflow is not None and overflow in QueueOverflowMode

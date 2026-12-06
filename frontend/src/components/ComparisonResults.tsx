@@ -4,8 +4,10 @@ import { ApiError, fetchComparisonPage } from "../api/topology";
 import { ROUTING_EXPECTATIONS, ROUTING_OPEN_BRANCH_MESSAGE, ROUTING_UNCERTAINTY_LABELS, routingKeyLabel } from "../operations/routing";
 import type {
   CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonGap, ComparisonPage,
-  ComparisonRoutingOutcome, ComparisonRow, SelectionObservation,
+  ComparisonRoutingOutcome, ComparisonRow, EffectiveQueueSetting, SelectionObservation,
 } from "../types/comparisons";
+import type { QueueLimitSetting, QueueLimitStatus } from "../types/topology";
+import { QueueSettingEvidence } from "./QueueSettingEvidence";
 
 const categoryLabels: Record<ComparisonCategory, string> = {
   vhosts: "Virtual hosts",
@@ -16,6 +18,23 @@ const categoryLabels: Record<ComparisonCategory, string> = {
   operator_policies: "Operator policies",
   bindings: "Bindings",
   policy_selections: "Observed policy selections",
+  effective_queue_settings: "Effective queue settings",
+};
+const queueSettings: Record<EffectiveQueueSetting, { label: string; unit: string }> = {
+  message_ttl_ms: { label: "Message TTL", unit: " ms" },
+  queue_expiry_ms: { label: "Queue expiry", unit: " ms" },
+  max_length: { label: "Length limit", unit: " messages" },
+  max_length_bytes: { label: "Byte limit", unit: " bytes" },
+  overflow: { label: "Overflow mode", unit: "" },
+  stream_max_age_ms: { label: "Stream age retention", unit: " ms" },
+  stream_max_length_bytes: { label: "Stream byte retention", unit: " bytes" },
+  dead_letter_exchange: { label: "Configured dead-letter exchange", unit: "" },
+};
+const queueSettingStates: Record<QueueLimitStatus, string> = {
+  known: "Value omitted",
+  unset: "Unset",
+  unknown: "Unknown",
+  not_applicable: "Inapplicable",
 };
 const PAGE_SIZE = 20;
 const gapLabels: Record<ComparisonGap, string> = {
@@ -46,6 +65,25 @@ function selectionLabel(selection: SelectionObservation) {
   return selection.status === "no_selection" ? "No policy selected" : "Selection evidence unavailable";
 }
 
+function QueueSettingSide({ side, name, setting }: {
+  side: "Before" | "After";
+  name: EffectiveQueueSetting;
+  setting: QueueLimitSetting;
+}) {
+  const { value, status } = setting;
+  let label = queueSettingStates[status];
+  if (value !== null) {
+    label = name === "dead_letter_exchange" ? nameLabel(value) : `${value}${queueSettings[name].unit}`;
+  }
+  return <div>
+    <dt>{side}</dt>
+    <dd>
+      <strong>{label}</strong>
+      <QueueSettingEvidence label={side} setting={setting} />
+    </dd>
+  </div>;
+}
+
 function ChangeRow({ row }: { row: ComparisonRow }) {
   switch (row.type) {
     case "binding":
@@ -62,6 +100,16 @@ function ChangeRow({ row }: { row: ComparisonRow }) {
         {row.before.status === "not_captured" && row.after.status === "not_captured"
           ? <span>Selection unavailable in both captures.</span>
           : <span>Before: {selectionLabel(row.before)} · After: {selectionLabel(row.after)}</span>}
+      </>;
+    case "effective_queue_setting":
+      return <>
+        <strong>{queueSettings[row.setting].label}</strong>{" · "}
+        {row.change === "changed" ? "Confirmed change" : "Evidence unavailable"}
+        <span>Queue “{row.queue.name}” in vhost “{row.queue.vhost}”</span>
+        <dl className="comparison-columns comparison-setting-values">
+          <QueueSettingSide side="Before" name={row.setting} setting={row.before} />
+          <QueueSettingSide side="After" name={row.setting} setting={row.after} />
+        </dl>
       </>;
     case "declaration":
       return <>
