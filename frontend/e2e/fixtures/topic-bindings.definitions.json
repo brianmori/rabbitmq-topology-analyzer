@@ -1,0 +1,32 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "vhosts": [{"name": "orders"}, {"name": "archive"}],
+  "parameters": [],
+  "policies": [],
+  "exchanges": [
+    {"name": "order-events", "vhost": "orders", "type": "topic", "durable": true,
+      "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "order-events", "vhost": "archive", "type": "topic", "durable": true,
+      "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "queues": [
+    {"name": "order-worker", "vhost": "orders", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}},
+    {"name": "order-worker", "vhost": "archive", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic"}}
+  ],
+  "bindings": [
+    {"source": "order-events", "destination": "order-worker", "destination_type": "queue",
+      "vhost": "orders", "routing_key": "orders.created", "arguments": {}},
+    {"source": "order-events", "destination": "order-worker", "destination_type": "queue",
+      "vhost": "orders", "routing_key": "orders.#", "arguments": {}},
+    {"source": "order-events", "destination": "order-worker", "destination_type": "queue",
+      "vhost": "orders", "routing_key": "orders.updated"},
+    {"source": "order-events", "destination": "order-worker", "destination_type": "queue",
+      "vhost": "archive", "routing_key": "archive.*", "arguments": {}},
+    {"source": "order-events", "destination": "order-worker", "destination_type": "queue",
+      "vhost": "archive", "routing_key": "archive.created", "arguments": {}},
+    {"source": "order-events", "destination": "order-worker", "destination_type": "queue",
+      "vhost": "archive", "routing_key": "archive.#", "arguments": {}}
+  ]
+}

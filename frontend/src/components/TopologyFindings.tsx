@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { fetchTopologyFindings } from "../api/topology";
+import { routingKeyLabel } from "../operations/routing";
 import { REPORT_WAIT_MESSAGE, useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   SafeShovelEndpoint,
@@ -21,6 +22,7 @@ const FINDING_LABELS: Record<TopologyFindingKind, string> = {
   shovel_unresolved_vhost: "Shovel with an unresolved endpoint vhost",
   shovel_unconfirmed_endpoint: "Shovel with unconfirmed endpoint locality",
   cross_vhost_shovel: "Cross-vhost shovel (informational)",
+  redundant_topic_binding: "Redundant topic binding",
 };
 
 interface TopologyFindingsProps {
@@ -150,6 +152,24 @@ export function TopologyFindings({
                 <strong>{FINDING_LABELS[finding.kind]}</strong>{" "}
                 <ResourceNavigation label={label} visibility={edgeVisibility(finding.edgeId)}
                   onNavigate={() => onNavigateEdge(finding.edgeId)} />
+              </li>;
+            }
+            if (finding.kind === "redundant_topic_binding") {
+              const literal = edgesById.get(finding.literalEdgeId);
+              const wildcard = edgesById.get(finding.wildcardEdgeId);
+              const binding = literal ?? wildcard;
+              const source = binding && nodesById.get(binding.source);
+              const target = binding && nodesById.get(binding.target);
+              return <li key={`${finding.literalEdgeId}/${finding.wildcardEdgeId}`}>
+                <strong>{FINDING_LABELS[finding.kind]}</strong>
+                <div>
+                  {source ? `Topic ${relationshipEndpointDescription(source)}` : "Topic exchange unavailable"}
+                  {" → "}{relationshipEndpointDescription(target)}
+                </div>
+                <div><ResourceNavigation label={`Literal binding ${routingKeyLabel(literal?.data.routingKey ?? null)}`}
+                  visibility={edgeVisibility(finding.literalEdgeId)} onNavigate={() => onNavigateEdge(finding.literalEdgeId)} /></div>
+                <div><ResourceNavigation label={`Covering wildcard binding ${routingKeyLabel(wildcard?.data.routingKey ?? null)}`}
+                  visibility={edgeVisibility(finding.wildcardEdgeId)} onNavigate={() => onNavigateEdge(finding.wildcardEdgeId)} /></div>
               </li>;
             }
             const node = nodesById.get(finding.nodeId);

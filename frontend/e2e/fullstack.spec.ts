@@ -920,6 +920,40 @@ test("navigates topology findings to exact parallel edges and shows shovel evide
   await expect(details.getByText(parallel[0].id, { exact: true })).toBeVisible();
 });
 
+test("reveals and inspects both redundant topic bindings from topology findings", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Manage captures" }).click();
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
+  await dialog.getByLabel("Analysis ID").fill("e2e-topic-bindings");
+  await dialog.getByLabel("Definitions export").setInputFiles(resolve(import.meta.dirname, "fixtures/topic-bindings.definitions.json"));
+  const graphResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology"));
+  await dialog.getByRole("button", { name: "Upload capture" }).click();
+  await expect(dialog.getByText("Uploaded e2e-topic-bindings.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  const graph: TopologyResponse = await (await graphResponse).json();
+  await layoutReady(page);
+  await page.getByRole("button", { name: "Review topology findings" }).press("Enter");
+  const panel = page.getByRole("tabpanel", { name: "Topology findings" });
+  await panel.getByLabel("Finding category").selectOption({ label: "Redundant topic binding" });
+  await panel.getByLabel("Finding vhost").selectOption({ label: "orders" });
+  const list = panel.getByRole("list", { name: "Topology findings" });
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  await expect(list).toContainText("Topic exchange order-events in vhost orders → queue order-worker in vhost orders");
+  await expect(list.getByText(/orders\.updated/)).toHaveCount(0);
+
+  const queues = page.getByRole("checkbox", { name: "Queues ▤" });
+  const details = page.getByRole("region", { name: "Relationship details" });
+  for (const [label, key] of [["Literal binding", "orders.created"], ["Covering wildcard binding", "orders.#"]]) {
+    const edge = graph.edges.find((item) => item.data.routingKey === key)!;
+    await queues.uncheck();
+    await list.getByRole("button", { name: `Reveal ${label} "${key}"`, exact: true }).press("Enter");
+    await expect(details.getByText(edge.id, { exact: true })).toBeVisible();
+    await expect(details.getByText(key, { exact: true })).toBeVisible();
+    await expect(queues).toBeChecked();
+    await page.getByRole("tab", { name: "Topology findings", exact: true }).click();
+  }
+});
+
 test("downloads the full SDK topology even when graph filters hide every resource", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 650 });
   const graphResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology"));

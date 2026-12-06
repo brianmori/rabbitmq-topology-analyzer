@@ -69,10 +69,11 @@ export type TopologyNodeFindingKind =
   | "shovel_unconfirmed_endpoint"
   | "cross_vhost_shovel";
 
-export type TopologyFindingKind = "dangling_edge" | TopologyNodeFindingKind;
+export type TopologyFindingKind = "dangling_edge" | "redundant_topic_binding" | TopologyNodeFindingKind;
 
 export type TopologyFinding =
   | { kind: "dangling_edge"; edgeId: string }
+  | { kind: "redundant_topic_binding"; literalEdgeId: string; wildcardEdgeId: string }
   | { kind: TopologyNodeFindingKind; nodeId: string };
 
 export interface TopologyFindingFilters {

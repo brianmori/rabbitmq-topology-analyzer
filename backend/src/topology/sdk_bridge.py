@@ -44,6 +44,7 @@ from topology.schemas import (
     QueueLimitsRow,
     QueueNodeData,
     QueueOverflowMode,
+    RedundantTopicBindingFinding,
     SafeShovelEndpoint,
     ShovelEndpointResourceKind,
     ShovelNodeData,
@@ -318,6 +319,7 @@ def _topology_findings(
 ) -> Iterator[TopologyFinding]:
     auditor = ClusterAuditor.from_topology(topology)
     vhost = query.vhost
+    wire_ids = None
     if query.kind in (None, TopologyFindingKind.DANGLING_EDGE):
         dangling = auditor.dangling_edges()
         if dangling:
@@ -356,6 +358,18 @@ def _topology_findings(
                 )
             ):
                 yield TopologyNodeFinding(kind=kind, node_id=node_wire_id(node.id))
+
+    if query.kind in (None, TopologyFindingKind.REDUNDANT_TOPIC_BINDING):
+        for finding in auditor.redundant_topic_bindings():
+            literal = finding.literal_binding
+            if vhost is not None and vhost not in (literal.source.vhost, literal.target.vhost):
+                continue
+            if wire_ids is None:
+                wire_ids = TopologyWireIds.from_topology(topology)
+            yield RedundantTopicBindingFinding(
+                literal_edge_id=wire_ids.edge_id(literal),
+                wildcard_edge_id=wire_ids.edge_id(finding.wildcard_binding),
+            )
 
 
 def serialize_topology_findings(
