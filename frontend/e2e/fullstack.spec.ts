@@ -118,6 +118,49 @@ test("compares offline captures and pages changes without switching the workbenc
   await expect(capture).toHaveValue("static:routing-fanout");
 });
 
+test("pages effective queue settings with Before and After evidence", async ({ page }) => {
+  const fixture = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"), "utf8");
+  const before = JSON.parse(fixture);
+  before.rabbitmq_version = "4.2.3";
+  const after = structuredClone(before);
+  for (let index = 0; index < 21; index++) {
+    const name = `ttl-${String(index).padStart(2, "0")}`;
+    for (const [capture, ttl] of [[before, 3_600_000], [after, 60_000]]) {
+      capture.queues.push({
+        ...capture.queues[0], name, arguments: { "x-queue-type": "classic", "x-message-ttl": ttl },
+      });
+    }
+  }
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Compare captures", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  await dialog.getByLabel("Before definitions export").setInputFiles({
+    name: "before.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(before)),
+  });
+  await dialog.getByLabel("After definitions export").setInputFiles({
+    name: "after.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(after)),
+  });
+  await dialog.getByRole("button", { name: "Run comparison" }).click();
+
+  const results = dialog.getByRole("region", { name: "Comparison results" });
+  const category = results.getByLabel("Result category");
+  await category.selectOption({ label: "Effective queue settings (21 rows)" });
+  await expect(results.getByRole("status")).toHaveText("Rows 1–20 of 21");
+  const next = results.getByRole("button", { name: "Next", exact: true });
+  await next.press("Enter");
+  await expect(results.getByRole("status")).toHaveText("Row 21 of 21");
+  await expect(next).toBeFocused();
+  const row = results.getByRole("listitem").filter({ hasText: "Queue “ttl-20” in vhost “/”" });
+  await expect(row).toContainText("Message TTL · Confirmed change");
+  await expect(row.getByText("Before", { exact: true })).toBeVisible();
+  await expect(row.getByText("After", { exact: true })).toBeVisible();
+  await expect(row.getByText("3600000 ms", { exact: true })).toBeVisible();
+  await expect(row.getByText("60000 ms", { exact: true })).toBeVisible();
+  await expect(row.getByRole("list", { name: "Before evidence" })).toHaveText("Queue argument · 3600000");
+  await expect(row.getByRole("list", { name: "After evidence" })).toHaveText("Queue argument · 60000");
+});
+
 test("guides an analyst through missing capture inputs and cluster confirmation", async ({ page }) => {
   const before = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"));
   const after = JSON.parse(before.toString());

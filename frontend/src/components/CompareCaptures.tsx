@@ -31,7 +31,7 @@ function CaptureFields({ side, onDefinitionsChange }: { side: CaptureSide; onDef
       <summary ref={observationsTitle}>Optional observations and hosts</summary>
       <div className="comparison-evidence__fields">
         <p className="field-hint" id={`${side}-observations-hint`}>
-          Add both observation exports from this capture to compare which policies RabbitMQ selected.
+          Add both observation exports to compare selected policies and help resolve effective queue settings.
         </p>
         <label>
           Queue observations

@@ -19,6 +19,9 @@ from comparisons.schemas import (
     ComparisonSummary,
     DeclarationRow,
     PolicySelectionRow,
+    QueueIdentity,
+    QueueSettingName,
+    QueueSettingRow,
     ReportRow,
     ResourceIdentity,
     RoutingComparison,
@@ -27,6 +30,8 @@ from comparisons.schemas import (
 )
 from jobs.indexed_rows import encode_row_report
 from jobs.worker import publish_worker_result
+from topology.queue_settings import display_exchange_name, serialize_queue_setting
+from topology.schemas import QueueOverflowMode
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -36,19 +41,22 @@ if TYPE_CHECKING:
         BindingComparison,
         CaptureComparison,
         ComparisonEvidence,
+        ConfigurationValue,
         DeclarationComparison,
         PolicyId,
         PolicySelection,
         PolicySelectionComparison,
+        QueueSettingsComparison,
     )
     from rabbitmq_management_sdk.topology.comparison import RoutingContractOutcome
 
     from comparisons.schemas import ExpectationInput
     from definitions.staging import StagedCapture
     from jobs.results import ResultWriteSpec
+    from topology.schemas import QueueLimitSetting
 
 
-# SDK 0.7.0 uses a common analysis exception for these identity rejections.
+# The SDK uses a common analysis exception for these identity rejections.
 # Match only known identity outcomes and never relay SDK exception text.
 _MISSING_ID = "A cluster_id mapping is required when either capture lacks a cluster ID"
 _IDENTITY_ERRORS = {
@@ -199,6 +207,36 @@ def _selection_rows(change: PolicySelectionComparison) -> Iterator[PolicySelecti
             )
 
 
+def _setting_side(
+    name: QueueSettingName, setting: ConfigurationValue[int] | ConfigurationValue[str]
+) -> QueueLimitSetting[str]:
+    value = setting.value
+    exchange_name = name is QueueSettingName.DEAD_LETTER_EXCHANGE
+    display_value = None
+    if isinstance(value, int):
+        display_value = str(value)
+    elif value is not None:
+        if exchange_name:
+            display_value = display_exchange_name(value)
+        elif name is QueueSettingName.OVERFLOW and value in QueueOverflowMode:
+            display_value = value
+    return serialize_queue_setting(setting, display_value, exchange_name=exchange_name)
+
+
+def _queue_setting_rows(change: QueueSettingsComparison) -> Iterator[QueueSettingRow]:
+    for state in ("changed", "unavailable"):
+        rows = change.changed if state == "changed" else change.unavailable
+        for row in rows:
+            name = QueueSettingName(row.setting)
+            yield QueueSettingRow(
+                change=state,
+                queue=QueueIdentity(vhost=row.queue.vhost, name=row.queue.name),
+                setting=name,
+                before=_setting_side(name, row.before),
+                after=_setting_side(name, row.after),
+            )
+
+
 def _outcome(outcome: RoutingContractOutcome) -> RoutingOutcome:
     result = outcome.result
     return RoutingOutcome(
@@ -237,6 +275,7 @@ def _declaration_group[T: (str, NodeId, PolicyId)](
 def _encode(comparison: CaptureComparison, *, confirmed: bool) -> bytes:
     bindings = comparison.bindings
     selections = comparison.policy_selections
+    settings = comparison.effective_queue_settings
     groups = (
         _declaration_group(ComparisonCategory.VHOSTS, comparison.vhosts),
         _declaration_group(ComparisonCategory.QUEUES, comparison.queues),
@@ -261,6 +300,15 @@ def _encode(comparison: CaptureComparison, *, confirmed: bool) -> bytes:
                 selections.indeterminate,
             ),
             _selection_rows(selections),
+        ),
+        (
+            _category_summary(
+                ComparisonCategory.EFFECTIVE_QUEUE_SETTINGS,
+                len(settings.changed) + len(settings.unavailable),
+                settings.evidence,
+                settings.indeterminate,
+            ),
+            _queue_setting_rows(settings),
         ),
     )
     routing = None

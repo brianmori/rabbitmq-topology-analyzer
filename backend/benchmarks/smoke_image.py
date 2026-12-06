@@ -22,18 +22,47 @@ from uuid import uuid4
 import httpx2
 import rabbitmq_management_sdk
 
-_VERIFICATION = Path("/verification")
-_RESULTS = Path("/tmp/results")
-_TIMEOUT_SECONDS = 15
+# Production image expectations
+_APP_UID = 10001
+_APP_GID = 10001
+_ASGI_WORKERS = 1
+_APP_ROOT = Path("/app")
+_FRONTEND_ROOT = _APP_ROOT / "frontend"
+_PROCESS_CMDLINE = Path("/proc/1/cmdline")
+_APP_PACKAGE = "rabbitmq-topology-analyzer-backend"
+_SDK_PACKAGE = "rabbitmq-management-sdk"
+_EXCLUDED_TOOLS = ("uv", "hatchling", "pytest", "node", "pnpm")
+
+# Mounts and fixtures supplied by just image-smoke
+_VERIFICATION_ROOT = Path("/verification")
+_PROJECT_FILE = _VERIFICATION_ROOT / "pyproject.toml"
+_LOCK_FILE = _VERIFICATION_ROOT / "uv.lock"
+_DEFINITIONS_ROOT = _VERIFICATION_ROOT / "definitions"
+_STATIC_MANIFEST = _DEFINITIONS_ROOT / "manifest.json"
+_CYCLE_CAPTURE = _DEFINITIONS_ROOT / "cycle.definitions.json"
+_TEMP_ROOT = Path("/tmp")
+_RESULTS_ROOT = _TEMP_ROOT / "results"
+_UPLOAD_STAGING_GLOB = "rabbitmq-topology-*"
+
+# Smoke journey settings
+_BASE_URL = "http://127.0.0.1:8000"
+_REQUEST_TIMEOUT_SECONDS = 10
+_POLL_TIMEOUT_SECONDS = 15
+_POLL_INTERVAL_SECONDS = 0.05
+_UPLOADED_ANALYSIS_ID = "image-smoke"
+_STATIC_ANALYSIS_ID = "e2e-static-cycle"
+_OPERATIONS = ("scc", "cycle")
 
 
 def _verify_installation() -> None:
-    project = tomllib.loads((_VERIFICATION / "pyproject.toml").read_text())
-    lock = tomllib.loads((_VERIFICATION / "uv.lock").read_text())
-    assert "rabbitmq-management-sdk==0.7.0" in project["project"]["dependencies"]
-    assert version("rabbitmq-management-sdk") == "0.7.0"
-    assert "site-packages" in str(rabbitmq_management_sdk.__file__)
+    project = tomllib.loads(_PROJECT_FILE.read_text())
+    lock = tomllib.loads(_LOCK_FILE.read_text())
     locked = {package["name"]: package["version"] for package in lock["package"]}
+    sdk_version = locked[_SDK_PACKAGE]
+    sdk_pin = f"{_SDK_PACKAGE}=={sdk_version}"
+    assert sdk_pin in project["project"]["dependencies"], f"Expected project dependency {sdk_pin}"
+    assert version(_SDK_PACKAGE) == sdk_version, f"Expected installed dependency {sdk_pin}"
+    assert "site-packages" in str(rabbitmq_management_sdk.__file__)
     locked[project["project"]["name"]] = project["project"]["version"]
     for distribution in distributions():
         name = re.sub(r"[-_.]+", "-", distribution.metadata["Name"]).lower()
@@ -41,26 +70,26 @@ def _verify_installation() -> None:
         direct_url = distribution.read_text("direct_url.json")
         if direct_url:
             assert not json.loads(direct_url).get("dir_info", {}).get("editable", False)
-    for binary in ("uv", "hatchling", "pytest", "node", "pnpm"):
+    for binary in _EXCLUDED_TOOLS:
         assert shutil.which(binary) is None
-    assert (os.getuid(), os.getgid()) == (10001, 10001)
-    for root in (Path("/app"), _VERIFICATION / "definitions"):
+    assert (os.getuid(), os.getgid()) == (_APP_UID, _APP_GID)
+    for root in (_APP_ROOT, _DEFINITIONS_ROOT):
         try:
             (root / ".image-smoke-write").write_bytes(b"read-only probe")
         except OSError as error:
             assert error.errno == errno.EROFS, error
         else:
             raise AssertionError(f"Expected a read-only filesystem: {root}")
-    command = Path("/proc/1/cmdline").read_bytes().split(b"\0")
-    assert command[command.index(b"--workers") + 1] == b"1"
+    command = _PROCESS_CMDLINE.read_bytes().split(b"\0")
+    assert command[command.index(b"--workers") + 1] == str(_ASGI_WORKERS).encode("ascii")
     with TemporaryDirectory() as temporary:
         probe = Path(temporary) / "writable"
         probe.write_bytes(b"temporary storage is required")
-        assert probe.stat().st_uid == os.getuid()
+        assert probe.stat().st_uid == _APP_UID
 
 
 def _wait_until_ready(client: httpx2.Client) -> None:
-    deadline = time.monotonic() + _TIMEOUT_SECONDS
+    deadline = time.monotonic() + _POLL_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         try:
             response = client.get("/api/health/ready")
@@ -69,19 +98,19 @@ def _wait_until_ready(client: httpx2.Client) -> None:
                 return
         except httpx2.HTTPError:
             pass
-        time.sleep(0.05)
+        time.sleep(_POLL_INTERVAL_SECONDS)
     raise TimeoutError("The installed application did not become ready.")
 
 
 def _completed_run(client: httpx2.Client, route: str, revision: str) -> httpx2.Response:
-    deadline = time.monotonic() + _TIMEOUT_SECONDS
+    deadline = time.monotonic() + _POLL_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
         response = client.get(route, params={"snapshot_revision": revision})
         response.raise_for_status()
         if response.json()["status"] in {"succeeded", "failed", "cancelled"}:
             assert response.json()["status"] == "succeeded", response.text
             return response
-        time.sleep(0.05)
+        time.sleep(_POLL_INTERVAL_SECONDS)
     raise TimeoutError("The installed SDK worker did not complete.")
 
 
@@ -92,7 +121,7 @@ def _verify_catalogue(client: httpx2.Client, *, static: bool) -> None:
     assert catalogue["session"] == []
     expected_static_ids: list[str] = []
     if static:
-        manifest = json.loads((_VERIFICATION / "definitions" / "manifest.json").read_text())
+        manifest = json.loads(_STATIC_MANIFEST.read_text())
         expected_static_ids = sorted(entry["analysisId"] for entry in manifest["analyses"])
     actual_static_ids = [entry["analysisId"] for entry in catalogue["static"]]
     assert actual_static_ids == expected_static_ids, (actual_static_ids, expected_static_ids)
@@ -104,44 +133,46 @@ def _exercise_http(client: httpx2.Client, *, static: bool) -> None:
     frontend.raise_for_status()
     assert re.search(r'(?:src|href)="(/assets/[^"]+)"', frontend.text)
     # Verify lazy chunks and the ELK worker as well as the initial HTML assets.
-    for asset in Path("/app/frontend").rglob("*"):
+    for asset in _FRONTEND_ROOT.rglob("*"):
         if asset.is_file():
-            response = client.get(f"/{asset.relative_to('/app/frontend').as_posix()}")
+            response = client.get(f"/{asset.relative_to(_FRONTEND_ROOT).as_posix()}")
             response.raise_for_status()
             assert response.content == asset.read_bytes(), f"Incorrect UI asset: {asset}"
-    assert client.get("/openapi.json").json()["info"]["version"] == version(
-        "rabbitmq-topology-analyzer-backend"
-    )
+    assert client.get("/openapi.json").json()["info"]["version"] == version(_APP_PACKAGE)
     assert client.get("/api/auth/session").json()["authMode"] == "none"
     assert client.get("/api/access").json()["capabilities"]["manageUploads"] is True
     _verify_catalogue(client, static=static)
-    with (_VERIFICATION / "definitions" / "cycle.definitions.json").open("rb") as capture:
+    with _CYCLE_CAPTURE.open("rb") as capture:
         uploaded = client.post(
             "/api/definitions/upload",
-            data={"analysis_id": "image-smoke", "label": "Installed image smoke"},
+            data={"analysis_id": _UPLOADED_ANALYSIS_ID, "label": "Installed image smoke"},
             files={"definitions_file": ("capture.json", capture, "application/json")},
         )
     assert uploaded.status_code == httpx2.codes.CREATED, uploaded.text
     revision = uploaded.json()["analysis"]["snapshotRevision"]
     topology = client.get(
-        "/api/topology", params={"source": "session", "analysis_id": "image-smoke"}
+        "/api/topology", params={"source": "session", "analysis_id": _UPLOADED_ANALYSIS_ID}
     )
     topology.raise_for_status()
     assert topology.json()["nodes"] and topology.json()["edges"]
     if static:
         captured = client.get(
-            "/api/topology", params={"source": "static", "analysis_id": "e2e-static-cycle"}
+            "/api/topology", params={"source": "static", "analysis_id": _STATIC_ANALYSIS_ID}
         )
         captured.raise_for_status()
         assert topology.json()["nodes"] == captured.json()["nodes"]
         assert topology.json()["edges"] == captured.json()["edges"]
-    assert not list(Path("/tmp").glob("rabbitmq-topology-*")), "Upload staging was not removed."
+    assert not list(_TEMP_ROOT.glob(_UPLOAD_STAGING_GLOB)), "Upload staging was not removed."
 
     routes: list[str] = []
-    for operation in ("scc", "cycle"):
+    for operation in _OPERATIONS:
         started = client.post(
             f"/api/{operation}-runs",
-            json={"source": "session", "analysisId": "image-smoke", "snapshotRevision": revision},
+            json={
+                "source": "session",
+                "analysisId": _UPLOADED_ANALYSIS_ID,
+                "snapshotRevision": revision,
+            },
             headers={"Idempotency-Key": str(uuid4())},
         )
         assert started.status_code == httpx2.codes.ACCEPTED, started.text
@@ -154,9 +185,9 @@ def _exercise_http(client: httpx2.Client, *, static: bool) -> None:
             page = client.get(f"{route}/cycles", params={"snapshot_revision": revision, "limit": 1})
             page.raise_for_status()
             assert page.json()["total"] > 0
-        result = _RESULTS / f"{run_id}.json"
+        result = _RESULTS_ROOT / f"{run_id}.json"
         assert result.is_file() and result.stat().st_size > 0
-        assert result.stat().st_uid == os.getuid()
+        assert result.stat().st_uid == _APP_UID
         assert (
             client.get(
                 route,
@@ -166,15 +197,16 @@ def _exercise_http(client: httpx2.Client, *, static: bool) -> None:
             == httpx2.codes.NOT_FOUND
         )
         routes.append(route)
-    assert len(list(_RESULTS.iterdir())) == len(routes)
-    assert client.delete("/api/analyses/image-smoke").status_code == httpx2.codes.NO_CONTENT
+    assert len(list(_RESULTS_ROOT.iterdir())) == len(routes)
+    deleted = client.delete(f"/api/analyses/{_UPLOADED_ANALYSIS_ID}")
+    assert deleted.status_code == httpx2.codes.NO_CONTENT
     assert client.get("/api/analyses").json()["session"] == []
     for route in routes:
         assert (
             client.get(route, params={"snapshot_revision": revision}).status_code
             == httpx2.codes.NOT_FOUND
         )
-    assert not list(_RESULTS.iterdir()), "Deleted analysis left result files."
+    assert not list(_RESULTS_ROOT.iterdir()), "Deleted analysis left result files."
 
 
 def main() -> None:
@@ -184,9 +216,9 @@ def main() -> None:
     arguments = parser.parse_args()
     _verify_installation()
     with httpx2.Client(
-        base_url="http://127.0.0.1:8000",
+        base_url=_BASE_URL,
         headers={"X-Session-Token": str(uuid4())},
-        timeout=10,
+        timeout=_REQUEST_TIMEOUT_SECONDS,
         trust_env=False,
     ) as client:
         _wait_until_ready(client)
@@ -197,7 +229,7 @@ def main() -> None:
                 "imageSmoke": "passed",
                 "source": arguments.source,
                 "architecture": platform.machine(),
-                "sdkVersion": version("rabbitmq-management-sdk"),
+                "sdkVersion": version(_SDK_PACKAGE),
             }
         )
     )

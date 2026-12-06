@@ -1,0 +1,62 @@
+"""Project SDK queue configuration evidence for inventory and comparison."""
+
+import re
+from typing import TYPE_CHECKING
+
+from topology.schemas import QueueLimitEvidence, QueueLimitSetting, QueueOverflowMode
+
+if TYPE_CHECKING:
+    from rabbitmq_management_sdk.topology import ConfigurationEvidence, ConfigurationValue
+
+
+_CAPTURED_STREAM_AGE = re.compile(r"[0-9]{1,4300}[YMDhms]")
+_DEAD_LETTER_KEYS = frozenset(
+    {"dead-letter-exchange", "x-dead-letter-exchange", "dead_letter_exchange"}
+)
+
+
+def display_exchange_name(value: str) -> str | None:
+    """Expose a RabbitMQ exchange name while excluding URI-shaped text."""
+    return None if "://" in value else value
+
+
+def _evidence_value(item: ConfigurationEvidence, *, exchange_name: bool) -> str | None:
+    value = item.value
+    if isinstance(value, int):
+        return str(value)
+    if value is None:
+        return None
+    if exchange_name and item.key in _DEAD_LETTER_KEYS:
+        return display_exchange_name(value)
+    if item.key in {"max-age", "x-max-age"} and _CAPTURED_STREAM_AGE.fullmatch(value):
+        return value
+    if item.key in {"overflow", "x-overflow"} and value in QueueOverflowMode:
+        return value
+    return None
+
+
+def _setting_evidence(item: ConfigurationEvidence, *, exchange_name: bool) -> QueueLimitEvidence:
+    value = _evidence_value(item, exchange_name=exchange_name)
+    return QueueLimitEvidence(
+        source=item.source,
+        policy_name=item.policy_name,
+        value=value,
+        value_omitted=item.value is not None and value is None,
+    )
+
+
+def serialize_queue_setting[T: str](
+    setting: ConfigurationValue[int] | ConfigurationValue[str],
+    value: T | None,
+    *,
+    exchange_name: bool = False,
+) -> QueueLimitSetting[T]:
+    """Preserve SDK state and uncertainties with allowlisted scalar evidence."""
+    return QueueLimitSetting(
+        status=setting.status,
+        value=value,
+        evidence=tuple(
+            _setting_evidence(item, exchange_name=exchange_name) for item in setting.evidence
+        ),
+        uncertainties=setting.uncertainties,
+    )

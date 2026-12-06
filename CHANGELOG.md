@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Page effective queue setting changes in Compare captures. Review Before and
+  After values with captured evidence for TTL, expiry, length and byte limits,
+  overflow, stream retention, and the configured dead-letter exchange.
+  Incomplete comparisons are labeled separately from confirmed changes.
+
+### Changed
+
+- Use the published `rabbitmq-management-sdk` 0.8.0 release.
+
 ## [0.3.0] - 2026-12-03
 
 Compare captures before and after a RabbitMQ change, inspect the routing

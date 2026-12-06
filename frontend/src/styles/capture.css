@@ -388,8 +388,14 @@
 .comparison-page-controls p { margin: 0; }
 
 .comparison-changes { padding-left: 1.5rem; }
-.comparison-changes li { padding: 0.4rem; border-bottom: 1px solid var(--line); }
-.comparison-changes span { display: block; }
+.comparison-changes > li { padding: 0.4rem; border-bottom: 1px solid var(--line); }
+.comparison-changes > li > span { display: block; }
+
+.comparison-setting-values { margin: 0.4rem 0 0; }
+.comparison-setting-values dt { color: var(--muted); font-size: 0.85rem; }
+.comparison-setting-values dd { margin: 0; }
+.comparison-setting-values ul { margin: 0.2rem 0; padding-inline-start: 1.2rem; }
+.comparison-setting-values p { margin: 0.2rem 0 0; }
 
 @media (max-width: 780px) {
   .capture-form__grid,

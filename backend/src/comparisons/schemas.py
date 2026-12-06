@@ -18,6 +18,7 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolve
 
 from core.query import StrictQuery
 from core.schemas import CamelModel
+from topology.schemas import QueueLimitSetting  # noqa: TC001 - Pydantic resolves at runtime.
 
 
 class ComparisonCategory(StrEnum):
@@ -31,6 +32,20 @@ class ComparisonCategory(StrEnum):
     OPERATOR_POLICIES = "operator_policies"
     BINDINGS = "bindings"
     POLICY_SELECTIONS = "policy_selections"
+    EFFECTIVE_QUEUE_SETTINGS = "effective_queue_settings"
+
+
+class QueueSettingName(StrEnum):
+    """Allowlisted SDK setting names for shared queues."""
+
+    MESSAGE_TTL_MS = "message_ttl_ms"
+    QUEUE_EXPIRY_MS = "queue_expiry_ms"
+    MAX_LENGTH = "max_length"
+    MAX_LENGTH_BYTES = "max_length_bytes"
+    OVERFLOW = "overflow"
+    STREAM_MAX_AGE_MS = "stream_max_age_ms"
+    STREAM_MAX_LENGTH_BYTES = "stream_max_length_bytes"
+    DEAD_LETTER_EXCHANGE = "dead_letter_exchange"
 
 
 class QueueIdentity(CamelModel):
@@ -99,10 +114,24 @@ class PolicySelectionRow(CamelModel):
     after: SelectionObservation
 
 
+class QueueSettingRow(CamelModel):
+    """One effective setting difference or unresolved comparison for a shared queue."""
+
+    type: Literal["effective_queue_setting"] = "effective_queue_setting"
+    change: Literal["changed", "unavailable"]
+    queue: QueueIdentity
+    setting: QueueSettingName
+    before: QueueLimitSetting[str]
+    after: QueueLimitSetting[str]
+
+
+type ComparisonRow = DeclarationRow | BindingRow | PolicySelectionRow | QueueSettingRow
+
+
 class ReportRow(CamelModel):
     """One tagged row in the indexed result file."""
 
-    row: DeclarationRow | BindingRow | PolicySelectionRow = Field(discriminator="type")
+    row: ComparisonRow = Field(discriminator="type")
 
 
 class CategorySummary(CamelModel):
@@ -164,4 +193,4 @@ class ComparisonPage(CamelModel):
     offset: int
     limit: int
     total: int
-    items: tuple[DeclarationRow | BindingRow | PolicySelectionRow, ...]
+    items: tuple[ComparisonRow, ...]

@@ -1,4 +1,4 @@
-import type { RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind } from "./topology";
+import type { QueueLimitSetting, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind } from "./topology";
 
 export interface ComparisonExpectation {
   originVhost: string;
@@ -9,7 +9,10 @@ export interface ComparisonExpectation {
 }
 
 export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
-  | "regular_policies" | "operator_policies" | "bindings" | "policy_selections";
+  | "regular_policies" | "operator_policies" | "bindings" | "policy_selections" | "effective_queue_settings";
+
+export type EffectiveQueueSetting = "message_ttl_ms" | "queue_expiry_ms" | "max_length"
+  | "max_length_bytes" | "overflow" | "stream_max_age_ms" | "stream_max_length_bytes" | "dead_letter_exchange";
 
 export type ComparisonGap = "outside_shared_scope" | "definitions_not_captured" | "vhosts_not_captured"
   | "queues_not_captured" | "exchanges_not_captured" | "parameters_not_captured" | "policies_not_captured"
@@ -74,6 +77,14 @@ export type ComparisonRow =
     policyKind: "regular" | "operator";
     before: SelectionObservation;
     after: SelectionObservation;
+  }
+  | {
+    type: "effective_queue_setting";
+    change: "changed" | "unavailable";
+    queue: { vhost: string; name: string };
+    setting: EffectiveQueueSetting;
+    before: QueueLimitSetting;
+    after: QueueLimitSetting;
   };
 
 export interface ComparisonPage {
