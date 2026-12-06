@@ -72,6 +72,7 @@ class TopologyFindingKind(StrEnum):
     SHOVEL_UNRESOLVED_VHOST = "shovel_unresolved_vhost"
     SHOVEL_UNCONFIRMED_ENDPOINT = "shovel_unconfirmed_endpoint"
     CROSS_VHOST_SHOVEL = "cross_vhost_shovel"
+    REDUNDANT_TOPIC_BINDING = "redundant_topic_binding"
 
 
 type TopologyNodeFindingKind = Literal[
@@ -107,7 +108,17 @@ class TopologyNodeFinding(CamelModel):
     node_id: str
 
 
-type TopologyFinding = TopologyEdgeFinding | TopologyNodeFinding
+class RedundantTopicBindingFinding(CamelModel):
+    """The literal binding and its covering wildcard binding on the exact graph."""
+
+    kind: Literal[TopologyFindingKind.REDUNDANT_TOPIC_BINDING] = (
+        TopologyFindingKind.REDUNDANT_TOPIC_BINDING
+    )
+    literal_edge_id: str
+    wildcard_edge_id: str
+
+
+type TopologyFinding = TopologyEdgeFinding | TopologyNodeFinding | RedundantTopicBindingFinding
 
 
 class TopologyFindingsPage(CamelModel):

@@ -23,7 +23,7 @@ from core.state import (
 )
 from jobs.runtime import get_job_scheduler
 from main import app
-from topology.wire_ids import decode_node_wire_id, node_wire_id
+from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -609,6 +609,65 @@ def test_topology_findings_page_preserves_sdk_facts_and_exact_safe_graph_ids(
     assert archive.status_code == 200
     assert archive.json()["total"] == 2
     assert archive.json()["items"] == result["items"][-2:]
+
+
+@pytest.mark.parametrize("omitted_key", [None, "orders.created", "orders.#"])
+def test_redundant_topic_binding_findings_preserve_exact_pairs_and_argument_coverage(
+    tmp_path: Path, omitted_key: str | None
+) -> None:
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "frontend/e2e/fixtures/topic-bindings.definitions.json"
+    )
+    definitions = json.loads(fixture.read_text())
+    if omitted_key is not None:
+        binding = next(row for row in definitions["bindings"] if row["routing_key"] == omitted_key)
+        del binding["arguments"]
+    snapshot = _sdk_loaded_snapshot(tmp_path, definitions)
+    sdk_rows = ClusterAuditor.from_topology(snapshot.topology).redundant_topic_bindings()
+    wire_ids = TopologyWireIds.from_topology(snapshot.topology)
+    kind = "redundant_topic_binding"
+    expected = [
+        {
+            "kind": kind,
+            "literalEdgeId": wire_ids.edge_id(row.literal_binding),
+            "wildcardEdgeId": wire_ids.edge_id(row.wildcard_binding),
+        }
+        for row in sdk_rows
+    ]
+
+    with TestClient(app) as client:
+        replace_static_analyses({snapshot.analysis_id: snapshot})
+        source = {"source": "static", "analysis_id": snapshot.analysis_id}
+        graph = client.get("/api/topology", params=source).json()
+        query = {**source, "snapshot_revision": graph["snapshotRevision"], "kind": kind}
+        path = "/api/topology/findings"
+        response = client.get(path, params=query)
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        assert response.json()["items"] == expected
+        assert response.json()["total"] == (3 if omitted_key is None else 2)
+        first = client.get(path, params={**query, "vhost": "archive", "limit": 1}).json()
+        second = client.get(
+            path, params={**query, "vhost": "archive", "limit": 1, "offset": 1}
+        ).json()
+        assert first["total"] == second["total"] == 2
+        assert first["items"] == expected[:1] and second["items"] == expected[1:2]
+
+        edges = {edge["data"]["routingKey"]: edge["id"] for edge in graph["edges"]}
+        orders = client.get(path, params={**query, "vhost": "orders"}).json()
+        assert orders["items"] == (
+            []
+            if omitted_key
+            else [
+                {
+                    "kind": kind,
+                    "literalEdgeId": edges["orders.created"],
+                    "wildcardEdgeId": edges["orders.#"],
+                }
+            ]
+        )
+        assert edges["orders.created"] != edges["orders.#"]
+        assert "orders.updated" in edges
 
 
 def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(

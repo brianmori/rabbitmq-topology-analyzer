@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Find redundant topic bindings in Topology findings. Review the literal key
+  and its covering wildcard for the same exchange and destination, then open
+  either exact binding in Inspection.
 - Open Findings in Policy inventory to review declared dead-letter and alternate
   exchange targets, including missing or undetermined targets. Inspect potential
   priority ties with supported setting differences, eligible resource types, and
