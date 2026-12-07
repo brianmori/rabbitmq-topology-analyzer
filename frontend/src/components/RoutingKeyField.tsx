@@ -17,7 +17,7 @@ export function RoutingKeyField({ value, onChange }: {
         </select>
       </label>
       {value !== null && (
-        <div className="routing-field">
+        <div className="routing-field routing-key-input">
           <label htmlFor={inputId}>Routing key</label>
           <input id={inputId} type="text" value={value} aria-describedby={hintId}
             onChange={(event) => onChange(event.target.value)} />

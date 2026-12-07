@@ -268,12 +268,48 @@ test("a Basic viewer explores exchange routing coverage and reveals an exact exc
     await graphVhost.uncheck();
     await openResultsTab(page, "Exchange routing coverage");
     const panel = page.getByRole("tabpanel", { name: "Exchange routing coverage" });
+    const keyContext = panel.getByRole("combobox", { name: "Routing key context" });
     const search = panel.getByRole("searchbox", { name: "Search exchanges" });
     const run = panel.getByRole("button", { name: "Run exchange coverage" });
     const rows = panel.getByRole("list", { name: "Exchange routing evidence" }).locator(":scope > li");
+    expect((await keyContext.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width / 2);
 
     await run.click();
     await expect(panel.getByText("Unspecified", { exact: true })).toBeVisible();
+    await expect(rows.first()).toBeVisible();
+    const beforeSearch = await rows.count();
+    await search.focus();
+    const scrollBeforeSearch = await search.evaluate((input) => {
+      window.scrollTo(0, window.scrollY + input.getBoundingClientRect().top - 80);
+      return window.scrollY;
+    });
+    const exchangePages = "**/api/routing-runs/*/exchanges?*";
+    let releasePage: (() => void) | undefined;
+    const heldPage = new Promise<void>((resolve) => { releasePage = resolve; });
+    await page.route(exchangePages, async (route) => {
+      if (new URL(route.request().url()).searchParams.get("search") === "A") await heldPage;
+      await route.continue();
+    });
+    try {
+      const filtering = page.waitForRequest((request) => {
+        const url = new URL(request.url());
+        return url.pathname.endsWith("/exchanges") && url.searchParams.get("search") === "A";
+      });
+      await search.press("A");
+      await filtering;
+      await expect(search).toBeFocused();
+      expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(scrollBeforeSearch, 0);
+      await expect(rows).toHaveCount(beforeSearch);
+      await expect(panel.getByText("Updating exchange results… Showing the previous results.")).toBeVisible();
+    } finally {
+      releasePage?.();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+    await expect(panel.getByText(/^Exchanges \d+–\d+ of \d+$/)).toBeVisible();
+    const scrollAfterFirstLetter = await page.evaluate(() => window.scrollY);
+    await search.press("L");
+    expect(await page.evaluate(() => window.scrollY)).toBeCloseTo(scrollAfterFirstLetter, 0);
+    await expect(search).toHaveValue("AL");
     await search.fill("ALTERNATE-ENTRY");
     const alternate = rows.filter({ hasText: "alternate-entry" });
     await expect(alternate).toContainText("Undetermined");
@@ -281,7 +317,9 @@ test("a Basic viewer explores exchange routing coverage and reveals an exact exc
     await expect(alternate.getByText("None established")).toBeVisible();
     await expect(alternate.getByText(/The routing key was unspecified/)).toBeVisible();
 
-    await panel.getByLabel("Routing key context").selectOption("concrete");
+    await keyContext.selectOption("concrete");
+    const keyInput = panel.getByRole("textbox", { name: "Routing key", exact: true });
+    expect((await keyInput.boundingBox())!.width).toBeGreaterThan((await keyContext.boundingBox())!.width);
     await run.click();
     await expect(panel.getByText("Empty key", { exact: true })).toBeVisible();
     await expect(alternate).toContainText("Destination possible");
@@ -291,10 +329,31 @@ test("a Basic viewer explores exchange routing coverage and reveals an exact exc
 
     await search.fill("PUBL");
     await expect(rows).toHaveCount(2);
-    await panel.getByLabel("Result vhost").selectOption({ label: "other" });
-    await panel.getByLabel("Result status").selectOption("no_destination");
+    const vhost = panel.getByRole("combobox", { name: "Result vhost" });
+    await expect(vhost).toHaveValue("All vhosts");
+    await vhost.click();
+    await expect(panel.getByRole("listbox", { name: "Matching virtual hosts" }).getByRole("option"))
+      .toHaveText(["All vhosts"]);
+    await vhost.fill("OTH");
+    await expect(panel.getByRole("option", { name: "other", exact: true })).toBeVisible();
+    await expect(panel.getByRole("option", { name: "All vhosts", exact: true })).toBeVisible();
+    await expect(rows).toHaveCount(2);
+    await vhost.press("ArrowDown");
+    await vhost.press("Enter");
+    await expect(vhost).toHaveValue("other");
+    await expect(panel.getByText("Exchanges 1–1 of 1")).toBeVisible();
+    const status = panel.getByRole("combobox", { name: "Result status" });
+    const [searchBox, vhostBox, statusBox] = await Promise.all([
+      search.boundingBox(), vhost.boundingBox(), status.boundingBox(),
+    ]);
+    expect(statusBox!.width).toBeLessThan(searchBox!.width);
+    expect(vhostBox!.y).toBeCloseTo(searchBox!.y, 0);
+    expect(statusBox!.y).toBeCloseTo(searchBox!.y, 0);
+    expect(vhostBox!.x - (searchBox!.x + searchBox!.width)).toBeLessThanOrEqual(16);
+    expect(statusBox!.x - (vhostBox!.x + vhostBox!.width)).toBeLessThanOrEqual(16);
+    await status.selectOption("no_destination");
     await expect(panel.getByText("No exchanges match these filters.")).toBeVisible();
-    await panel.getByLabel("Result status").selectOption("destination_possible");
+    await status.selectOption("destination_possible");
     await expect(rows).toHaveCount(1);
     await expect(graphVhost).not.toBeChecked();
     await panel.getByRole("button", { name: "Reveal publish · vhost other", exact: true }).click();
@@ -305,6 +364,18 @@ test("a Basic viewer explores exchange routing coverage and reveals an exact exc
     await page.getByRole("tab", { name: "Exchange routing coverage" }).click();
     await expect(search).toHaveValue("PUBL");
     await expect(rows).toHaveCount(1);
+    await vhost.fill("no such host");
+    await panel.getByRole("option", { name: "All vhosts", exact: true }).click();
+    await expect(vhost).toHaveValue("All vhosts");
+    await expect(panel.getByText("Exchanges 1–2 of 2")).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const [contextBox, keyBox] = await Promise.all([keyContext.boundingBox(), keyInput.boundingBox()]);
+    expect(keyBox!.y).toBeGreaterThanOrEqual(contextBox!.y + contextBox!.height);
+    expect(keyBox!.x + keyBox!.width).toBeLessThanOrEqual(390);
+    await keyContext.focus();
+    await page.keyboard.press("Tab");
+    await expect(keyInput).toBeFocused();
   } finally {
     await context.close();
   }
@@ -617,6 +688,7 @@ test("a Basic viewer edits and recovers an ordered routing batch", async ({ brow
     const panel = await openRoutingCapture(page, "routing-fanout");
     const workflow = panel.getByLabel("Routing workflow");
     await expect(workflow).toHaveValue("single");
+    expect((await workflow.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width / 2);
     await workflow.selectOption("batch");
     const name = panel.getByRole("textbox", { name: "Check name" });
     const add = panel.getByRole("button", { name: "Add check" });

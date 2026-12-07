@@ -17,6 +17,8 @@ it("bounds virtual host suggestions and offers the case-insensitive exact match 
   render(<RoutingOriginPicker exchanges={[...exchanges, exact]} selected={undefined} onSelect={onSelect} />);
 
   const host = screen.getByRole("combobox", { name: "Origin virtual host" });
+  await user.click(host);
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   await user.type(host, "X");
   const options = within(screen.getByRole("listbox", { name: "Matching virtual hosts" })).getAllByRole("option");
   expect(options).toHaveLength(20);
@@ -26,7 +28,10 @@ it("bounds virtual host suggestions and offers the case-insensitive exact match 
   expect(screen.getByRole("combobox", { name: "Origin exchange" })).toBeDisabled();
   await user.keyboard("{ArrowDown}{Enter}");
   expect(host).toHaveValue("x");
-  await user.type(screen.getByRole("combobox", { name: "Origin exchange" }), "events");
+  const origin = screen.getByRole("combobox", { name: "Origin exchange" });
+  await user.click(origin);
+  expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  await user.type(origin, "events");
   await user.click(screen.getByRole("option", { name: exact.data.name }));
   expect(onSelect).toHaveBeenLastCalledWith(exact.id);
 });

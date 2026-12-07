@@ -1795,6 +1795,10 @@ for (const width of [320, 390, 780, 781, 800, 820, 900, 1024, 1440]) {
     const component = page.getByRole("checkbox", { name: /Cyclic component 1/ });
     await expect(component).toBeVisible();
     await openResultsTab(page, "Cycles");
+    const mode = page.getByRole("combobox", { name: "Cycle search mode" });
+    const limit = page.getByRole("spinbutton", { name: "Single-vhost cycle limit" });
+    expect((await mode.boundingBox())!.width).toBeLessThan(240);
+    expect((await limit.boundingBox())!.width).toBeLessThanOrEqual(160);
     await page.getByRole("button", { name: "Run structural cycles" }).click();
     const cycle = page.getByRole("button", { name: /Cycle 2 / });
     await expect(cycle).toBeVisible();
@@ -1804,6 +1808,9 @@ for (const width of [320, 390, 780, 781, 800, 820, 900, 1024, 1440]) {
     const sort = page.getByRole("combobox", { name: "Sort summaries" });
     const minimum = page.getByRole("spinbutton", { name: "Minimum length" });
     const maximum = page.getByRole("spinbutton", { name: "Maximum length" });
+    expect((await sort.boundingBox())!.width).toBeLessThan(240);
+    expect((await minimum.boundingBox())!.width).toBeLessThanOrEqual(160);
+    expect((await maximum.boundingBox())!.width).toBeLessThanOrEqual(160);
     const next = page.getByRole("button", { name: "Next", exact: true });
     for (const control of [sort, minimum, maximum, next, cycle]) {
       await control.scrollIntoViewIfNeeded();

@@ -103,7 +103,7 @@ export function DeclarationCompatibility({
   const rowLabel = queues ? "Queues" : "Bindings";
   return (
     <section className="routing-evidence" aria-label="Declaration compatibility report">
-      <label className="routing-field compatibility-rule-picker">
+      <label className="routing-field">
         Compatibility rule
         <select disabled={computeRunActive} value={rule} onChange={(event) => {
           const next = event.target.value as DeclarationCompatibilityRule;

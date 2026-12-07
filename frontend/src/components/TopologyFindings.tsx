@@ -12,6 +12,7 @@ import type {
   TopologyResponse,
 } from "../types/topology";
 import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
+import { VhostFilterPicker } from "./VhostFilterPicker";
 import { relationshipEndpointDescription } from "./details";
 
 const FINDING_LABELS: Record<TopologyFindingKind, string> = {
@@ -72,7 +73,6 @@ export function TopologyFindings({
     const controller = new AbortController();
     request.current = controller;
     onPendingChange(true);
-    if (next.kind !== filters.kind || next.vhost !== filters.vhost) setPage(null);
     setFilters(next);
     setError(null);
     setLoading(true);
@@ -105,7 +105,7 @@ export function TopologyFindings({
 
   return (
     <section className="routing-evidence" aria-label="Captured topology findings">
-      <div className="routing-fields">
+      <div className="report-filters">
         <label className="routing-field">
           Finding category
           <select disabled={computeRunActive} value={filters.kind ?? ""} onChange={(event) =>
@@ -114,20 +114,15 @@ export function TopologyFindings({
             {Object.entries(FINDING_LABELS).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
           </select>
         </label>
-        <label className="routing-field">
-          Finding vhost
-          <select disabled={computeRunActive} value={filters.vhost === null ? "" : String(vhosts.indexOf(filters.vhost))}
-            onChange={(event) => changeFilters({ ...filters, offset: 0,
-              vhost: event.target.value === "" ? null : vhosts[Number(event.target.value)],
-            })}>
-            <option value="">All vhosts</option>
-            {vhosts.map((vhost, index) => <option key={vhost} value={index}>{vhost || "(empty vhost)"}</option>)}
-          </select>
-        </label>
+        <VhostFilterPicker label="Finding vhost" vhosts={vhosts} value={filters.vhost} busy={computeRunActive}
+          onSelect={(vhost) => {
+            if (vhost !== filters.vhost) changeFilters({ ...filters, vhost, offset: 0 });
+          }} />
       </div>
       <p ref={statusRef} role="status" tabIndex={-1}
         className={error ? "report-status result-warning" : "report-status"}>
-        {loading || opening ? (opening && computeRunActive ? REPORT_WAIT_MESSAGE : "Loading topology findings…") : (error ?? (page && (
+        {loading || opening ? (opening && computeRunActive ? REPORT_WAIT_MESSAGE
+          : page?.items.length ? "Updating topology findings… Showing the previous results." : "Loading topology findings…") : (error ?? (page && (
           page.total === 0 ? "No findings match these filters."
             : `Findings ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`
         )))}
@@ -140,7 +135,7 @@ export function TopologyFindings({
           Retry loading findings
         </button>
       </div>}
-      {page && !loading && !error && page.items.length > 0 && (
+      {page && !error && page.items.length > 0 && (
         <ul className="routing-coverage-list" aria-label="Topology findings">
           {page.items.map((finding) => {
             if (finding.kind === "dangling_edge") {
@@ -187,7 +182,7 @@ export function TopologyFindings({
           })}
         </ul>
       )}
-      {page && page.total > page.limit && (
+      {page && !error && page.total > page.limit && (
         <div className="trace-membership__pages" aria-label="Findings pages" role="group">
           <button type="button" className="secondary-button" aria-disabled={computeRunActive || page.offset === 0}
             onClick={() => {

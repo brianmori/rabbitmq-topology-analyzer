@@ -540,6 +540,8 @@
 
 .comparison-fields select,
 .comparison-category select {
+  justify-self: start;
+  min-width: 0;
   max-width: 100%;
   min-height: 38px;
   padding: 0.45rem 0.55rem;

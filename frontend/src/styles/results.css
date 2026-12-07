@@ -94,11 +94,6 @@
   gap: 0.7rem;
 }
 
-.compatibility-rule-picker {
-  justify-self: start;
-  max-inline-size: 100%;
-}
-
 .compatibility-rule-note {
   display: grid;
   min-width: 0;
@@ -361,12 +356,32 @@
   align-items: center;
 }
 
-.cycle-filter-grid,
 .routing-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
   gap: 0.5rem;
 }
+
+.cycle-filter-grid,
+.routing-key-fields,
+.report-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 0.5rem 0.75rem;
+}
+
+.cycle-filter-grid label,
+.routing-key-fields > .routing-field,
+.report-filters > .routing-field {
+  max-inline-size: 100%;
+}
+
+.report-filters > :has(input[type="search"]) { inline-size: min(100%, 16rem); }
+.report-filters > :has(.searchable-picker) { inline-size: min(100%, 18rem); }
+
+.routing-key-input { inline-size: min(100%, 24rem); }
+.cycle-filter-grid input { inline-size: min(100%, 9rem); }
 
 .cycle-filter-grid label,
 .routing-field {
@@ -391,6 +406,12 @@
   border-radius: 4px;
 }
 
+.cycle-filter-grid select,
+.routing-field select {
+  justify-self: start;
+  max-inline-size: 100%;
+}
+
 .routing-fields { align-items: start; }
 
 .routing-field select,
@@ -398,7 +419,8 @@
   block-size: 2.125rem;
 }
 
-.routing-field input:disabled {
+.routing-field input:disabled,
+.routing-field input[readonly] {
   background: var(--surface-subtle);
   cursor: not-allowed;
 }
@@ -409,10 +431,10 @@
   font-weight: 400;
 }
 
-.routing-origin-combobox { position: relative; }
-.routing-origin-combobox > input { inline-size: 100%; }
+.searchable-picker { position: relative; }
+.searchable-picker > input { inline-size: 100%; }
 
-.routing-origin-popup {
+.searchable-picker-popup {
   position: absolute;
   z-index: 2;
   inset: calc(100% + 0.25rem) 0 auto;
@@ -424,7 +446,7 @@
   box-shadow: 0 4px 12px rgb(24 37 44 / 14%);
 }
 
-.routing-origin-popup ul {
+.searchable-picker-popup ul {
   max-block-size: min(14rem, 40vh);
   margin: 0;
   padding: 0;
@@ -432,20 +454,20 @@
   list-style: none;
 }
 
-.routing-origin-popup li {
+.searchable-picker-popup li {
   padding: 0.4rem 0.55rem;
   overflow-wrap: anywhere;
   font-weight: 400;
   cursor: pointer;
 }
 
-.routing-origin-popup li:hover,
-.routing-origin-popup li[aria-selected="true"] {
+.searchable-picker-popup li:hover,
+.searchable-picker-popup li[aria-selected="true"] {
   color: #fff;
   background: var(--brand);
 }
 
-.routing-origin-popup p {
+.searchable-picker-popup p {
   margin: 0;
   padding: 0.35rem 0.55rem;
   color: var(--muted);

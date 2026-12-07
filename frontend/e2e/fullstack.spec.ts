@@ -600,14 +600,19 @@ test("searches queue limits and shows the evidence available in each capture", a
   await queues.uncheck();
   await openResultsTab(page, "Queue limits and stream retention");
   const panel = page.getByRole("tabpanel", { name: "Queue limits and stream retention" });
-  const vhost = panel.getByRole("searchbox", { name: "Vhost" });
-  const name = panel.getByRole("searchbox", { name: "Queue name" });
+  const vhost = panel.getByRole("searchbox", { name: "Virtual Host", exact: true });
+  const name = panel.getByRole("searchbox", { name: "Queue name", exact: true });
   const rows = panel.getByRole("list", { name: "Captured queue limits" }).locator(":scope > li");
   function row(queue: string, host: string) {
     return rows.filter({ has: page.getByText(`Limits and evidence for ${queue} · vhost ${host}`, { exact: true }) });
   }
 
   await expect(panel.getByRole("status")).toHaveText("Queues 1–5 of 5");
+  const [hostBox, nameBox] = await Promise.all([vhost.boundingBox(), name.boundingBox()]);
+  expect(hostBox!.width).toBeLessThanOrEqual(280);
+  expect(nameBox!.width).toBeCloseTo(hostBox!.width, 0);
+  expect(nameBox!.y).toBeCloseTo(hostBox!.y, 0);
+  expect(nameBox!.x - hostBox!.x - hostBox!.width).toBeLessThanOrEqual(16);
   await vhost.fill("PAY");
   await name.fill("EVENTS");
   await name.press("Enter");
@@ -648,6 +653,14 @@ test("searches queue limits and shows the evidence available in each capture", a
   await expect(classic.getByText("Selected policy missing from the capture").first()).toBeVisible();
   await stream.locator("summary").click();
   await expect(stream.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [narrowHost, narrowName] = await Promise.all([vhost.boundingBox(), name.boundingBox()]);
+  expect(narrowName!.y).toBeGreaterThanOrEqual(narrowHost!.y + narrowHost!.height);
+  for (const field of [narrowHost!, narrowName!]) {
+    expect(field.x).toBeGreaterThanOrEqual(0);
+    expect(field.x + field.width).toBeLessThanOrEqual(390);
+  }
 });
 
 test("inspects policy declarations and broker selections independently", async ({ page }) => {
@@ -1109,7 +1122,15 @@ test("navigates topology findings to exact parallel edges and shows shovel evide
   await expect(panel.getByText("The default exchange can still route messages to this queue by name.")).toBeVisible();
 
   const category = panel.getByRole("combobox", { name: "Finding category" });
+  expect((await category.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width * 0.4);
+  const vhost = panel.getByRole("combobox", { name: "Finding vhost" });
+  const [categoryBox, vhostBox] = await Promise.all([category.boundingBox(), vhost.boundingBox()]);
+  expect(vhostBox!.y).toBeCloseTo(categoryBox!.y, 0);
+  expect(vhostBox!.x).toBeGreaterThan(categoryBox!.x + categoryBox!.width);
+  expect(vhostBox!.x - (categoryBox!.x + categoryBox!.width)).toBeLessThanOrEqual(16);
+  expect(vhostBox!.width).toBeLessThanOrEqual(320);
   await category.selectOption("shovel_unresolved_vhost");
+  await expect(panel.getByRole("status").filter({ hasText: /^Findings / })).toBeVisible();
   await expect(panel.getByText("Source vhost orders · locality unconfirmed. Destination vhost unresolved · locality unconfirmed.")).toBeVisible();
   await category.selectOption("dangling_edge");
   const list = panel.getByRole("list", { name: "Topology findings" });
@@ -1141,8 +1162,23 @@ test("reveals and inspects both redundant topic bindings from topology findings"
   await layoutReady(page);
   await openResultsTab(page, "Topology findings");
   const panel = page.getByRole("tabpanel", { name: "Topology findings" });
-  await panel.getByLabel("Finding category").selectOption({ label: "Redundant topic binding" });
-  await panel.getByLabel("Finding vhost").selectOption({ label: "orders" });
+  const category = panel.getByRole("combobox", { name: "Finding category" });
+  await category.selectOption({ label: "Redundant topic binding" });
+  const vhost = panel.getByRole("combobox", { name: "Finding vhost" });
+  await expect(vhost).toBeEditable();
+  await vhost.click();
+  await expect(panel.getByRole("listbox", { name: "Matching virtual hosts" }).getByRole("option"))
+    .toHaveText(["All vhosts"]);
+  await vhost.fill("ORD");
+  await expect(panel.getByRole("option", { name: "All vhosts", exact: true })).toBeVisible();
+  const vhostPage = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology/findings") &&
+    new URL(response.url()).searchParams.get("vhost") === "orders");
+  await vhost.press("ArrowDown");
+  await vhost.press("Enter");
+  expect((await vhostPage).status()).toBe(200);
+  await expect(panel.getByText("Findings 1–1 of 1")).toBeVisible();
+  await expect(vhost).toBeFocused();
+  await expect(vhost).toHaveValue("orders");
   const list = panel.getByRole("list", { name: "Topology findings" });
   await expect(list.getByRole("listitem")).toHaveCount(1);
   await expect(list).toContainText("Topic exchange order-events in vhost orders → queue order-worker in vhost orders");
@@ -1159,6 +1195,18 @@ test("reveals and inspects both redundant topic bindings from topology findings"
     await expect(queues).toBeChecked();
     await page.getByRole("tab", { name: "Topology findings", exact: true }).click();
   }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await vhost.fill("ORD");
+  const matches = panel.getByRole("listbox", { name: "Matching virtual hosts" });
+  await expect(matches.getByRole("option", { name: "orders", exact: true })).toBeVisible();
+  const [categoryBox, fieldBox, popupBox] = await Promise.all([
+    category.boundingBox(), vhost.boundingBox(), matches.boundingBox(),
+  ]);
+  expect(fieldBox!.y).toBeGreaterThanOrEqual(categoryBox!.y + categoryBox!.height);
+  expect(popupBox!.x).toBeGreaterThanOrEqual(fieldBox!.x);
+  expect(popupBox!.x + popupBox!.width).toBeLessThanOrEqual(fieldBox!.x + fieldBox!.width);
+  expect(fieldBox!.x + fieldBox!.width).toBeLessThanOrEqual(390);
 });
 
 test("downloads the full SDK topology even when graph filters hide every resource", async ({ page }, testInfo) => {
