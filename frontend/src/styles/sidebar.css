@@ -1,4 +1,4 @@
-/* Exploration filters, operation controls, and the topology legend. */
+/* Exploration filters and the topology legend. */
 
 .operations-sidebar {
   position: relative;
@@ -91,8 +91,7 @@
   font-weight: 700;
 }
 
-.sidebar-section input[type="search"],
-.sidebar-section input[type="number"] {
+.sidebar-section input[type="search"] {
   width: 100%;
   min-height: 38px;
   padding: 0.45rem 0.6rem;
@@ -106,32 +105,6 @@
   display: flex;
   gap: 0.7rem;
   margin: -0.2rem 0 0.45rem;
-}
-
-.operation-controls {
-  display: grid;
-  gap: 0.4rem;
-  margin-top: 0.75rem;
-}
-
-.operation-controls button {
-  color: #52636a;
-  font-size: 0.76rem;
-  text-align: left;
-  background: #edf2f3;
-  border: 1px solid var(--line);
-}
-
-.operation-controls button:first-child:not(:disabled) {
-  color: #fff;
-  background: var(--brand);
-  border-color: var(--brand);
-}
-
-.operation-controls .secondary-button {
-  color: #744025;
-  background: #fff8f2;
-  border-color: #c79a80;
 }
 
 .legend ul {

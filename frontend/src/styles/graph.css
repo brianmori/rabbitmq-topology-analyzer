@@ -4,45 +4,6 @@
   min-width: 0;
 }
 
-.graph-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  padding: 0.5rem;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 0 8px 0 0;
-}
-
-.graph-toolbar button {
-  min-width: 0;
-  max-width: 100%;
-  padding: 0.4rem 0.55rem;
-  overflow-wrap: anywhere;
-  color: var(--brand);
-  background: #eef3f4;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  font-size: 0.74rem;
-}
-
-.graph-toolbar .graph-toolbar__selection {
-  color: #fff;
-  font-weight: 700;
-  background: var(--brand);
-  border-color: var(--brand);
-}
-
-.graph-toolbar .graph-toolbar__selection:hover {
-  background: var(--brand-strong);
-}
-
-.graph-keyboard-hint {
-  align-self: center;
-  color: var(--muted);
-  font-size: 0.65rem;
-}
-
 .graph-mode {
   display: flex;
   flex-wrap: wrap;
@@ -52,8 +13,17 @@
   color: var(--brand);
   background: #eef3f4;
   border: 1px solid var(--line);
+  border-radius: 0 8px 0 0;
   font-size: 0.72rem;
   overflow-wrap: anywhere;
+}
+
+.graph-selection-details {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-inline-start: auto;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 
 .graph-mode p { flex-basis: 100%; margin: 0; }

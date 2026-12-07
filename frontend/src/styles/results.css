@@ -94,6 +94,11 @@
   gap: 0.7rem;
 }
 
+.compatibility-rule-picker {
+  justify-self: start;
+  max-inline-size: 100%;
+}
+
 .compatibility-rule-note {
   display: grid;
   min-width: 0;
@@ -520,10 +525,24 @@
   margin-top: 0.35rem;
 }
 
+.scc-heading,
+.scc-run-actions,
 .cycle-detail-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem 0.75rem;
+}
+
+.scc-heading,
+.scc-run-actions {
+  align-items: center;
+}
+
+.scc-heading h3 { margin: 0; }
+
+.scc-summary {
+  max-inline-size: 80ch;
+  margin: 0.55rem 0 0;
 }
 
 .result-heading-row {

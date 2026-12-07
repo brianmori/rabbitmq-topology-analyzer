@@ -1,3 +1,4 @@
+import { openResultsTab } from "../results-support.js";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   basicOrigin,
@@ -71,7 +72,7 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
         ).toBe(403);
         await expect(page.getByRole("button", { name: "Run cyclic components" })).toHaveCount(0);
         await expect(page.getByRole("button", { name: "Run structural cycles" })).toHaveCount(0);
-        await expect(page.getByRole("button", { name: "Check a routing expectation" })).toHaveCount(0);
+        await expect(page.getByRole("tab", { name: "Routing expectation" })).toHaveCount(0);
         await expect(page.getByRole("tab", { name: "Exchange routing coverage" })).toHaveCount(0);
         for (const operation of ["scc-runs", "cycle-runs", "routing-runs", "routing-runs/batch", "routing-runs/coverage", "policy-check-runs"]) {
           const denied = await context.request.post(`${basicOrigin}/api/${operation}`, {
@@ -131,7 +132,7 @@ for (const profile of ["viewer", "analyst", "no-role"] satisfies Profile[]) {
 
 async function openRoutingCapture(page: Page, capture: string) {
   await page.getByRole("combobox", { name: "Capture" }).selectOption(`static:${capture}`);
-  await page.getByRole("button", { name: "Check a routing expectation" }).click();
+  await openResultsTab(page, "Routing expectation");
   const panel = page.getByRole("tabpanel", { name: "Routing expectation" });
   await expect(panel).toBeVisible();
   return panel;
@@ -144,7 +145,7 @@ test("a Basic viewer inspects policy shadowing and catch-all coverage on a share
     await page.goto(basicOrigin);
     await readyGraph(page);
     await page.getByRole("combobox", { name: "Capture", exact: true }).selectOption("static:policy-findings");
-    await page.getByRole("button", { name: "Open policy inventory" }).press("Enter");
+    await openResultsTab(page, "Policy inventory");
     const panel = page.getByRole("tabpanel", { name: "Policy inventory" });
     await panel.getByRole("button", { name: "Findings", exact: true }).press("Enter");
     const findings = panel.getByRole("region", { name: "Policy findings" });
@@ -265,7 +266,7 @@ test("a Basic viewer explores exchange routing coverage and reveals an exact exc
     await page.getByRole("combobox", { name: "Capture" }).selectOption("static:routing-fanout");
     const graphVhost = page.getByRole("checkbox", { name: "other", exact: true });
     await graphVhost.uncheck();
-    await page.getByRole("button", { name: "Explore exchange routing coverage" }).click();
+    await openResultsTab(page, "Exchange routing coverage");
     const panel = page.getByRole("tabpanel", { name: "Exchange routing coverage" });
     const search = panel.getByRole("searchbox", { name: "Search exchanges" });
     const run = panel.getByRole("button", { name: "Run exchange coverage" });

@@ -40,7 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Choose reports from Topology analysis below the graph. Run cyclic components
+  beside the report heading and choose RabbitMQ 4.3 compatibility rules from a
+  compact selector.
 - Use the published `rabbitmq-management-sdk` 0.8.0 release.
+
+### Fixed
+
+- Keep permission patterns and wildcard labels readable without overlapping
+  adjacent grant rows in Users and permissions.
 
 ## [0.3.0] - 2026-12-03
 

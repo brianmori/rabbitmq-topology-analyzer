@@ -13,6 +13,7 @@ interface CycleResultsProps {
   mode: CycleSearchMode;
   search: {
     busy: boolean;
+    active: boolean;
     limit: string;
     limitError: string | null;
     unbounded: boolean;
@@ -88,6 +89,8 @@ export function CycleResults({
   const edgeById = new Map(edges.map((edge) => [edge.id, edge]));
   const result = completedRun?.result;
   const candidateMode = mode === "message_loop_candidates";
+  const startLabel = candidateMode ? "Search cycles" : "Run structural cycles";
+  const activeLabel = candidateMode ? "Message-loop candidate search running…" : "Structural cycles running…";
   const currentEnd = page ? Math.min(page.offset + page.items.length, page.total) : 0;
   return (
     <section className="cycle-results" aria-labelledby="cycle-results-heading">
@@ -153,8 +156,8 @@ export function CycleResults({
           )}
           {search.limitError && <p className="field-error" role="alert">{search.limitError}</p>}
           <div className="cycle-detail-actions">
-            <button type="submit" className="primary-button" disabled={search.busy || search.limitError !== null}>
-              Search cycles
+            <button type="submit" className="primary-button" aria-disabled={search.busy || search.limitError !== null}>
+              {search.active ? activeLabel : startLabel}
             </button>
             {search.onCancel && (
               <button type="button" className="text-button" disabled={search.cancelling} onClick={search.onCancel}>
@@ -169,9 +172,6 @@ export function CycleResults({
       )}
       <p className="operation-status">{runStatusText}</p>
 
-      {search && !candidateMode && !completedRun && !runStatusText && (
-        <p className="result-empty">Choose Run structural cycles in Operations to see results here.</p>
-      )}
       {result && (
         <>
           {result.truncated && (

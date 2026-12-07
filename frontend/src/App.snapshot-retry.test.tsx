@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { selectResultsTab } from "./test/results";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -125,6 +126,7 @@ describe("retrying a changed snapshot in App", () => {
       expect(sessionStorage.getItem(ACTIVE_SCC_RUN_STORAGE_KEY)).toBeNull();
       expect(sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY)).toBeNull();
       expect(reads(topologyUrl(decoy))).toBe(0);
+      selectResultsTab("Cycles");
       expect(screen.getByRole("button", { name: "Run structural cycles" })).toBeEnabled();
       await user.click(screen.getByRole("checkbox", { name: "Hide default exchanges" }));
       await user.click(screen.getByRole("button", { name: "Reset layout" }));

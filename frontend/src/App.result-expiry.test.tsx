@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { selectResultsTab } from "./test/results";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -129,9 +130,11 @@ describe("expired operation results in App", () => {
     const expiredPageReads = boundUnavailableReads(fetchMock, pageUrl(expiredRun.runId));
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     const component = await screen.findByRole("checkbox", { name: /Cyclic component 1/ });
     await user.click(component);
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await waitFor(() =>
       expect(fetchMock.mock.calls.filter(([url]) => url === "/api/analyses")).toHaveLength(2),
@@ -154,6 +157,7 @@ describe("expired operation results in App", () => {
     expect(fetchMock.mock.calls.filter(([url]) => url === topologyUrl)).toHaveLength(1);
 
     routes["/api/cycle-runs"] = { body: freshRun };
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     expect(
       await within(screen.getByRole("region", { name: "Structural cycles" })).findByRole("button", {
@@ -173,9 +177,11 @@ describe("expired operation results in App", () => {
     routes[detailUrl(0)] = notFound;
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     const component = await screen.findByRole("checkbox", { name: /Cyclic component 1/ });
     await user.click(component);
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
     await screen.findByRole("article", { name: "Cycle 2 path" });
@@ -241,10 +247,12 @@ describe("expired operation results in App", () => {
         );
       render(<App />);
       await screen.findByLabelText("RabbitMQ topology graph");
-      if (!recovering)
+      if (!recovering) {
+        selectResultsTab("Cycles");
         await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
+      }
       if (phase === "cancel")
-        await user.click(await screen.findByRole("button", { name: "Cancel analysis" }));
+        await user.click(await screen.findByRole("button", { name: "Cancel cycle search" }));
       await waitFor(() =>
         expect(screen.getByLabelText("Structural-cycle operation status")).toHaveTextContent(
           "no longer available",
@@ -253,11 +261,12 @@ describe("expired operation results in App", () => {
       await act(async () => {});
       expect(reads()).toBe(1);
       expect(sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY)).toBeNull();
-      expect(screen.queryByRole("button", { name: "Cancel analysis" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Cancel cycle search" })).not.toBeInTheDocument();
       expect(screen.getByRole("combobox", { name: "Capture" })).toBeEnabled();
       expect(screen.getByRole("button", { name: "Run structural cycles" })).toBeEnabled();
 
       routes["/api/cycle-runs"] = { body: freshRun };
+      selectResultsTab("Cycles");
       await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
       expect(await screen.findByRole("button", { name: /Cycle 2/ })).toBeVisible();
       expect(reads()).toBe(1);
@@ -276,8 +285,10 @@ describe("expired operation results in App", () => {
     routes[sccUrl] = { body: succeededSccRunFixture };
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await screen.findByRole("button", { name: /Cycle 1/ });
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     await screen.findByRole("button", { name: "Cancel analysis" });
     const sccRecovery = sessionStorage.getItem(ACTIVE_SCC_RUN_STORAGE_KEY);
@@ -309,6 +320,7 @@ describe("expired operation results in App", () => {
     );
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
     await user.selectOptions(
@@ -351,8 +363,10 @@ describe("expired operation results in App", () => {
     });
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await screen.findByRole("button", { name: /Cycle 1/ });
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     await user.click(screen.getByRole("tab", { name: "Cycles" }));
     await user.click(screen.getByRole("button", { name: /Cycle 1/ }));
@@ -368,7 +382,9 @@ describe("expired operation results in App", () => {
       await catalogue.promise;
     });
     expect(catalogueReads).toBe(2);
+    selectResultsTab("Components");
     expect(screen.getByRole("button", { name: "Run cyclic components" })).toBeEnabled();
+    selectResultsTab("Cycles");
     expect(screen.getByRole("button", { name: "Run structural cycles" })).toBeEnabled();
     expect(fetchMock.mock.calls.filter(([url]) => url === topologyUrl)).toHaveLength(1);
   });
@@ -390,6 +406,7 @@ describe("expired operation results in App", () => {
       routes[topologyUrl] = {
         body: { ...topologyFixture, snapshotRevision: revised.snapshotRevision },
       };
+      selectResultsTab("Cycles");
       await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
 
       if (state === "missing") {
@@ -401,6 +418,7 @@ describe("expired operation results in App", () => {
         );
         expect(await screen.findByLabelText("RabbitMQ topology graph")).toBeVisible();
         expect(screen.queryByRole("combobox", { name: "Sort summaries" })).not.toBeInTheDocument();
+        selectResultsTab("Cycles");
         expect(screen.getByRole("button", { name: "Run structural cycles" })).toBeEnabled();
       }
       expect(sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY)).toBeNull();
@@ -422,6 +440,7 @@ describe("expired operation results in App", () => {
         error: { code: "service_unavailable", message: "Temporarily unavailable.", issues: [] },
       },
     };
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await waitFor(() =>
       expect(screen.getByLabelText("Structural-cycle operation status")).toHaveTextContent(
@@ -431,6 +450,7 @@ describe("expired operation results in App", () => {
     await act(async () => {});
     expect(screen.getByLabelText("RabbitMQ topology graph")).toBeVisible();
     routes["/api/cycle-runs"] = { body: freshRun };
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     expect(await screen.findByRole("button", { name: /Cycle 2/ })).toBeVisible();
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/analyses")).toHaveLength(2);
@@ -452,6 +472,7 @@ describe("expired operation results in App", () => {
     );
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await act(async () => {
       fireEvent.change(screen.getByRole("combobox", { name: "Capture" }), {
@@ -484,6 +505,7 @@ describe("expired operation results in App", () => {
       );
       render(<App />);
       await screen.findByLabelText("RabbitMQ topology graph");
+      selectResultsTab("Cycles");
       await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
       if (resource === "detail")
         await user.click(await screen.findByRole("button", { name: /Cycle 1/ }));
@@ -535,6 +557,7 @@ describe("expired operation results in App", () => {
       });
       render(<App />);
       await screen.findByLabelText("RabbitMQ topology graph");
+      selectResultsTab("Cycles");
       await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
       await waitFor(() => expect(catalogueReads).toBe(2));
       if (boundary === "selection") {

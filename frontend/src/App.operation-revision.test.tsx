@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { selectResultsTab } from "./test/results";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -53,6 +54,7 @@ const operations = ["scc", "cycle"] as const;
 type Operation = (typeof operations)[number];
 const startLabel = (operation: Operation) =>
   operation === "scc" ? "Run cyclic components" : "Run structural cycles";
+const operationTab = (operation: Operation) => operation === "scc" ? "Components" : "Cycles";
 const storageKey = (operation: Operation) =>
   operation === "scc" ? ACTIVE_SCC_RUN_STORAGE_KEY : ACTIVE_CYCLE_RUN_STORAGE_KEY;
 const run = (operation: Operation) =>
@@ -148,11 +150,16 @@ async function expectRevised(workspace: ReturnType<typeof installWorkspace>) {
   expect(workspace.reads(topologyUrl(workspace.original))).toBe(2);
   for (const operation of operations) {
     expect(sessionStorage.getItem(storageKey(operation))).toBeNull();
+    selectResultsTab(operationTab(operation));
     expect(screen.getByRole("button", { name: startLabel(operation) })).toBeEnabled();
+    if (operation === "scc") {
+      expect(screen.queryByRole("checkbox", { name: /Cyclic component 1/ })).not.toBeInTheDocument();
+    } else {
+      expect(screen.queryByRole("article", { name: /Cycle .* path/ })).not.toBeInTheDocument();
+    }
   }
   expect(screen.queryByRole("button", { name: /Clear .* focus/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("article", { name: /Cycle .* path/ })).not.toBeInTheDocument();
-  expect(screen.queryByRole("checkbox", { name: /Cyclic component 1/ })).not.toBeInTheDocument();
+  selectResultsTab("Inspection");
 }
 
 describe("operation revision changes in a ready App", () => {
@@ -172,7 +179,8 @@ describe("operation revision changes in a ready App", () => {
       phase === "start" ? "POST" : phase === "cancel" ? "DELETE" : "GET");
     render(<App />);
 
-    await user.click(await screen.findByRole("button", { name: "Check a routing expectation" }));
+    await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Routing expectation");
     if (kind === "batch") {
       await user.selectOptions(screen.getByLabelText("Routing workflow"), "batch");
       await user.type(screen.getByLabelText("Check name"), "Orders expected");
@@ -200,17 +208,21 @@ describe("operation revision changes in a ready App", () => {
       const workspace = installWorkspace(source);
       render(<App />);
       await screen.findByLabelText("RabbitMQ topology graph");
+      selectResultsTab("Components");
       await user.click(screen.getByRole("button", { name: startLabel("scc") }));
       await user.click(await screen.findByRole("checkbox", { name: /Cyclic component 1/ }));
+      selectResultsTab("Cycles");
       await user.click(screen.getByRole("button", { name: startLabel("cycle") }));
       await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
       await screen.findByRole("article", { name: "Cycle 2 path" });
       await user.click(screen.getByRole("button", { name: "Inspect first resource" }));
 
       workspace.failOnce(`/api/${operation}-runs`, "POST");
+      selectResultsTab(operationTab(operation));
       await user.click(screen.getByRole("button", { name: startLabel(operation) }));
       await expectRevised(workspace);
       expect(screen.getByText("Select a resource or relationship to inspect it.")).toBeVisible();
+      selectResultsTab(operationTab(operation));
       await user.click(screen.getByRole("button", { name: startLabel(operation) }));
       const calls = workspace.fetchMock.mock.calls.filter(([url]) => url === `/api/${operation}-runs`);
       expect(JSON.parse(String(calls.at(-2)![1]?.body)).snapshotRevision).toBe(revision);
@@ -244,9 +256,12 @@ describe("operation revision changes in a ready App", () => {
       workspace.failOnce(url, phase === "recover-start" ? "POST" : phase === "cancel" ? "DELETE" : "GET");
       render(<App />);
       if (!phase.startsWith("recover")) {
+        await screen.findByLabelText("RabbitMQ topology graph");
+        selectResultsTab(operationTab(operation));
         await user.click(await screen.findByRole("button", { name: startLabel(operation) }));
         if (phase === "cancel") {
-          await user.click(await screen.findByRole("button", { name: "Cancel analysis" }));
+          const cancel = operation === "scc" ? "Cancel analysis" : "Cancel cycle search";
+          await user.click(await screen.findByRole("button", { name: cancel }));
         }
       }
       await expectRevised(workspace);
@@ -259,6 +274,8 @@ describe("operation revision changes in a ready App", () => {
     const workspace = installWorkspace();
     workspace.failOnce(phase === "page" ? pageUrl() : detailUrl, "GET");
     render(<App />);
+    await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(await screen.findByRole("button", { name: startLabel("cycle") }));
     if (phase === "detail") await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
     await expectRevised(workspace);
@@ -276,6 +293,7 @@ describe("operation revision changes in a ready App", () => {
           body: { static: [workspace.original], session: [] },
         };
       });
+      selectResultsTab("Components");
       await user.click(screen.getByRole("button", { name: startLabel("scc") }));
       await screen.findByRole("button", { name: "Retry" });
       await act(async () => {});
@@ -306,8 +324,11 @@ describe("operation revision changes in a ready App", () => {
       return respond(input, init);
     });
     render(<App />);
+    await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(await screen.findByRole("button", { name: startLabel("cycle") }));
     await screen.findByRole("button", { name: /Cycle 2/ });
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: startLabel("scc") }));
     await user.click(screen.getByRole("tab", { name: "Cycles" }));
     await user.click(screen.getByRole("button", { name: /Cycle 2/ }));
@@ -338,14 +359,18 @@ describe("operation revision changes in a ready App", () => {
       workspace.fetchMock.mockImplementation((input, init) =>
         input === url ? pending.promise : respond(input, init));
       render(<App />);
+      await screen.findByLabelText("RabbitMQ topology graph");
+      selectResultsTab("Cycles");
       await user.click(await screen.findByRole("button", { name: startLabel("cycle") }));
       if (resource === "detail") {
         await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
       }
       await waitFor(() => expect(workspace.reads(url)).toBe(1));
       workspace.failOnce("/api/scc-runs", "POST");
+      selectResultsTab("Components");
       await user.click(screen.getByRole("button", { name: startLabel("scc") }));
       await expectRevised(workspace);
+      selectResultsTab("Components");
       await user.click(screen.getByRole("button", { name: startLabel("scc") }));
       const component = await screen.findByRole("checkbox", { name: /Cyclic component 1/ });
       await user.click(component);
@@ -366,6 +391,8 @@ describe("operation revision changes in a ready App", () => {
     const user = userEvent.setup();
     const workspace = installWorkspace();
     render(<App />);
+    await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Components");
     await user.click(await screen.findByRole("button", { name: startLabel("scc") }));
     const component = await screen.findByRole("checkbox", { name: /Cyclic component 1/ });
     await user.click(component);
@@ -373,6 +400,7 @@ describe("operation revision changes in a ready App", () => {
       status: 409,
       body: { error: { code: "analysis_busy", message: "Analysis is busy.", issues: [] } },
     };
+    selectResultsTab(operationTab(operation));
     await user.click(screen.getByRole("button", { name: startLabel(operation) }));
     await waitFor(() => expect(screen.getByLabelText(operation === "scc"
       ? "Cyclic-component operation status" : "Structural-cycle operation status"))
@@ -392,6 +420,8 @@ describe("operation revision changes in a ready App", () => {
     workspace.fetchMock.mockImplementation((input, init) =>
       input === detailUrl ? pending.promise : respond(input, init));
     const view = render(<App />);
+    await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(await screen.findByRole("button", { name: startLabel("cycle") }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
     if (boundary === "authentication") {
@@ -440,6 +470,7 @@ describe("operation revision changes in a ready App", () => {
         if (!held && input === url) { held = true; return pending.promise; }
         return respond(input, init);
       });
+      selectResultsTab("Components");
       await user.click(screen.getByRole("button", { name: startLabel("scc") }));
       await waitFor(() => expect(held).toBe(true));
       if (boundary === "selection") {
