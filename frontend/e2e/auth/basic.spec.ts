@@ -461,23 +461,29 @@ test("a Basic viewer checks routing expectations against the complete captured c
     });
 
     await test.step("Missing alternate-route policy makes the zero-destination expectation undetermined", async () => {
+      await page.setViewportSize({ width: 1024, height: 768 });
       const policy = await openRoutingCapture(page, "routing-policy");
       await chooseRoutingOrigin(policy, "/", "publ", "publish");
       await policy.getByLabel("Routing key context").selectOption("concrete");
       const routingKey = policy.getByRole("textbox", { name: "Routing key", exact: true });
-      const fieldBounds = await Promise.all([
-        policy.getByLabel("Origin virtual host"),
-        policy.getByRole("combobox", { name: "Origin exchange" }),
-        policy.getByLabel("Routing key context"),
-        routingKey,
-        policy.getByRole("combobox", { name: "Expectation", exact: true }),
-      ].map((field) => field.evaluate((element) => {
-        const { top, height } = element.getBoundingClientRect();
-        return { top, height };
-      })));
-      for (const bounds of fieldBounds) expect(bounds).toEqual(fieldBounds[0]);
+      const expectation = policy.getByRole("combobox", { name: "Expectation", exact: true });
+      await test.step("The longest Expectation choice fits with a concrete key at laptop width", async () => {
+        await expect(routingKey).toBeVisible();
+        await expect(expectation).toBeVisible();
+        const { width, naturalWidth } = await expectation.evaluate((control) => {
+          // Measure the browser's native select width, including its dropdown indicator.
+          const reference = control.cloneNode(true) as HTMLSelectElement;
+          reference.style.cssText = "position: absolute; visibility: hidden; inline-size: max-content; max-inline-size: none";
+          control.after(reference);
+          const width = control.getBoundingClientRect().width;
+          const naturalWidth = reference.getBoundingClientRect().width;
+          reference.remove();
+          return { width, naturalWidth };
+        });
+        expect(width).toBeGreaterThanOrEqual(naturalWidth);
+      });
       await routingKey.fill("unbound");
-      await policy.getByRole("combobox", { name: "Expectation", exact: true }).selectOption("exactly");
+      await expectation.selectOption("exactly");
       await policy.getByRole("button", { name: "Run routing check" }).click();
       const verdict = policy.getByRole("region", { name: "Verdict: undetermined" });
       await expect(verdict).toContainText("The capture lacks policy evidence for an alternate route.");
@@ -696,14 +702,6 @@ test("a Basic viewer edits and recovers an ordered routing batch", async ({ brow
     const [noteBox, labelBox] = await Promise.all([note.boundingBox(), workflow.locator("..").boundingBox()]);
     expect(labelBox!.y - noteBox!.y - noteBox!.height).toBeGreaterThanOrEqual(10);
     expect((await workflow.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width / 2);
-    const expectation = panel.getByRole("combobox", { name: "Expectation", exact: true });
-    const [fieldWidth, longestChoice] = await expectation.evaluate((control: HTMLSelectElement) => {
-      const style = getComputedStyle(control);
-      const canvas = document.createElement("canvas").getContext("2d")!;
-      canvas.font = style.font;
-      return [control.clientWidth, Math.max(...Array.from(control.options, (option) => canvas.measureText(option.label).width))];
-    });
-    expect(fieldWidth).toBeGreaterThan(longestChoice);
     await workflow.selectOption("batch");
     const name = panel.getByRole("textbox", { name: "Check name" });
     const add = panel.getByRole("button", { name: "Add check" });

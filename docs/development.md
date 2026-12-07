@@ -81,17 +81,19 @@ the [checks below](#checks) on the final committed candidate before publication.
 
 ## Checks
 
-After installing [just](https://just.systems/) and Helm 4.3.1, run the combined
-checks from the repository root:
+Install [just](https://just.systems/), Helm 4.3.1, and the pinned Chromium
+browser described below. Before committing or pushing changes to application
+code or tests, run the same suite as GitHub Actions' **Build and test** job
+from the repository root.
 
 ```bash
-just check
-just test
 just ci
 ```
 
-`just check` includes `just chart-check`: strict Helm lint and rendered
-configuration tests. These checks do not contact a Kubernetes cluster.
+While iterating, run the individual parts with `just check` for static checks,
+`just test` for the backend and frontend test suites, and `just e2e` for the
+browser suite. `just check` also runs strict Helm lint and rendered configuration
+tests through `just chart-check`. These checks do not contact a Kubernetes cluster.
 
 After building a production image, `just image-smoke` uses its default command
 in two fresh containers: upload-only and read-only static captures, both in
