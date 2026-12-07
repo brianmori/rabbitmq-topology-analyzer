@@ -14,7 +14,7 @@ dependency of the backend, not a third process to start.
 
 ### Prerequisites
 
-- [just](https://just.systems/) to run the repository recipes
+- just 1.54.0 or newer to run the repository recipes. [Install just](https://just.systems/)
 - Python 3.14 and [uv](https://docs.astral.sh/uv/)
 - Node.js 24 LTS and pnpm 12.18.0
 - [Helm 4.3.1](https://helm.sh/docs/intro/install/) for chart checks
@@ -30,6 +30,7 @@ just dev
 This installs the locked dependencies and starts both
 servers with automatic reload. Open <http://localhost:5173> and press **Ctrl+C**
 in the terminal to stop both servers. Ports 8000 and 5173 must be available.
+For Vite's terminal shortcuts, start the frontend separately as shown below.
 
 The terminal combines Vite's frontend messages with Uvicorn's server and HTTP
 access logs. Use the [backend logging configuration](docker.md#backend-logging) to add

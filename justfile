@@ -3,6 +3,7 @@ default:
     @just --list
 
 # Start both development servers; Ctrl+C stops both.
+[continue]
 dev:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -20,7 +21,8 @@ dev:
     (cd "$repo_dir/frontend" && pnpm install --frozen-lockfile)
 
     # Give each server its own process group, including reload workers, so
-    # cleanup stops every process started by this recipe (Bash 3+).
+    # cleanup stops every process started by this recipe (Bash 3+). Keep
+    # terminal input away from those groups so a read cannot stop them (SIGTTIN).
     set -m
     backend_pid=''
     frontend_pid=''
@@ -44,6 +46,8 @@ dev:
         return 1
     }
 
+    # Silence Bash's job-control notices during cleanup. The servers keep
+    # their original output streams, and the timeout warning uses fd 3.
     cleanup() {
         trap - EXIT
         trap '' INT TERM
@@ -53,27 +57,31 @@ dev:
             sleep 1
         done
         if dev_servers_running; then
-            printf 'A development server did not stop after 5 seconds. Forcing shutdown.\n' >&2
+            printf 'A development server did not stop after 5 seconds. Forcing shutdown.\n' >&3
             signal_dev_servers KILL
         fi
-        wait 2>/dev/null || true
-    }
+        wait || true
+    } 3>&2 2>/dev/null
 
     trap cleanup EXIT
-    trap 'exit 130' INT
+    trap 'exit 0' INT
     trap 'exit 143' TERM
 
     (
         cd "$repo_dir/backend"
         exec uv run --locked --no-sync uvicorn main:app --app-dir src --reload --port 8000
-    ) &
+    ) </dev/null &
     backend_pid=$!
 
     (
         cd "$repo_dir/frontend"
         exec pnpm dev --port 5173 --strictPort
-    ) &
+    ) </dev/null &
     frontend_pid=$!
+
+    # The servers keep their process groups. Keep the monitoring loop in
+    # the launcher's group so the shell can handle Ctrl+C.
+    set +m
 
     printf '\nFrontend: http://localhost:5173\nAPI docs: http://localhost:8000/docs\nPress Ctrl+C to stop both servers.\n\n'
 

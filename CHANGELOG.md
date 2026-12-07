@@ -54,7 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Release the development server ports when a server hangs during shutdown.
+- Treat Ctrl+C in `just dev` as a normal exit and release both ports if a
+  development server hangs during shutdown.
+- Keep terminal input from suspending the frontend server during `just dev`.
 - Keep the full Routing expectation choice readable at laptop widths.
 - Separate analysis introductions from the controls that follow them.
 - Keep the previous exchange coverage rows visible while filtering so typing
