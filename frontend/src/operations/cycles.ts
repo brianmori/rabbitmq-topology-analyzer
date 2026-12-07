@@ -5,7 +5,7 @@ import { operationRecoveryInvalid } from "./retry";
 export const ACTIVE_CYCLE_RUN_STORAGE_KEY = "rabbitmq-topology-active-cycle-run";
 export const SINGLE_VHOST_LIMIT_LABEL = "Single-vhost cycle limit";
 export const SINGLE_VHOST_LIMIT_HINT =
-  "One shared limit counts single-vhost cycles across the capture. Cycles spanning multiple vhosts are always included. Enter 0 for no limit.";
+  "The limit counts single-vhost cycles across the capture. Cycles spanning multiple vhosts are always included. Enter 0 for no limit.";
 export const UNLIMITED_CYCLE_SEARCH_WARNING =
   "Searching without a limit may take a long time or use substantial memory. Keep this tab open while the search runs.";
 

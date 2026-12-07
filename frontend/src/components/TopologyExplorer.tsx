@@ -99,7 +99,7 @@ const QUEUE_LIMITS_TAB = "Queue limits and stream retention";
 const FINDINGS_TAB = "Topology findings";
 const POLICIES_TAB = "Policy inventory";
 const QUORUM_TAB = "Quorum resilience";
-const COMPATIBILITY_TAB = "RabbitMQ 4.3 declaration compatibility";
+const COMPATIBILITY_TAB = "RabbitMQ 4.3 compatibility";
 const POLICY_CHECK_TAB = "Policy check";
 const DRAWER_TABS = ["Inspection", "Components", "Cycles", "Trace", "Routing expectation", COVERAGE_TAB, DEAD_LETTER_TAB, FINDINGS_TAB, QUEUE_LIMITS_TAB, POLICIES_TAB, QUORUM_TAB, COMPATIBILITY_TAB, POLICY_CHECK_TAB] as const;
 const FILTER_LIST = new Intl.ListFormat("en");
@@ -248,10 +248,11 @@ export function TopologyExplorer({
   const [controlsOpen, setControlsOpen] = useState(
     () => !window.matchMedia("(max-width: 780px)").matches,
   );
-  const graphEntryRef = useRef<HTMLButtonElement>(null);
+  const selectionDetailsRef = useRef<HTMLButtonElement>(null);
   const graphDrawingRef = useRef<HTMLElement>(null);
   const controlsDisclosureRef = useRef<HTMLDetailsElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
+  const drawerToggleRef = useRef<HTMLButtonElement>(null);
   const focusDrawerRef = useRef(false);
   const focusSelectedDrawerTab = useCallback(() => {
     const tab = drawerRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
@@ -305,7 +306,7 @@ export function TopologyExplorer({
   }, [focusResultSelection]);
   const focusTraceResource = useCallback((id: string) => focusResultResource(id, "trace"), [focusResultResource]);
 
-  function focusGraph(preferFullDrawing = true) {
+  function focusGraph() {
     if (window.matchMedia("(max-width: 780px)").matches) {
       // Close the native disclosure before positioning the page, including
       // when the browser still has an opening toggle event queued.
@@ -313,23 +314,13 @@ export function TopologyExplorer({
       if (disclosure?.open) disclosure.open = false;
       setControlsOpen(false);
     }
-    const entry = graphEntryRef.current;
-    const toolbar = entry?.parentElement;
     const drawing = graphDrawingRef.current;
-    // When the controls and drawing cannot fit together, bring the drawing
-    // into view and keep keyboard focus inside the visible part of the page.
-    if (
-      preferFullDrawing &&
-      toolbar &&
-      drawing &&
-      drawing.getBoundingClientRect().bottom - toolbar.getBoundingClientRect().top > window.innerHeight
-    ) {
-      drawing.focus({ preventScroll: true });
-      drawing.scrollIntoView?.({ block: "start", inline: "nearest" });
-      return;
-    }
-    entry?.focus({ preventScroll: true });
-    toolbar?.scrollIntoView?.({ block: "start", inline: "nearest" });
+    drawing?.focus({ preventScroll: true });
+    drawing?.scrollIntoView?.({ block: "start", inline: "nearest" });
+  }
+
+  function exitCanvas() {
+    (selectionDetailsRef.current ?? drawerToggleRef.current)?.focus();
   }
 
   function returnToGraph() {
@@ -770,6 +761,8 @@ export function TopologyExplorer({
     cyclePage,
   );
   const currentCycleDetailStatusText = cycleDetailStatusText(cycleDetailLoading, cycleDetailError);
+  const cancellableSccRunId = activeSccRun?.runId ?? pendingSccRecovery?.runId;
+  const sccCancelling = Boolean(cancellationPending && cancellationPending === cancellableSccRunId);
   const cancellableCycleRunId = activeCycleRun?.runId ?? pendingCycleRecovery?.runId;
   const cycleCancelling = Boolean(cancellationPending && cancellationPending === cancellableCycleRunId);
   const canRetryCycle = cycleRequestPaused && !cancellationPending;
@@ -1551,13 +1544,6 @@ export function TopologyExplorer({
     ((tab !== POLICIES_TAB && tab !== COMPATIBILITY_TAB) || access.capabilities.viewTopology) &&
     ((tab !== "Routing expectation" && tab !== COVERAGE_TAB && tab !== DEAD_LETTER_TAB && tab !== FINDINGS_TAB && tab !== QUEUE_LIMITS_TAB && tab !== QUORUM_TAB) || access.capabilities.runGraphOperations),
   );
-  const operationCancellation = [
-    { tab: COVERAGE_TAB, run: routing.coverage, label: "Cancel exchange coverage" },
-    { tab: DEAD_LETTER_TAB, run: routing.deadLetter, label: "Cancel dead-letter coverage" },
-    { tab: "Routing expectation", run: routing, label: routing.isBatch ? "Cancel routing batch" : "Cancel routing check" },
-    { tab: QUORUM_TAB, run: quorum, label: "Cancel quorum resilience" },
-    { tab: POLICY_CHECK_TAB, run: policyCheck, label: "Cancel policy check" },
-  ].find(({ tab, run }) => run.canCancel && (!drawerOpen || drawerTab !== tab));
   const emptyReason =
     !trace && !sccFocusActive && !cycleFocusActive && selectedVhosts.size === 0
       ? "No vhosts selected. Select at least one vhost to render resources."
@@ -1568,11 +1554,11 @@ export function TopologyExplorer({
   return (
     <>
       <nav aria-label="Workbench shortcuts" className="workbench-shortcuts">
-        <button type="button" className="secondary-button" onClick={() => focusGraph(false)}>
+        <button type="button" className="secondary-button" onClick={focusGraph}>
           Skip to graph
         </button>
         <button type="button" className="secondary-button" onClick={() => openDrawer(drawerTab)}>
-          Skip to results and inspection
+          Skip to topology analysis
         </button>
       </nav>
       <div className="workbench-main">
@@ -1582,9 +1568,8 @@ export function TopologyExplorer({
           open={controlsOpen}
           onToggle={(event) => setControlsOpen(event.currentTarget.open)}
         >
-          <summary>Filters, search &amp; operations</summary>
+          <summary>Filters &amp; search</summary>
           <ExplorerSidebar
-            access={access}
             vhosts={vhosts}
             selectedVhosts={selectedVhosts}
             visibleKinds={visibleKinds}
@@ -1598,50 +1583,7 @@ export function TopologyExplorer({
               setResourceFocus({ kind: "search", id });
               inspect({ kind: "node", id });
             }}
-            sccStatusText={currentSccStatusText}
-            cycleStatusText={currentCycleRunStatusText}
-            onShowComponents={() => openDrawer("Components")}
-            onShowCycles={() => openDrawer("Cycles")}
-            onShowRouting={() => openDrawer("Routing expectation")}
-            onShowCoverage={() => openDrawer(COVERAGE_TAB)}
-            onShowDeadLetter={() => openDrawer(DEAD_LETTER_TAB)}
-            onShowQuorum={() => openDrawer(QUORUM_TAB)}
-            onShowQueueLimits={() => openDrawer(QUEUE_LIMITS_TAB)}
-            onShowPolicies={() => openDrawer(POLICIES_TAB)}
-            onShowDeclarationCompatibility={() => openDrawer(COMPATIBILITY_TAB)}
-            onShowFindings={() => openDrawer(FINDINGS_TAB)}
-            operationCancellation={operationCancellation && { label: operationCancellation.label, cancel: operationCancellation.run.cancel }}
             onReturnToGraph={returnToGraph}
-            sccRunStatus={
-              cancellationPending &&
-              cancellationPending === (activeSccRun?.runId ?? pendingSccRecovery?.runId)
-                ? "cancelling"
-                : startingScc || recoveringScc || pendingSccRecovery
-                  ? "queued"
-                  : (activeSccRun?.status ?? completedSccRun?.status ?? null)
-            }
-            sccCanCancel={Boolean(activeSccRun?.runId ?? pendingSccRecovery?.runId)}
-            sccCanRetry={sccRequestPaused && !cancellationPending}
-            onRetryScc={() => {
-              setSccError(null);
-              setSccRequestPaused(false);
-              if (pendingSccRecovery) setRecoveringScc(true);
-            }}
-            cycleMaxCycles={cycleMaxCycles}
-            cycleMaxCyclesError={cycleMaxCyclesError}
-            cycleMaxCyclesUnbounded={parsedMaxCycles === 0}
-            cycleRunStatus={
-              cycleCancelling
-                ? "cancelling"
-                : startingCycle || recoveringCycle || pendingCycleRecovery
-                  ? "queued"
-                  : (activeCycleRun?.status ?? completedCycleRun?.status ?? null)
-            }
-            candidateMode={candidateMode}
-            cycleCanCancel={Boolean(cancellableCycleRunId)}
-            cycleCanRetry={canRetryCycle}
-            onRetryCycle={retryCycle}
-            computeRunActive={computeRunActive}
             onVhostChange={changeVhost}
             onAllVhostsChange={(visible) => setSelectedVhosts(new Set(visible ? vhosts : []))}
             onKindChange={changeKind}
@@ -1651,36 +1593,24 @@ export function TopologyExplorer({
               setSearchCentering("enabled");
               setSearchQuery(query);
             }}
-            onStartScc={runScc}
-            onCancelScc={stopScc}
-            onCycleMaxCyclesChange={setCycleMaxCycles}
-            onStartCycle={() => runCycle("structural_cycles")}
-            onCancelCycle={stopCycle}
           />
         </details>
         <main className="canvas-region">
-          <nav className="graph-toolbar" aria-label="Graph inspection and results">
-            <button
-              ref={graphEntryRef}
-              className={inspectionLabel ? "graph-toolbar__selection" : undefined}
-              type="button"
-              onClick={() => openDrawer("Inspection")}
-            >
-              {inspectionLabel ? `View details for ${inspectionLabel}` : "Open inspection"}
-            </button>
-            <button type="button" onClick={() => openDrawer("Components")}>
-              Components{completedSccRun?.result ? ` (${sccComponents.length})` : ""}
-            </button>
-            <button type="button" onClick={() => openDrawer("Cycles")}>
-              Cycles{completedCycleRun?.result ? ` (${completedCycleRun.result.cycleCount})` : ""}
-            </button>
-            <span className="graph-keyboard-hint">Press Esc in the drawing to reach these controls.</span>
-          </nav>
           <span className="visually-hidden" role="status">
             {inspectionLabel && `Selected ${inspectionLabel}. View details above the drawing.`}
           </span>
           <section className="graph-mode" aria-label="Graph presentation">
             <strong>{graphMode}</strong>
+            {inspectionLabel && (
+              <button
+                ref={selectionDetailsRef}
+                className="text-button graph-selection-details"
+                type="button"
+                onClick={() => openDrawer("Inspection")}
+              >
+                View details for {inspectionLabel}
+              </button>
+            )}
             {revealedNodes.length > 0 && (
               <p>
                 {trace ? "Trace" : "Selected result"} overrides {overriddenFilters.join(", ")}: {revealedNodes.length}{" "}
@@ -1755,7 +1685,7 @@ export function TopologyExplorer({
                 focusedResource={resourceFocus}
                 selection={selection}
                 onSelectionChange={inspect}
-                onExitCanvas={() => focusGraph(false)}
+                onExitCanvas={exitCanvas}
                 resetGeneration={resetGeneration}
                 componentIndexByNode={visibleComponentByNode}
                 cycleStepByNode={visibleCycleSteps.nodes}
@@ -1769,20 +1699,21 @@ export function TopologyExplorer({
             className={`results-drawer${drawerOpen ? " results-drawer--open" : ""}`}
           >
             <button
+              ref={drawerToggleRef}
               type="button"
               className="drawer-toggle"
               aria-expanded={drawerOpen}
               aria-controls="results-drawer-content"
               onClick={() => setDrawerOpen((open) => !open)}
             >
-              <span>Results &amp; inspection</span>
+              <span>Topology analysis</span>
               <span aria-hidden="true">{drawerOpen ? "⌄" : "⌃"}</span>
             </button>
             {drawerOpen && (
               <div id="results-drawer-content" className="drawer-content">
                 <div
                   role="tablist"
-                  aria-label="Results and inspection tabs"
+                  aria-label="Topology analysis tabs"
                   onKeyDown={(event) => {
                     const index = drawerTabs.indexOf(drawerTab);
                     const tabCount = drawerTabs.length;
@@ -1888,7 +1819,18 @@ export function TopologyExplorer({
                   hidden={drawerTab !== "Components"}
                 >
                   <SccResults
-                    canRun={access.capabilities.runGraphOperations}
+                    analysis={drawerTab === "Components" && access.capabilities.runGraphOperations ? {
+                      busy: computeRunActive,
+                      active: startingScc || recoveringScc || pendingSccRecovery !== null || activeSccRun !== null,
+                      cancelling: sccCancelling,
+                      onStart: runScc,
+                      onCancel: cancellableSccRunId ? stopScc : undefined,
+                      onRetry: sccRequestPaused && !cancellationPending ? () => {
+                        setSccError(null);
+                        setSccRequestPaused(false);
+                        if (pendingSccRecovery) setRecoveringScc(true);
+                      } : undefined,
+                    } : null}
                     completedRun={completedSccRun}
                     statusText={currentSccStatusText}
                     selectedComponentIndexes={selectedComponentIndexes}
@@ -1918,6 +1860,7 @@ export function TopologyExplorer({
                     mode={cycleMode}
                     search={drawerTab === "Cycles" && access.capabilities.runGraphOperations ? {
                       busy: computeRunActive,
+                      active: startingCycle || recoveringCycle || pendingCycleRecovery !== null || activeCycleRun !== null,
                       limit: candidateMode ? candidateMaxCycles : cycleMaxCycles,
                       limitError: candidateMode
                         ? (parsedCandidateMaxCycles === null ? "Enter a whole number of 0 or more for the candidate limit." : null)

@@ -239,7 +239,7 @@ export function RoutingPanel({
           <RoutingBatchEditor batch={batch} activeIndex={activeIndex} onBatchChange={onBatchChange}
             onNameChange={(name) => updateBatchSelection({ ...draft.selection, name })} />
         )}
-        <div className="routing-fields">
+        <div className="routing-expectation-fields">
           <RoutingOriginPicker
             key={batch.enabled ? draft.id : "single"}
             exchanges={exchanges}

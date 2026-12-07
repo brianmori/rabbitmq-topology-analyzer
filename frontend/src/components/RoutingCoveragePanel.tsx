@@ -5,6 +5,7 @@ import type { useRoutingRun } from "../operations/useRoutingRun";
 import type { RoutingCoverageFilters, RoutingCoveragePage, RoutingCoverageStatus, RoutingResource } from "../types/topology";
 import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
 import { RoutingKeyField } from "./RoutingKeyField";
+import { VhostFilterPicker } from "./VhostFilterPicker";
 
 const STATUSES: Record<RoutingCoverageStatus, string> = {
   destination_possible: "Destination possible",
@@ -43,10 +44,8 @@ function CoverageResults({ run, vhosts, filters, onFiltersChange, resourceVisibi
   const current = response?.filters === filters && response.attempt === attempt ? response.value : null;
   const page = current && "page" in current ? current.page : null;
   const error = current && "error" in current ? current.error : null;
-  // Keep the page controls mounted while the next page loads so keyboard focus stays in place.
-  const pager = page ?? (response && "page" in response.value &&
-    response.filters.search === filters.search && response.filters.vhost === filters.vhost &&
-    response.filters.status === filters.status ? response.value.page : null);
+  // Keep the previous rows in place while filtering so the document does not shrink under the focused field.
+  const visiblePage = page ?? (!current && response && "page" in response.value ? response.value.page : null);
 
   useLayoutEffect(() => {
     const controller = new AbortController();
@@ -83,22 +82,16 @@ function CoverageResults({ run, vhosts, filters, onFiltersChange, resourceVisibi
       <dl className="details-list">
         <div><dt>Analyzed routing key</dt><dd>{routingKeyLabel(run.result.routingKey)}</dd></div>
       </dl>
-      <div className="routing-fields">
+      <div className="report-filters">
         <label className="routing-field">
           Search exchanges
           <input type="search" value={filters.search} onChange={(event) =>
             onFiltersChange({ ...filters, search: event.target.value, offset: 0 })} />
         </label>
-        <label className="routing-field">
-          Result vhost
-          <select value={filters.vhost === null ? "" : String(vhosts.indexOf(filters.vhost))}
-            onChange={(event) => onFiltersChange({ ...filters,
-              vhost: event.target.value === "" ? null : vhosts[Number(event.target.value)], offset: 0,
-            })}>
-            <option value="">All vhosts</option>
-            {vhosts.map((vhost, index) => <option key={vhost} value={index}>{vhost || "(empty vhost)"}</option>)}
-          </select>
-        </label>
+        <VhostFilterPicker label="Result vhost" vhosts={vhosts} value={filters.vhost}
+          onSelect={(vhost) => {
+            if (vhost !== filters.vhost) onFiltersChange({ ...filters, vhost, offset: 0 });
+          }} />
         <label className="routing-field">
           Result status
           <select value={filters.status ?? ""} onChange={(event) => onFiltersChange({ ...filters,
@@ -115,12 +108,12 @@ function CoverageResults({ run, vhosts, filters, onFiltersChange, resourceVisibi
           Retry loading results
         </button>
       </div>}
-      {!current && <p role="status">Loading exchange results…</p>}
-      {page && <>
-        <p role="status">{page.total === 0 ? "No exchanges match these filters."
-          : `Exchanges ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`}</p>
+      <p role="status">{page ? (page.total === 0 ? "No exchanges match these filters."
+        : `Exchanges ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`)
+        : !current && (visiblePage?.items.length ? "Updating exchange results… Showing the previous results." : "Loading exchange results…")}</p>
+      {visiblePage && visiblePage.items.length > 0 && (
         <ul className="routing-coverage-list" aria-label="Exchange routing evidence">
-          {page.items.map(({ exchange, status, destinations, issues }) => (
+          {visiblePage.items.map(({ exchange, status, destinations, issues }) => (
             <li key={exchange.nodeId}>
               <div className="routing-coverage-row">
                 {resourceLink(exchange)}
@@ -144,8 +137,8 @@ function CoverageResults({ run, vhosts, filters, onFiltersChange, resourceVisibi
             </li>
           ))}
         </ul>
-      </>}
-      {pager && pager.total > pager.limit && <div className="cycle-pagination" aria-label="Exchange result pages">
+      )}
+      {visiblePage && visiblePage.total > visiblePage.limit && <div className="cycle-pagination" aria-label="Exchange result pages">
         <button type="button" className="secondary-button" aria-disabled={!page || page.offset === 0}
           onClick={() => {
             if (page && page.offset > 0) onFiltersChange({ ...filters, offset: page.offset - page.limit });
@@ -173,7 +166,7 @@ export function RoutingCoveragePanel({ routingKey, onKeyChange, onStart, run, co
         event.preventDefault();
         if (!computeRunActive) onStart();
       }}>
-        <div className="routing-fields">
+        <div className="routing-key-fields">
           <RoutingKeyField value={routingKey} onChange={onKeyChange} />
         </div>
         <div className="routing-actions">

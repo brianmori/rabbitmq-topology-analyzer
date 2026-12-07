@@ -179,7 +179,14 @@
 }
 
 .principal-detail code {
-  white-space: pre-wrap;
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.12rem 0.3rem;
+  color: inherit;
+  background: var(--surface-subtle);
+  border-color: var(--line);
+  border-radius: 4px;
+  white-space: break-spaces;
   overflow-wrap: anywhere;
 }
 
@@ -191,9 +198,14 @@
   font-size: 0.85rem;
 }
 
-.principal-patterns button {
+.principal-grant-link {
+  min-height: 1.5rem;
   max-width: 100%;
-  text-align: left;
+  font-family: monospace;
+  font-size: inherit;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 
 .principal-capture-evidence > div,
@@ -213,6 +225,17 @@
   margin: 0;
 }
 
+.principal-patterns > div {
+  align-items: baseline;
+}
+
+.principal-patterns dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+}
+
 .principal-patterns {
   padding: 0.65rem;
   background: #fff;
@@ -221,7 +244,6 @@
 }
 
 .principal-wildcard {
-  margin-left: 0.5rem;
   color: var(--muted);
 }
 
@@ -518,6 +540,8 @@
 
 .comparison-fields select,
 .comparison-category select {
+  justify-self: start;
+  min-width: 0;
   max-width: 100%;
   min-height: 38px;
   padding: 0.45rem 0.55rem;

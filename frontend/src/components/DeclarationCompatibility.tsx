@@ -112,8 +112,8 @@ export function DeclarationCompatibility({
           setPage(null);
           if (page || error) void loadPage(next, 0);
         }}>
-          <option value={QUEUE_RULE}>RabbitMQ 4.3 default for non-durable classic queues</option>
-          <option value="binding_durability">Binding durability by captured endpoints</option>
+          <option value={QUEUE_RULE}>Non-durable classic queues</option>
+          <option value="binding_durability">Binding durability</option>
         </select>
       </label>
       {queues ? (

@@ -1,0 +1,40 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+import { VhostFilterPicker } from "./VhostFilterPicker";
+
+it("bounds host matches and submits only an exact choice, including the fixed all-vhosts option", async () => {
+  const user = userEvent.setup();
+  const onSelect = vi.fn();
+  const vhosts = [...Array.from({ length: 25 }, (_, index) => `tenant-${index}`), "tenant", "All vhosts", ""];
+  render(<VhostFilterPicker label="Result vhost" vhosts={vhosts} value="tenant-1" onSelect={onSelect} />);
+  const host = screen.getByRole("combobox", { name: "Result vhost" });
+  await user.click(host);
+  const list = within(screen.getByRole("listbox", { name: "Matching virtual hosts" }));
+  expect(host).toHaveValue("tenant-1");
+  expect(list.getAllByRole("option").map((option) => option.textContent)).toEqual(["All vhosts"]);
+  await user.type(host, "TENANT");
+  const options = list.getAllByRole("option");
+  expect(options).toHaveLength(21);
+  expect(options[0]).toHaveTextContent(/^tenant$/);
+  expect(options[20]).toHaveTextContent(/^All vhosts$/);
+  expect(onSelect).not.toHaveBeenCalled();
+  await user.clear(host);
+  expect(list.getAllByRole("option").map((option) => option.textContent)).toEqual(["All vhosts"]);
+  await user.keyboard("{Escape}");
+  expect(host).toHaveValue("tenant-1");
+  expect(onSelect).not.toHaveBeenCalled();
+
+  await user.click(host);
+  await user.type(host, "All vhosts");
+  await user.click(screen.getByRole("option", { name: '"All vhosts"' }));
+  expect(onSelect).toHaveBeenLastCalledWith("All vhosts");
+  await user.click(host);
+  await user.type(host, "no-such-host");
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(onSelect).toHaveBeenLastCalledWith(null);
+  await user.click(host);
+  await user.type(host, "empty vhost");
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(onSelect).toHaveBeenLastCalledWith("");
+});

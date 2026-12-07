@@ -40,7 +40,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Choose reports from Topology analysis below the graph. Run cyclic components
+  beside the report heading and choose RabbitMQ 4.3 compatibility rules from a
+  compact selector.
+- Search virtual hosts in Exchange routing coverage and Topology findings
+  using the same picker as Routing expectation. The picker shows only All
+  vhosts until you type, then offers up to 20 matching captured names.
+- Fit routing, findings, comparison, and cycle selectors to their choices,
+  with compact numeric fields for cycle limits and length filters. Group
+  report filters in compact, aligned rows, including the Virtual Host and
+  Queue name searches in Queue limits and stream retention.
 - Use the published `rabbitmq-management-sdk` 0.8.0 release.
+
+### Fixed
+
+- Treat Ctrl+C in `just dev` as a normal exit and release both ports if a
+  development server hangs during shutdown.
+- Keep terminal input from suspending the frontend server during `just dev`.
+- Keep the full Routing expectation choice readable at laptop widths.
+- Separate analysis introductions from the controls that follow them.
+- Keep the previous exchange coverage rows visible while filtering so typing
+  in the search box keeps its place on the page.
+- Keep permission patterns and wildcard labels readable without overlapping
+  adjacent grant rows in Users and permissions.
 
 ## [0.3.0] - 2026-12-03
 

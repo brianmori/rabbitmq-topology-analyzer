@@ -1,3 +1,4 @@
+import { openResultsTab } from "../results-support.js";
 import {
   expect,
   type APIRequestContext,
@@ -147,6 +148,7 @@ export async function upload(
 
 export async function runScc(page: Page): Promise<{ runId: string; snapshotRevision: string }> {
   const start = page.waitForResponse((value) => apiResponse(value, "POST", "/api/scc-runs"));
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).click();
   const response = await start;
   expect(response.status()).toBe(202);
@@ -168,6 +170,7 @@ export async function signOut(page: Page): Promise<Response> {
 
 export async function runCycle(page: Page): Promise<{ runId: string; snapshotRevision: string }> {
   const start = page.waitForResponse((value) => apiResponse(value, "POST", "/api/cycle-runs"));
+  await openResultsTab(page, "Cycles");
   await page.getByRole("button", { name: "Run structural cycles" }).click();
   const response = await start;
   expect(response.status()).toBe(202);

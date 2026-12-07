@@ -1,3 +1,4 @@
+import { openResultsTab } from "../results-support.js";
 import { expect, test } from "@playwright/test";
 import {
   browserContext,
@@ -609,6 +610,7 @@ test("clears the running browser workspace when server-side refresh is denied", 
     const denied = page.waitForResponse((response) =>
       apiResponse(response, "POST", "/api/scc-runs"),
     );
+    await openResultsTab(page, "Components");
     await page.getByRole("button", { name: "Run cyclic components" }).click();
     expect((await denied).status()).toBe(401);
     await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();

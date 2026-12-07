@@ -116,13 +116,13 @@ export function QueueLimitsPanel({
 
   return (
     <section className="routing-evidence" aria-label="Queue limits and stream retention report">
-      <p className="field-hint">Effective settings and evidence from the selected capture, across all vhosts.</p>
+      <p className="field-hint">Effective settings and evidence from the selected capture, across all virtual hosts.</p>
       <form className="routing-form" onSubmit={(event) => {
         event.preventDefault();
         void loadPage({ name, vhost, offset: 0 });
       }}>
-        <div className="routing-fields">
-          <label className="routing-field">Vhost
+        <div className="report-filters">
+          <label className="routing-field">Virtual Host
             <input type="search" value={vhost} onChange={(event) => setVhost(event.target.value)} />
           </label>
           <label className="routing-field">Queue name

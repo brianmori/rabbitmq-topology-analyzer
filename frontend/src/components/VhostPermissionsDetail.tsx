@@ -37,9 +37,9 @@ function GrantPrincipal({ name, pending, onOpen }: {
   return (
     <div>
       <dt>Principal</dt>
-      <dd><button type="button" className="secondary-button" disabled={pending}
+      <dd><button type="button" className="text-button principal-grant-link" disabled={pending}
         onClick={(event) => onOpen(name, event.currentTarget)}>
-        <code>{name || "Empty principal name"}</code>
+        {name || "Empty principal name"}
       </button></dd>
     </div>
   );

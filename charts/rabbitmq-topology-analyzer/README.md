@@ -32,7 +32,7 @@ Ingress requires an explicit host and controller configuration.
 Keep credentials out of values files and Git. Create/manage provider Secrets
 outside Helm in the release namespace. Only the selected provider's keys are
 projected into a read-only volume, readable by UID/GID 10001. See the
-[application guide](../../docs/docker.md#http-basic-example) for the users-file and
+[application guide](https://github.com/brianmori/rabbitmq-topology-analyzer/blob/main/docs/docker.md#http-basic-example) for the users-file and
 role-mapping JSON formats, Argon2 requirements, and provider behavior.
 
 Basic values reference an existing Secret containing the `users.json` key:
@@ -88,7 +88,7 @@ Configure roles in the files mounted from `auth.existingSecret`:
   application roles. An unmapped user who signs in has no topology access.
 
 With `auth.mode: none`, every caller has analyst access.
-[Full authorization matrix](../../docs/design/api-contract.md#authorization-matrix--decided-for-the-authenticated-modes)
+[Application roles and session ownership](https://github.com/brianmori/rabbitmq-topology-analyzer/blob/main/docs/docker.md#authorization)
 
 ## Logging
 
@@ -116,7 +116,7 @@ change recreates the Pod. The server and application logs stay available.
 ### Custom log format
 
 Prepare a Uvicorn `logging.json` on your workstation. The
-[backend logging example](../../docs/docker.md#backend-logging) generates one
+[backend logging example](https://github.com/brianmori/rabbitmq-topology-analyzer/blob/main/docs/docker.md#backend-logging) generates one
 with timestamps and logger names. From the directory containing that file,
 create a ConfigMap in the release namespace.
 
@@ -175,7 +175,7 @@ Create and populate a persistent volume claim (PVC) in the release namespace.
 Put `manifest.json` at the **root of the volume**, with the definitions and
 optional paired queue and exchange dumps in the subdirectories named in the
 manifest. One PVC can serve several RabbitMQ clusters. Use a separate manifest
-entry for each selectable capture. [Directory layout and two-cluster manifest](../../docs/docker.md#read-only-static-captures)
+entry for each selectable capture. [Directory layout and two-cluster manifest](https://github.com/brianmori/rabbitmq-topology-analyzer/blob/main/docs/docker.md#read-only-static-captures)
 
 Set the name of your existing claim in the values file used for the Helm install.
 

@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { selectResultsTab } from "./test/results";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -233,7 +234,9 @@ describe("App", () => {
         expect(screen.queryByRole("button", { name: "Compare captures" })).not.toBeInTheDocument();
       }
       if (profile.capabilities.runGraphOperations) {
+        selectResultsTab("Components");
         expect(screen.getByRole("button", { name: "Run cyclic components" })).toBeEnabled();
+        selectResultsTab("Cycles");
         expect(screen.getByRole("button", { name: "Run structural cycles" })).toBeEnabled();
       } else {
         expect(
@@ -639,6 +642,7 @@ describe("App", () => {
       );
       render(<App />);
       await screen.findByLabelText("RabbitMQ topology graph");
+      selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
       await user.click(
         screen.getByRole("button", {
           name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
@@ -1129,6 +1133,7 @@ describe("App", () => {
     const provenance = screen.getByRole("group", { name: "Selected snapshot" });
     await user.click(within(provenance).getByText("Revision:"));
     const originalMetadata = provenance.textContent;
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     const component = await screen.findByRole("checkbox", { name: /Cyclic component 1/ });
     await user.click(component);
@@ -1187,6 +1192,7 @@ describe("App", () => {
       .mockResolvedValueOnce(changedTopology);
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     await user.click(await screen.findByRole("checkbox", { name: /Cyclic component 1/ }));
     sessionStorage.setItem(ACTIVE_SCC_RUN_STORAGE_KEY, "stale-scc");
@@ -1240,6 +1246,7 @@ describe("App", () => {
     });
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
     expect(await screen.findByRole("article", { name: "Cycle 2 path" })).toBeVisible();
@@ -1286,6 +1293,7 @@ describe("App", () => {
       .mockResolvedValueOnce(changedTopology);
     render(<App />);
     await screen.findByLabelText("RabbitMQ topology graph");
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
     expect(await screen.findByRole("article", { name: "Cycle 2 path" })).toBeVisible();

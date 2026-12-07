@@ -1,7 +1,14 @@
 import type { SccRunResponse, TopologyNode } from "../types/topology";
 
 interface SccResultsProps {
-  canRun: boolean;
+  analysis: {
+    busy: boolean;
+    active: boolean;
+    cancelling: boolean;
+    onStart: () => void;
+    onCancel?: () => void;
+    onRetry?: () => void;
+  } | null;
   completedRun: SccRunResponse | null;
   statusText: string;
   selectedComponentIndexes: ReadonlySet<number>;
@@ -22,7 +29,7 @@ function nodePreview(node: TopologyNode | undefined, nodeId: string): string {
 }
 
 export function SccResults({
-  canRun,
+  analysis,
   completedRun,
   statusText,
   selectedComponentIndexes,
@@ -34,28 +41,38 @@ export function SccResults({
   const components = completedRun?.result?.components ?? [];
   return (
     <section className="scc-results" aria-labelledby="scc-results-heading">
-      <div className="result-heading-row">
-        <div>
-          <h3 id="scc-results-heading">Cyclic components</h3>
-          <p className="muted">
-            A cyclic component groups resources that can all reach each other along configured
-            routes. If an exchange routes to two queues and both queues have dead-letter routes
-            back to it, all three resources belong to the same component. A resource that routes
-            directly back to itself can also form a component on its own.
-          </p>
-        </div>
+      <header className="scc-heading">
+        <h3 id="scc-results-heading">Cyclic components</h3>
+        {analysis && (
+          <div className="scc-run-actions">
+            <button type="button" className="primary-button" aria-disabled={analysis.busy} onClick={analysis.onStart}>
+              {analysis.active ? "Cyclic components running…" : "Run cyclic components"}
+            </button>
+            {analysis.onCancel && (
+              <button type="button" className="secondary-button" disabled={analysis.cancelling} onClick={analysis.onCancel}>
+                {analysis.cancelling ? "Cancelling…" : "Cancel analysis"}
+              </button>
+            )}
+            {analysis.onRetry && (
+              <button type="button" className="secondary-button" onClick={analysis.onRetry}>
+                Retry analysis recovery
+              </button>
+            )}
+          </div>
+        )}
         {selectedComponentIndexes.size > 0 && (
           <button type="button" className="text-button" onClick={onClearFocus}>
             Clear component filter
           </button>
         )}
-      </div>
-
+      </header>
+      <p className="scc-summary muted">
+        A cyclic component groups resources that can all reach one another along configured routes.
+        A resource with a direct route back to itself can form a component on its own.
+        {analysis && " The analysis uses the full capture."}
+      </p>
       <p className="operation-status">{statusText}</p>
 
-      {canRun && !completedRun && !statusText && (
-        <p className="result-empty">Choose Run cyclic components in Operations to see results here.</p>
-      )}
       {completedRun?.status === "succeeded" && components.length === 0 && (
         <p className="result-empty">No cyclic components were found in this snapshot.</p>
       )}

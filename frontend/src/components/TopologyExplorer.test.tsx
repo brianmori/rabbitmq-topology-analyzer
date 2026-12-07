@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { selectResultsTab } from "../test/results";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import * as topologyApi from "../api/topology";
@@ -280,7 +281,7 @@ describe("TopologyExplorer", () => {
         <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
       );
       try {
-        fireEvent.click(screen.getByRole("button", { name: "Check a routing expectation" }));
+        selectResultsTab("Routing expectation");
         fireEvent.change(screen.getByLabelText("Origin virtual host"), { target: { value: "orders" } });
         fireEvent.click(screen.getByRole("option", { name: "/orders" }));
         fireEvent.change(screen.getByLabelText("Origin exchange"), { target: { value: "events" } });
@@ -334,6 +335,7 @@ describe("TopologyExplorer", () => {
         <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
       );
       try {
+        selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
         fireEvent.click(
           screen.getByRole("button", {
             name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
@@ -345,7 +347,7 @@ describe("TopologyExplorer", () => {
         await advance(600);
         expect(poll).toHaveBeenCalledTimes(1);
         expect(sessionStorage.getItem(storageKey)).toBe(recovery);
-        expect(screen.getByRole("button", { name: "Cancel analysis" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: /^(Cancel analysis|Cancel cycle search)$/ })).toBeEnabled();
         expect(screen.getByRole("button", { name: /running…/ })).toHaveAttribute("aria-disabled", "true");
         await advance(1999);
         expect(poll).toHaveBeenCalledTimes(1);
@@ -356,7 +358,7 @@ describe("TopologyExplorer", () => {
         expect(poll).toHaveBeenCalledTimes(3);
         expect(start).toHaveBeenCalledTimes(1);
         expect(sessionStorage.getItem(storageKey)).toBeNull();
-        expect(screen.queryByRole("button", { name: "Cancel analysis" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /^(Cancel analysis|Cancel cycle search)$/ })).not.toBeInTheDocument();
       } finally {
         view.unmount();
         vi.useRealTimers();
@@ -384,6 +386,7 @@ describe("TopologyExplorer", () => {
         <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
       );
       try {
+        selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
         fireEvent.click(
           screen.getByRole("button", {
             name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
@@ -396,10 +399,10 @@ describe("TopologyExplorer", () => {
         await advance(2000);
         expect(start).toHaveBeenCalledTimes(3);
         expect(sessionStorage.getItem(storageKey)).toBe(recovery);
-        expect(screen.getByRole("button", { name: "Retry analysis recovery" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: /^(Retry analysis recovery|Retry cycle search recovery)$/ })).toBeEnabled();
         await advance(30_000);
         expect(start).toHaveBeenCalledTimes(3);
-        fireEvent.click(screen.getByRole("button", { name: "Retry analysis recovery" }));
+        fireEvent.click(screen.getByRole("button", { name: /^(Retry analysis recovery|Retry cycle search recovery)$/ }));
         await advance(0);
         expect(start).toHaveBeenCalledTimes(4);
         expect(
@@ -407,7 +410,7 @@ describe("TopologyExplorer", () => {
             (args) => JSON.stringify(args) === JSON.stringify(start.mock.calls[0]),
           ),
         ).toBe(true);
-        fireEvent.click(screen.getByRole("button", { name: "Cancel analysis" }));
+        fireEvent.click(screen.getByRole("button", { name: /^(Cancel analysis|Cancel cycle search)$/ }));
         await advance(0);
         expect(sessionStorage.getItem(storageKey)).toBeNull();
         await advance(30_000);
@@ -447,7 +450,7 @@ describe("TopologyExplorer", () => {
       try {
         await advance(0);
         expect(sessionStorage.getItem(storageKey)).toBe(recovery);
-        expect(screen.getByRole("button", { name: "Cancel analysis" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: /^(Cancel analysis|Cancel cycle search)$/ })).toBeEnabled();
         await advance(1000);
         expect(sessionStorage.getItem(storageKey)).toBe(recovery);
         await advance(2000);
@@ -484,6 +487,7 @@ describe("TopologyExplorer", () => {
         <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
       );
       try {
+        selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
         fireEvent.click(
           screen.getByRole("button", {
             name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
@@ -520,6 +524,7 @@ describe("TopologyExplorer", () => {
         />,
       );
       try {
+        selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
         fireEvent.click(
           screen.getByRole("button", {
             name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
@@ -552,6 +557,7 @@ describe("TopologyExplorer", () => {
         <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
       );
       try {
+        selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
         fireEvent.click(
           screen.getByRole("button", {
             name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
@@ -564,14 +570,14 @@ describe("TopologyExplorer", () => {
         await advance(2000);
         expect(poll).toHaveBeenCalledTimes(3);
         expect(sessionStorage.getItem(storageKey)).toBe(recovery);
-        expect(screen.getByRole("button", { name: "Retry analysis recovery" })).toBeEnabled();
+        expect(screen.getByRole("button", { name: /^(Retry analysis recovery|Retry cycle search recovery)$/ })).toBeEnabled();
         await advance(30_000);
         expect(poll).toHaveBeenCalledTimes(3);
-        fireEvent.click(screen.getByRole("button", { name: "Cancel analysis" }));
+        fireEvent.click(screen.getByRole("button", { name: /^(Cancel analysis|Cancel cycle search)$/ }));
         await advance(0);
         expect(sessionStorage.getItem(storageKey)).toBeNull();
         expect(
-          screen.queryByRole("button", { name: "Retry analysis recovery" }),
+          screen.queryByRole("button", { name: /^(Retry analysis recovery|Retry cycle search recovery)$/ }),
         ).not.toBeInTheDocument();
       } finally {
         view.unmount();
@@ -599,6 +605,7 @@ describe("TopologyExplorer", () => {
         <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
       );
       try {
+        selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
         const start = screen.getByRole("button", {
           name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
         });
@@ -607,7 +614,7 @@ describe("TopologyExplorer", () => {
         expect(operation === "SCC" ? mocks.sccStart : mocks.cycleStart).toHaveBeenCalledTimes(1);
         expect(start).toBeEnabled();
         expect(
-          screen.queryByRole("button", { name: "Retry analysis recovery" }),
+          screen.queryByRole("button", { name: /^(Retry analysis recovery|Retry cycle search recovery)$/ }),
         ).not.toBeInTheDocument();
       } finally {
         view.unmount();
@@ -650,13 +657,14 @@ describe("TopologyExplorer", () => {
           onSnapshotUnavailable={onSnapshotUnavailable}
         />,
       );
+      selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
       await user.click(
         screen.getByRole("button", {
           name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
         }),
       );
       if (action === "cancel")
-        await user.click(await screen.findByRole("button", { name: "Cancel analysis" }));
+        await user.click(await screen.findByRole("button", { name: /^(Cancel analysis|Cancel cycle search)$/ }));
 
       sessionStorage.clear();
       view.unmount();
@@ -699,6 +707,7 @@ describe("TopologyExplorer", () => {
         onSnapshotUnavailable={onSnapshotUnavailable}
       />,
     );
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
     view.unmount();
@@ -730,6 +739,7 @@ describe("TopologyExplorer", () => {
           isWorkspaceCurrent={() => workspaceCurrent}
         />,
       );
+      selectResultsTab(operation === "SCC" ? "Components" : "Cycles");
       await user.click(
         screen.getByRole("button", {
           name: operation === "SCC" ? "Run cyclic components" : "Run structural cycles",
@@ -746,7 +756,7 @@ describe("TopologyExplorer", () => {
 
       expect(sessionStorage.getItem(ACTIVE_SCC_RUN_STORAGE_KEY)).toBeNull();
       expect(sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY)).toBeNull();
-      expect(screen.queryByRole("button", { name: "Cancel analysis" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^(Cancel analysis|Cancel cycle search)$/ })).not.toBeInTheDocument();
     },
   );
 
@@ -1049,13 +1059,15 @@ describe("TopologyExplorer", () => {
     await user.click(screen.getByRole("button", { name: "Inspect test queue" }));
     const controls = screen.getByRole("form", { name: "Trace controls" });
     const apply = within(controls).getByRole("button", { name: "Apply trace" });
-    const startScc = screen.getByRole("button", { name: "Run cyclic components" });
-    const startCycle = screen.getByRole("button", { name: "Run structural cycles" });
 
     await user.click(apply);
+    selectResultsTab("Components");
+    const startScc = screen.getByRole("button", { name: "Run cyclic components" });
     expect(startScc).toHaveAttribute("aria-disabled", "true");
-    expect(startCycle).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(startScc);
+    selectResultsTab("Cycles");
+    const startCycle = screen.getByRole("button", { name: "Run structural cycles" });
+    expect(startCycle).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(startCycle);
     expect(scc).not.toHaveBeenCalled();
     expect(cycle).not.toHaveBeenCalled();
@@ -1063,7 +1075,8 @@ describe("TopologyExplorer", () => {
     await user.click(within(controls).getByRole("button", { name: "Clear trace" }));
     expect(trace.mock.calls[0][4].aborted).toBe(true);
     await act(async () => traceResponse.reject(new DOMException("Cancelled", "AbortError")));
-    await user.click(startScc);
+    selectResultsTab("Components");
+    await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     expect(scc).toHaveBeenCalledTimes(1);
     expect(apply).toBeDisabled();
     fireEvent.submit(controls);
@@ -1081,6 +1094,7 @@ describe("TopologyExplorer", () => {
     render(
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
+    selectResultsTab("Components");
     const start = screen.getByRole("button", { name: "Run cyclic components" });
     await user.click(start);
     await user.click(await screen.findByRole("checkbox", { name: /Cyclic component 1/ }));
@@ -1130,6 +1144,7 @@ describe("TopologyExplorer", () => {
     render(
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await screen.findByRole("button", { name: /Cycle 2/ });
     await user.selectOptions(
@@ -1175,9 +1190,11 @@ describe("TopologyExplorer", () => {
         onSnapshotUnavailable={onSnapshotUnavailable}
       />,
     );
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await screen.findByRole("button", { name: /Cycle 2/ });
     await user.selectOptions(screen.getByRole("combobox", { name: "Sort summaries" }), "length_desc");
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await act(async () => {
       newStart.resolve(newerRun);
@@ -1193,27 +1210,28 @@ describe("TopologyExplorer", () => {
     );
   });
 
-  it("shows first-run guidance only when the current user can run the analysis", async () => {
+  it("shows run controls only in their report tabs and when the user can run the analysis", async () => {
     const user = userEvent.setup();
     const { rerender } = render(
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
-    const componentPrompt = "Choose Run cyclic components in Operations to see results here.";
-    const cyclePrompt = "Choose Run structural cycles in Operations to see results here.";
-
+    const sidebar = within(screen.getByRole("complementary", { name: "Topology exploration controls" }));
+    expect(sidebar.queryByRole("button", { name: /^(Run|Review|Open (results|cycles|components|policy inventory))/ }))
+      .not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^(Open inspection|Components|Cycles)$/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Components" }));
-    expect(resultRegion("Cyclic components").getByText(componentPrompt)).toBeVisible();
+    expect(resultRegion("Cyclic components").getByRole("button", { name: "Run cyclic components" })).toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Cycles" }));
-    expect(resultRegion("Structural cycles").getByText(cyclePrompt)).toBeVisible();
+    expect(resultRegion("Structural cycles").getByRole("button", { name: "Run structural cycles" })).toBeVisible();
 
     const access = {
       ...accessFixture,
       capabilities: { ...accessFixture.capabilities, runGraphOperations: false },
     };
     rerender(<TopologyExplorer access={access} topology={topologyFixture} resetGeneration={0} />);
-    expect(resultRegion("Structural cycles").queryByText(cyclePrompt)).not.toBeInTheDocument();
+    expect(resultRegion("Structural cycles").queryByRole("button", { name: "Run structural cycles" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Components" }));
-    expect(resultRegion("Cyclic components").queryByText(componentPrompt)).not.toBeInTheDocument();
+    expect(resultRegion("Cyclic components").queryByRole("button", { name: "Run cyclic components" })).not.toBeInTheDocument();
   });
 
   it("runs SCC analysis and lets selected complete memberships override exploration hiding", async () => {
@@ -1225,6 +1243,7 @@ describe("TopologyExplorer", () => {
     await user.click(screen.getByRole("checkbox", { name: "Exchanges ◇" }));
     expect(screen.getByText(/Node IDs:/)).not.toHaveTextContent("n1.orders-exchange");
 
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     const component = await screen.findByRole("checkbox", { name: /Cyclic component 1/ });
     expect(resultRegion("Cyclic components").getByText("2 cyclic components found.")).toBeVisible();
@@ -1255,6 +1274,7 @@ describe("TopologyExplorer", () => {
       />,
     );
 
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
 
     await waitFor(() => expect(onSnapshotUnavailable).toHaveBeenCalledOnce());
@@ -1308,6 +1328,7 @@ describe("TopologyExplorer", () => {
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
 
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     await user.click(await screen.findByRole("button", { name: "Cancel analysis" }));
 
@@ -1324,6 +1345,7 @@ describe("TopologyExplorer", () => {
     render(
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
+    selectResultsTab("Cycles");
     const maxCycles = screen.getByRole("spinbutton", { name: "Single-vhost cycle limit" });
 
     await user.clear(maxCycles);
@@ -1362,6 +1384,7 @@ describe("TopologyExplorer", () => {
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
 
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
 
     expect(
@@ -1438,6 +1461,7 @@ describe("TopologyExplorer", () => {
       .mockResolvedValueOnce({ ...cycleDetailFixture, runId: candidateRun.runId });
     render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
 
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /^Cycle 2/ }));
     const mode = screen.getByRole("combobox", { name: "Cycle search mode" });
@@ -1522,6 +1546,7 @@ describe("TopologyExplorer", () => {
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
 
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     const pagination = await screen.findByLabelText("Cycle summary pages");
     const next = within(pagination).getByRole("button", { name: "Next" });
@@ -1576,6 +1601,7 @@ describe("TopologyExplorer", () => {
       />,
     );
 
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
 
@@ -1617,12 +1643,14 @@ describe("TopologyExplorer", () => {
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
 
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
     expect(screen.getByRole("status", { name: "Cycle detail status" })).toHaveTextContent(
       "Loading exact cycle path",
     );
 
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await waitFor(() => {
       expect(fetchPage).toHaveBeenCalledWith(
@@ -1644,16 +1672,18 @@ describe("TopologyExplorer", () => {
 
   it("keeps cycle completion and truncation announcements mounted while the drawer is collapsed", async () => {
     const user = userEvent.setup();
-    vi.spyOn(topologyApi, "startCycleRun").mockResolvedValue(succeededCycleRunFixture);
+    const pending = deferred<CycleRunResponse>();
+    vi.spyOn(topologyApi, "startCycleRun").mockReturnValue(pending.promise);
     vi.spyOn(topologyApi, "fetchCyclePage").mockResolvedValue(cyclePageFixture);
     render(
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
 
-    await user.click(screen.getByRole("button", { name: "Results & inspection" }));
-    expect(screen.queryByRole("region", { name: "Structural cycles" })).not.toBeInTheDocument();
-
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
+    await user.click(screen.getByRole("button", { name: "Topology analysis" }));
+    expect(screen.queryByRole("region", { name: "Structural cycles" })).not.toBeInTheDocument();
+    await act(async () => pending.resolve(succeededCycleRunFixture));
 
     const status = screen.getByRole("status", { name: "Structural-cycle operation status" });
     await waitFor(() => {
@@ -1701,7 +1731,7 @@ describe("TopologyExplorer", () => {
     expect(sessionStorage.getItem(ACTIVE_CYCLE_RUN_STORAGE_KEY)).toBeNull();
   });
 
-  it("cancels an active structural-cycle worker through the shared operation control", async () => {
+  it("cancels an active structural-cycle worker from the Cycles tab", async () => {
     const user = userEvent.setup();
     vi.spyOn(topologyApi, "startCycleRun").mockResolvedValue(runningCycleRunFixture);
     const cancelRun = vi.spyOn(topologyApi, "cancelCycleRun").mockResolvedValue({
@@ -1715,9 +1745,12 @@ describe("TopologyExplorer", () => {
       <TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />,
     );
 
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
+    selectResultsTab("Components");
     expect(screen.getByRole("button", { name: "Run cyclic components" })).toHaveAttribute("aria-disabled", "true");
-    await user.click(await screen.findByRole("button", { name: "Cancel analysis" }));
+    selectResultsTab("Cycles");
+    await user.click(await screen.findByRole("button", { name: "Cancel cycle search" }));
 
     expect(
       await resultRegion("Structural cycles").findByText("Structural-cycle analysis cancelled."),
@@ -1732,9 +1765,9 @@ describe("TopologyExplorer", () => {
     const user = userEvent.setup();
     render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
     await user.click(screen.getByRole("tab", { name: "Cycles" }));
-    await user.click(screen.getByRole("button", { name: "Results & inspection" }));
+    await user.click(screen.getByRole("button", { name: "Topology analysis" }));
     await user.click(screen.getByRole("button", { name: "Inspect test queue" }));
-    expect(screen.getByRole("button", { name: "Results & inspection" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Topology analysis" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("tab", { name: "Inspection" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("region", { name: "Resource details" })).toHaveTextContent("Orders.Process");
     expect(screen.getByRole("button", { name: "View details for queue Orders.Process, vhost /orders" })).toBeVisible();
@@ -1782,13 +1815,13 @@ describe("TopologyExplorer", () => {
     const fetchTopology = vi.spyOn(topologyApi, "fetchTopology");
     render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
     await user.click(screen.getByRole("button", { name: "Select none" }));
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     await user.click(await screen.findByRole("checkbox", { name: /Cyclic component 1/ }));
-    await user.click(screen.getByRole("button", { name: "Results & inspection" }));
+    await user.click(screen.getByRole("button", { name: "Topology analysis" }));
     const mode = screen.getByRole("region", { name: "Graph presentation" });
     expect(mode).toHaveTextContent("Component focus: Cyclic component 1");
     expect(mode).toHaveTextContent("overrides vhost scope: 2 resources hidden by exploration settings");
-    expect(screen.getByText(/Operations analyze the entire capture/)).toBeVisible();
     await user.click(within(mode).getByRole("button", { name: "Clear component filter" }));
     expect(mode).toHaveTextContent("Exploration view");
     expect(screen.getByText(/No vhosts selected/)).toBeVisible();
@@ -1812,11 +1845,13 @@ describe("TopologyExplorer", () => {
     expect(screen.getByText(/Node IDs:/)).not.toHaveTextContent("n1.audit-queue");
     expect(screen.getByText(/Node IDs:/)).not.toHaveTextContent("n1.cross-vhost-shovel");
 
+    selectResultsTab("Components");
     await user.click(screen.getByRole("button", { name: "Run cyclic components" }));
     const firstComponent = await screen.findByRole("checkbox", { name: /Cyclic component 1/ });
     await user.click(firstComponent);
     expect(screen.getByText(/Node IDs:/)).toHaveTextContent("n1.orders-exchange,n1.orders-queue");
 
+    selectResultsTab("Cycles");
     await user.click(screen.getByRole("button", { name: "Run structural cycles" }));
     await user.click(await screen.findByRole("button", { name: /Cycle 2/ }));
 

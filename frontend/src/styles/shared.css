@@ -1,8 +1,7 @@
 /* Shared controls, text helpers, warnings, and the SCC palette used by graph and results. */
 
 .primary-button,
-.secondary-button,
-.operation-controls button {
+.secondary-button {
   min-height: 38px;
   padding: 0.48rem 0.75rem;
   font-weight: 700;
@@ -15,7 +14,7 @@
   border: 1px solid #f18a64;
 }
 
-.primary-button:hover:not(:disabled) {
+.primary-button:hover:not(:disabled, [aria-disabled="true"]) {
   background: #a83d1a;
 }
 

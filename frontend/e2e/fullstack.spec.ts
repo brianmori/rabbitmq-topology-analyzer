@@ -1,3 +1,4 @@
+import { openResultsTab } from "./results-support.js";
 import { expect, test, type Locator, type Page, type Response } from "@playwright/test";
 import { resolve } from "node:path";
 import { readFile } from "node:fs/promises";
@@ -69,6 +70,19 @@ function horizontalGraphCenterOffset(card: Element): number {
   return Math.abs(resource.left + resource.width / 2 - graph.left - graph.width / 2);
 }
 
+async function expectGrantRowsToFit(grant: Locator) {
+  const rows = grant.locator(":scope > div");
+  await expect(rows.first()).toBeVisible();
+  const clipped = await rows.evaluateAll((rows) => rows.flatMap((row) => {
+    const bounds = row.getBoundingClientRect();
+    return Array.from(row.querySelectorAll("dd > *")).filter((value) => {
+      const rect = value.getBoundingClientRect();
+      return rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1;
+    }).map((value) => ({ field: row.querySelector("dt")?.textContent, value: value.textContent }));
+  }));
+  expect(clipped).toEqual([]);
+}
+
 test("uploads an empty routing graph and inspects private users and permissions by principal", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   const name = "Broker Admin / +";
@@ -76,13 +90,14 @@ test("uploads an empty routing graph and inspects private users and permissions 
     name, tags, password_hash: "test-private-hash-marker", hashing_algorithm: "rabbit_password_hashing_sha256",
   });
   const pattern = "^<b>orders</b>.*$";
+  const longPattern = `^  ${"orders.".repeat(18)}queue$`;
   const serviceNames = Array.from({ length: 19 }, (_, index) => `service-${String(index).padStart(2, "0")}`);
   const definitions = {
     vhosts: [{ name: "/orders" },
       ...Array.from({ length: 21 }, (_, index) => ({ name: `/empty-${String(index).padStart(2, "0")}` }))],
     users: [user(name, ["management"]), user("z-no-grants"), ...serviceNames.map((service) => user(service))],
     permissions: [
-      { user: name, vhost: "/orders", configure: "^$", write: pattern, read: ".*" },
+      { user: name, vhost: "/orders", configure: longPattern, write: pattern, read: ".*" },
       { user: "grant-only", vhost: "/orders", configure: "^$", write: "^$", read: "" },
       ...serviceNames.map((service) => ({ user: service, vhost: "/orders", configure: "^$", write: "^$", read: "^$" })),
     ],
@@ -152,9 +167,12 @@ test("uploads an empty routing graph and inspects private users and permissions 
   await expect(ordinary.locator("code").filter({ hasText: pattern })).toHaveText(pattern);
   await expect(ordinary.locator("b")).toHaveCount(0);
   await expect(ordinary.getByText("Literal wildcard")).toHaveCount(1);
+  expect(await ordinary.locator("dl").getByText(longPattern, { exact: true }).textContent()).toBe(longPattern);
+  await expectGrantRowsToFit(ordinary.locator("dl"));
   const topic = detail.getByRole("region", { name: "Topic permissions" });
   await expect(topic.getByText("events", { exact: true })).toBeVisible();
   await expect(topic.getByText("^created$", { exact: true })).toBeVisible();
+  await expectGrantRowsToFit(topic.locator("dl"));
 
   await search.fill("GRANT-ONLY");
   await search.press("Enter");
@@ -176,6 +194,13 @@ test("uploads an empty routing graph and inspects private users and permissions 
   await vhosts.getByRole("button", { name: "/orders", exact: true }).press("Enter");
   const grantOnlyFromVhost = vhostOrdinary.getByRole("button", { name: "grant-only", exact: true });
   await expect(vhostOrdinary.getByText("Empty pattern", { exact: true })).toBeVisible();
+  const brokerGrant = vhostOrdinary.locator("dl").filter({ has: page.getByRole("button", { name, exact: true }) });
+  await expectGrantRowsToFit(brokerGrant);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectGrantRowsToFit(brokerGrant);
+  await expectGrantRowsToFit(vhostTopic.locator("dl"));
+  expect(await vhostDetail.evaluate((detail) => detail.scrollWidth - detail.clientWidth)).toBe(0);
+  await page.setViewportSize({ width: 1280, height: 720 });
   await grantOnlyFromVhost.press("Enter");
   await expect(detail.getByRole("heading", { name: "grant-only", exact: true })).toBeVisible();
   await expect(detail.getByText("Unavailable or conflicting tag evidence")).toBeVisible();
@@ -388,7 +413,7 @@ test("reviews quorum placement and applies broker loss from the checkboxes", asy
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();
   expect(scenarios).toEqual([]);
-  await page.getByRole("button", { name: "Review quorum resilience" }).press("Enter");
+  await openResultsTab(page, "Quorum resilience");
   const panel = page.getByRole("tabpanel", { name: "Quorum resilience" });
   await expect(panel.getByText("Quorum queues 1–2 of 2")).toBeVisible();
   expect(scenarios).toEqual([[]]);
@@ -463,9 +488,12 @@ test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targe
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();
 
-  const tab = "RabbitMQ 4.3 declaration compatibility";
-  await page.getByRole("button", { name: `Review ${tab}` }).click();
+  const tab = "RabbitMQ 4.3 compatibility";
+  await openResultsTab(page, tab);
   const panel = page.getByRole("tabpanel", { name: tab });
+  const rule = panel.getByRole("combobox", { name: "Compatibility rule" });
+  await expect(rule.locator("option")).toHaveText(["Non-durable classic queues", "Binding durability"]);
+  expect((await rule.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width / 2);
   const setting = panel.getByText("deprecated_features.permit.transient_nonexcl_queues = false", { exact: true });
   await expect(setting).toBeVisible();
   expect(await setting.evaluate((code) =>
@@ -486,7 +514,7 @@ test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targe
 
   await page.getByRole("tab", { name: tab }).click();
   await expect(shared.getByText("Rejected by default")).toBeVisible();
-  await panel.getByRole("combobox", { name: "Compatibility rule" }).selectOption("binding_durability");
+  await rule.selectOption("binding_durability");
   await expect(setting).toHaveCount(0);
   await expect(panel.getByText("Semi-durable", { exact: true })).toBeVisible();
   const dangling = rows.filter({ hasText: "MISSING queue missing in vhost /compatibility" });
@@ -501,6 +529,14 @@ test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targe
     await expect(page.getByRole("region", { name: "Relationship details" }).getByText(edge.id, { exact: true })).toBeVisible();
     await page.getByRole("tab", { name: tab }).click();
   }
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  const narrowRule = (await rule.boundingBox())!;
+  expect(narrowRule.x).toBeGreaterThanOrEqual(0);
+  expect(narrowRule.x + narrowRule.width).toBeLessThanOrEqual(320);
+  await rule.selectOption("rabbitmq_4_3_queue_declaration");
+  await expect(setting).toBeVisible();
+  await expect(shared.getByText("Rejected by default")).toBeVisible();
 });
 
 test("reviews SDK dead-letter evidence and reveals captured queues", async ({ page }) => {
@@ -516,7 +552,7 @@ test("reviews SDK dead-letter evidence and reveals captured queues", async ({ pa
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();
   expect(starts).toBe(0);
-  await page.getByRole("button", { name: "Review dead-letter coverage" }).click();
+  await openResultsTab(page, "Dead-letter coverage");
   const panel = page.getByRole("tabpanel", { name: "Dead-letter coverage" });
   await expect(panel.getByText("Queues 1–7 of 7")).toBeVisible();
   expect(starts).toBe(1);
@@ -562,16 +598,21 @@ test("searches queue limits and shows the evidence available in each capture", a
   await layoutReady(page);
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();
-  await page.getByRole("button", { name: "Review queue limits and stream retention" }).click();
+  await openResultsTab(page, "Queue limits and stream retention");
   const panel = page.getByRole("tabpanel", { name: "Queue limits and stream retention" });
-  const vhost = panel.getByRole("searchbox", { name: "Vhost" });
-  const name = panel.getByRole("searchbox", { name: "Queue name" });
+  const vhost = panel.getByRole("searchbox", { name: "Virtual Host", exact: true });
+  const name = panel.getByRole("searchbox", { name: "Queue name", exact: true });
   const rows = panel.getByRole("list", { name: "Captured queue limits" }).locator(":scope > li");
   function row(queue: string, host: string) {
     return rows.filter({ has: page.getByText(`Limits and evidence for ${queue} · vhost ${host}`, { exact: true }) });
   }
 
   await expect(panel.getByRole("status")).toHaveText("Queues 1–5 of 5");
+  const [hostBox, nameBox] = await Promise.all([vhost.boundingBox(), name.boundingBox()]);
+  expect(hostBox!.width).toBeLessThanOrEqual(280);
+  expect(nameBox!.width).toBeCloseTo(hostBox!.width, 0);
+  expect(nameBox!.y).toBeCloseTo(hostBox!.y, 0);
+  expect(nameBox!.x - hostBox!.x - hostBox!.width).toBeLessThanOrEqual(16);
   await vhost.fill("PAY");
   await name.fill("EVENTS");
   await name.press("Enter");
@@ -605,13 +646,21 @@ test("searches queue limits and shows the evidence available in each capture", a
   await expect(queues).toBeChecked();
 
   await capture.selectOption("static:queue-limits-definitions");
-  await page.getByRole("button", { name: "Review queue limits and stream retention" }).click();
+  await openResultsTab(page, "Queue limits and stream retention");
   await classic.locator("summary").click();
   await expect(classic.getByText("Unknown", { exact: true }).first()).toBeVisible();
   await expect(classic.getByText("Queue argument · 4000")).toBeVisible();
   await expect(classic.getByText("Selected policy missing from the capture").first()).toBeVisible();
   await stream.locator("summary").click();
   await expect(stream.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [narrowHost, narrowName] = await Promise.all([vhost.boundingBox(), name.boundingBox()]);
+  expect(narrowName!.y).toBeGreaterThanOrEqual(narrowHost!.y + narrowHost!.height);
+  for (const field of [narrowHost!, narrowName!]) {
+    expect(field.x).toBeGreaterThanOrEqual(0);
+    expect(field.x + field.width).toBeLessThanOrEqual(390);
+  }
 });
 
 test("inspects policy declarations and broker selections independently", async ({ page }) => {
@@ -622,8 +671,7 @@ test("inspects policy declarations and broker selections independently", async (
   await layoutReady(page);
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();
-  const openInventory = page.getByRole("button", { name: "Open policy inventory" });
-  await openInventory.click();
+  await openResultsTab(page, "Policy inventory");
   const panel = page.getByRole("tabpanel", { name: "Policy inventory" });
   const declarations = panel.getByRole("region", { name: "Declared policies" });
   const selections = panel.getByRole("region", { name: "Observed selections" });
@@ -666,7 +714,7 @@ test("inspects policy declarations and broker selections independently", async (
   await expect(rows.getByRole("button", { name: "Queue events · vhost /west", exact: true })).toBeVisible();
 
   await capture.selectOption("static:policy-inventory-definitions");
-  await openInventory.click();
+  await openResultsTab(page, "Policy inventory");
   await expect(rows).toHaveCount(0);
   await selectPolicy("Regular policy shared · vhost /east").click();
   await expect(selections.getByRole("status")).toHaveText("No confirmed selections for this policy in this capture.");
@@ -683,8 +731,7 @@ test("inspects policy exchange references and potential ties in the selected cap
   await layoutReady(page);
   const exchanges = page.getByRole("checkbox", { name: /Exchanges/ });
   await exchanges.uncheck();
-  const openInventory = page.getByRole("button", { name: "Open policy inventory" });
-  await openInventory.click();
+  await openResultsTab(page, "Policy inventory");
   const panel = page.getByRole("tabpanel", { name: "Policy inventory" });
   await panel.getByRole("button", { name: "Findings", exact: true }).press("Enter");
   const findings = panel.getByRole("region", { name: "Policy findings" });
@@ -712,7 +759,7 @@ test("inspects policy exchange references and potential ties in the selected cap
   await expect(tie.getByRole("list", { name: "Broker-observed selections for orders-b" })).toContainText("orders-secondary");
 
   await capture.selectOption("static:policy-findings-definitions");
-  await openInventory.click();
+  await openResultsTab(page, "Policy inventory");
   await panel.getByRole("button", { name: "Findings", exact: true }).click();
   await expect(kind).toHaveValue("exchange_reference");
   await expect(missing.getByText("Undetermined", { exact: true })).toBeVisible();
@@ -731,11 +778,13 @@ test("loads the catalogue and runs real analyses over plain HTTP on a private ho
   await expect(page.getByRole("combobox", { name: "Capture" })).toHaveValue("static:e2e-static-cycle");
 
   const scc = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/scc-runs"));
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).click();
   expect((await scc).status()).toBe(202);
   await expect(page.getByRole("status", { name: "Cyclic-component operation status" })).toContainText("1 cyclic component found.");
 
   const cycle = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/cycle-runs"));
+  await openResultsTab(page, "Cycles");
   await page.getByRole("button", { name: "Run structural cycles" }).click();
   expect((await cycle).status()).toBe(202);
   await expect(page.getByRole("status", { name: "Structural-cycle operation status" })).toContainText("1 structural cycle found.");
@@ -1065,7 +1114,7 @@ test("navigates topology findings to exact parallel edges and shows shovel evide
   await layoutReady(page);
   await page.getByRole("checkbox", { name: "Queues ▤" }).uncheck();
   const findingsResponse = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology/findings"));
-  await page.getByRole("button", { name: "Review topology findings" }).press("Enter");
+  await openResultsTab(page, "Topology findings");
   const panel = page.getByRole("tabpanel", { name: "Topology findings" });
   const findings: TopologyFindingsPage = await (await findingsResponse).json();
   expect(findings.snapshotRevision).toBe(graph.snapshotRevision);
@@ -1073,7 +1122,15 @@ test("navigates topology findings to exact parallel edges and shows shovel evide
   await expect(panel.getByText("The default exchange can still route messages to this queue by name.")).toBeVisible();
 
   const category = panel.getByRole("combobox", { name: "Finding category" });
+  expect((await category.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width * 0.4);
+  const vhost = panel.getByRole("combobox", { name: "Finding vhost" });
+  const [categoryBox, vhostBox] = await Promise.all([category.boundingBox(), vhost.boundingBox()]);
+  expect(vhostBox!.y).toBeCloseTo(categoryBox!.y, 0);
+  expect(vhostBox!.x).toBeGreaterThan(categoryBox!.x + categoryBox!.width);
+  expect(vhostBox!.x - (categoryBox!.x + categoryBox!.width)).toBeLessThanOrEqual(16);
+  expect(vhostBox!.width).toBeLessThanOrEqual(320);
   await category.selectOption("shovel_unresolved_vhost");
+  await expect(panel.getByRole("status").filter({ hasText: /^Findings / })).toBeVisible();
   await expect(panel.getByText("Source vhost orders · locality unconfirmed. Destination vhost unresolved · locality unconfirmed.")).toBeVisible();
   await category.selectOption("dangling_edge");
   const list = panel.getByRole("list", { name: "Topology findings" });
@@ -1103,10 +1160,25 @@ test("reveals and inspects both redundant topic bindings from topology findings"
   await dialog.getByRole("button", { name: "Close" }).click();
   const graph: TopologyResponse = await (await graphResponse).json();
   await layoutReady(page);
-  await page.getByRole("button", { name: "Review topology findings" }).press("Enter");
+  await openResultsTab(page, "Topology findings");
   const panel = page.getByRole("tabpanel", { name: "Topology findings" });
-  await panel.getByLabel("Finding category").selectOption({ label: "Redundant topic binding" });
-  await panel.getByLabel("Finding vhost").selectOption({ label: "orders" });
+  const category = panel.getByRole("combobox", { name: "Finding category" });
+  await category.selectOption({ label: "Redundant topic binding" });
+  const vhost = panel.getByRole("combobox", { name: "Finding vhost" });
+  await expect(vhost).toBeEditable();
+  await vhost.click();
+  await expect(panel.getByRole("listbox", { name: "Matching virtual hosts" }).getByRole("option"))
+    .toHaveText(["All vhosts"]);
+  await vhost.fill("ORD");
+  await expect(panel.getByRole("option", { name: "All vhosts", exact: true })).toBeVisible();
+  const vhostPage = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology/findings") &&
+    new URL(response.url()).searchParams.get("vhost") === "orders");
+  await vhost.press("ArrowDown");
+  await vhost.press("Enter");
+  expect((await vhostPage).status()).toBe(200);
+  await expect(panel.getByText("Findings 1–1 of 1")).toBeVisible();
+  await expect(vhost).toBeFocused();
+  await expect(vhost).toHaveValue("orders");
   const list = panel.getByRole("list", { name: "Topology findings" });
   await expect(list.getByRole("listitem")).toHaveCount(1);
   await expect(list).toContainText("Topic exchange order-events in vhost orders → queue order-worker in vhost orders");
@@ -1123,6 +1195,18 @@ test("reveals and inspects both redundant topic bindings from topology findings"
     await expect(queues).toBeChecked();
     await page.getByRole("tab", { name: "Topology findings", exact: true }).click();
   }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await vhost.fill("ORD");
+  const matches = panel.getByRole("listbox", { name: "Matching virtual hosts" });
+  await expect(matches.getByRole("option", { name: "orders", exact: true })).toBeVisible();
+  const [categoryBox, fieldBox, popupBox] = await Promise.all([
+    category.boundingBox(), vhost.boundingBox(), matches.boundingBox(),
+  ]);
+  expect(fieldBox!.y).toBeGreaterThanOrEqual(categoryBox!.y + categoryBox!.height);
+  expect(popupBox!.x).toBeGreaterThanOrEqual(fieldBox!.x);
+  expect(popupBox!.x + popupBox!.width).toBeLessThanOrEqual(fieldBox!.x + fieldBox!.width);
+  expect(fieldBox!.x + fieldBox!.width).toBeLessThanOrEqual(390);
 });
 
 test("downloads the full SDK topology even when graph filters hide every resource", async ({ page }, testInfo) => {
@@ -1378,6 +1462,7 @@ test("serves the production app through FastAPI and completes a real SDK workflo
   const startResponse = page.waitForResponse((response) =>
     isApiResponse(response, "POST", "/api/scc-runs"),
   );
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).click();
 
   const started = await startResponse;
@@ -1718,6 +1803,7 @@ test("routes real SDK loops around every resource and the vhost title in explora
   await canvas.screenshot({ path: testInfo.outputPath("loops-exploration.png") });
   await page.setViewportSize(viewport);
   await page.getByRole("button", { name: "Fit view", exact: true }).click();
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).click();
   await expect(page.getByRole("region", { name: "Cyclic components" }).getByText("7 cyclic components found.")).toBeVisible();
   const components = page.getByRole("checkbox", { name: /Cyclic component/ });
@@ -1725,6 +1811,7 @@ test("routes real SDK loops around every resource and the vhost title in explora
   await expectClearRoutes(page);
   await expectSeparateChannels(page);
   await page.screenshot({ path: testInfo.outputPath("loops-components.png") });
+  await openResultsTab(page, "Cycles");
   await page.getByRole("button", { name: "Run structural cycles" }).click();
   await page.locator(".cycle-summary-row").filter({ hasText: "alternate.a" }).click();
   await expect(canvas).toHaveAttribute("data-layout-node-count", "2");
@@ -1755,19 +1842,18 @@ test("searches message-loop candidates and focuses exact SDK cycle paths", async
   await layoutReady(page);
 
   const startsCycle = (response: Response) => isApiResponse(response, "POST", "/api/cycle-runs");
+  await openResultsTab(page, "Cycles");
   const sidebar = page.getByRole("complementary", { name: "Topology exploration controls" });
-  await sidebar.getByRole("button", { name: "Open cycles", exact: true }).click();
   const limitLabel = "Single-vhost cycle limit";
-  const sidebarLimit = sidebar.getByRole("spinbutton", { name: limitLabel });
   const drawerLimit = page.getByRole("tabpanel", { name: "Cycles" }).getByRole("spinbutton", { name: limitLabel });
-  for (const limit of [sidebarLimit, drawerLimit]) {
-    await expect(limit).toHaveAccessibleDescription(/One shared limit counts single-vhost cycles across the capture/);
-  }
-  await sidebarLimit.fill("21");
-  await expect(drawerLimit).toHaveValue("21");
+  await expect(sidebar.getByRole("spinbutton", { name: limitLabel })).toHaveCount(0);
+  await expect(drawerLimit).toHaveAccessibleDescription(/The limit counts single-vhost cycles across the capture/);
+  await drawerLimit.fill("21");
   const structuralStart = page.waitForResponse(startsCycle);
-  await sidebar.getByRole("button", { name: "Run structural cycles" }).click();
-  const structural: CycleRunResponse = await (await structuralStart).json();
+  await page.getByRole("button", { name: "Run structural cycles" }).click();
+  const structuralResponse = await structuralStart;
+  expect(structuralResponse.request().postDataJSON()).toMatchObject({ maxCycles: 21 });
+  const structural: CycleRunResponse = await structuralResponse.json();
   const summaries = page.locator(".cycle-summary-row");
   await expect(summaries.filter({ hasText: "alternate.a" })).toBeVisible();
 
@@ -1812,10 +1898,11 @@ test("explains focused scope and restores exploration while retaining real SDK r
   await page.goto("/");
   await layoutReady(page);
   await page.getByRole("button", { name: "Select none" }).click();
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).click();
   await page.getByRole("checkbox", { name: /Cyclic component 1/ }).check();
   await layoutReady(page);
-  const toggle = page.getByRole("button", { name: "Results & inspection" });
+  const toggle = page.getByRole("button", { name: "Topology analysis", exact: true });
   await toggle.click();
   const mode = page.getByRole("region", { name: "Graph presentation" });
   await page.locator(".topology-canvas").scrollIntoViewIfNeeded();
@@ -1841,6 +1928,7 @@ test("explains focused scope and restores exploration while retaining real SDK r
   await layoutReady(page);
   const canvas = page.locator(".topology-canvas");
   await expect(canvas).toHaveAttribute("data-layout-node-count", "2");
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).click();
   await page.getByRole("checkbox", { name: /Cyclic component 1/ }).check();
   await layoutReady(page);
@@ -1851,9 +1939,9 @@ test("explains focused scope and restores exploration while retaining real SDK r
   await expect(mode).toContainText("overrides vhost scope: 7 resources");
   await expect(canvas).toHaveAttribute("data-layout-node-count", "9");
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openResultsTab(page, "Cycles");
   await page.getByRole("button", { name: "Run structural cycles" }).click();
   await expect(page.getByRole("status", { name: "Structural-cycle operation status" })).toContainText("1 structural cycle found.");
-  await page.getByRole("button", { name: "Open cycles", exact: true }).click();
   await page.locator(".cycle-summary-row").filter({ hasText: "shovel3.ab" }).click();
   await expect(mode).toContainText("Cycle 1 focus");
   await layoutReady(page);
@@ -1885,7 +1973,7 @@ test("explains focused scope and restores exploration while retaining real SDK r
   await expect(canvas).toHaveAttribute("data-layout-node-count", "2");
   await expect(scope.getByRole("checkbox", { name: "topology-demo.region-a", exact: true })).toBeChecked();
   await expect(scope.getByRole("checkbox", { name: "topology-demo.region-b", exact: true })).not.toBeChecked();
-  await page.getByRole("button", { name: "Components (1)", exact: true }).click();
+  await openResultsTab(page, "Components");
   await expect(page.getByRole("checkbox", { name: /Cyclic component 1/ })).not.toBeChecked();
   await page.getByRole("tab", { name: "Cycles", exact: true }).click();
   await expect(page.locator(".cycle-summary-row")).toHaveCount(1);
@@ -1903,13 +1991,13 @@ for (const viewport of [{ width: 1024, height: 640 }, { width: 390, height: 700 
     await completedLayoutGeneration(page);
     const disclosure = page.locator(".controls-disclosure");
     if (viewport.width <= 780) await disclosure.locator("summary").click();
+    await openResultsTab(page, "Components");
     await page.getByRole("button", { name: "Run cyclic components" }).click();
-    await page.getByRole("button", { name: "Open components", exact: true }).click();
     const component = page.getByRole("checkbox", { name: /Cyclic component 1/ });
     await component.check();
     await expect(page.getByRole("region", { name: "Graph presentation" })).toContainText("Component focus");
+    await openResultsTab(page, "Cycles");
     await page.getByRole("button", { name: "Run structural cycles" }).click();
-    await page.getByRole("button", { name: "Open cycles", exact: true }).click();
     const drawer = page.locator(".results-drawer");
     await drawer.getByRole("button", { name: /Cycle 1 / }).click();
     const path = drawer.getByRole("article", { name: "Cycle 1 path" });
@@ -1919,12 +2007,8 @@ for (const viewport of [{ width: 1024, height: 640 }, { width: 390, height: 700 
     const graph = page.locator(".topology-canvas");
     const camera = graph.locator(".react-flow__viewport");
     const transform = await camera.evaluate((element) => element.style.transform);
-    const graphControls = page.getByRole("navigation", { name: "Graph inspection and results" });
-    const graphEntry = graphControls.getByRole("button", { name: "Open inspection" });
-    const graphFocus = viewport.height === 400
-      ? page.getByRole("region", { name: "Topology drawing" })
-      : graphEntry;
-    const drawerToggle = drawer.getByRole("button", { name: "Results & inspection" });
+    const graphFocus = page.getByRole("region", { name: "Topology drawing" });
+    const drawerToggle = drawer.getByRole("button", { name: "Topology analysis", exact: true });
 
     await drawer.getByRole("button", { name: "Return to graph" }).click();
     await expect(drawerToggle).toHaveAttribute("aria-expanded", "false");
@@ -1932,8 +2016,7 @@ for (const viewport of [{ width: 1024, height: 640 }, { width: 390, height: 700 
     await expect(graph).toBeInViewport({ ratio: 0.95 });
     if (viewport.width <= 780) await expect(disclosure).not.toHaveAttribute("open");
 
-    const openCycles = graphControls.getByRole("button", { name: "Cycles (1)", exact: true });
-    await openCycles.click();
+    await openResultsTab(page, "Cycles");
     const showCycle = path.getByRole("button", { name: "Show cycle on graph" });
     await showCycle.focus();
     await page.keyboard.press("Enter");
@@ -1943,7 +2026,7 @@ for (const viewport of [{ width: 1024, height: 640 }, { width: 390, height: 700 
     expect(await completedLayoutGeneration(page)).toBe(generation);
     expect(await camera.evaluate((element) => element.style.transform)).toBe(transform);
 
-    await openCycles.click();
+    await openResultsTab(page, "Cycles");
     await path.getByRole("button", { name: "Clear cycle filter" }).click();
     await expect(graphFocus).toBeFocused();
     await expect(graph).toBeInViewport({ ratio: 0.95 });
@@ -1952,8 +2035,7 @@ for (const viewport of [{ width: 1024, height: 640 }, { width: 390, height: 700 
     await expect(drawer.getByRole("button", { name: /Cycle 1 / })).toBeVisible();
     await expect(path).toHaveCount(0);
 
-    const openComponents = graphControls.getByRole("button", { name: "Components (1)", exact: true });
-    await openComponents.click();
+    await openResultsTab(page, "Components");
     await expect(component).toBeChecked();
     const clearComponent = drawer.getByRole("button", { name: "Clear component filter" });
     await clearComponent.focus();
@@ -2001,11 +2083,13 @@ for (const motion of ["reduce", "no-preference"] as const) {
       await expect(details.getByText(id!, { exact: true })).toBeVisible();
       await expect(details.locator(".relationship-summary")).toHaveText("exchange binding.a in vhost topology-demo.loops → exchange binding.b in vhost topology-demo.loops");
     }
+    await openResultsTab(page, "Components");
     await page.getByRole("button", { name: "Run cyclic components" }).click();
     await page.locator(".scc-component-row").filter({ hasText: "binding.a" }).getByRole("checkbox").check();
     await expect(canvas).toHaveAttribute("data-layout-node-count", "3");
     await layoutReady(page);
     await expectLegendMatchesDrawing(page);
+    await openResultsTab(page, "Cycles");
     await page.getByRole("button", { name: "Run structural cycles" }).click();
     await page.locator(".cycle-summary-row").filter({ hasText: "binding.a" }).first().click();
     await expect(page.getByRole("region", { name: "Graph presentation" })).toContainText(/Cycle \d+ focus/);
@@ -2038,6 +2122,7 @@ test("gives the real SDK three-region shovel cycle separate channels and contain
   await expect(canvas).toHaveAttribute("data-layout-node-count", "9");
   await expectClearRoutes(page);
   await expectSeparateChannels(page);
+  await openResultsTab(page, "Cycles");
   await page.getByRole("button", { name: "Run structural cycles" }).click();
   await page.locator(".cycle-summary-row").filter({ hasText: "shovel3.ab" }).click();
   await expectClearRoutes(page);

@@ -128,6 +128,5 @@ docker rm rabbitmq-topology
 - **Kubernetes operators** can install the repository’s Helm chart. It deploys
   one application pod with a ClusterIP Service and supports Ingress, existing
   authentication Secrets, and a read-only capture volume. [Helm installation and values](charts/rabbitmq-topology-analyzer/README.md#install)
-- **Contributors** can [run the development servers and tests](docs/development.md)
-  or follow the [maintainer reading path](docs/README.md).
+- **Contributors** can [run the development servers and tests](docs/development.md).
 

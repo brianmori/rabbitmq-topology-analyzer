@@ -1,3 +1,4 @@
+import { openResultsTab } from "./results-support.js";
 import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import type { TopologyResponse } from "../src/types/topology.js";
 import { completedLayoutGeneration } from "./layout-support.js";
@@ -703,15 +704,20 @@ test("jumps from the top bar to the graph and results with the keyboard", async 
   await openReadyApp(page, createState());
   const reset = page.getByRole("button", { name: "Reset layout" });
   const skipGraph = page.getByRole("button", { name: "Skip to graph", exact: true });
-  const skipResults = page.getByRole("button", { name: "Skip to results and inspection", exact: true });
+  const skipResults = page.getByRole("button", { name: "Skip to topology analysis", exact: true });
   await reset.focus();
   await page.keyboard.press("Tab");
   await expect(skipGraph).toBeFocused();
   await expect(skipGraph).toBeInViewport();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Open inspection", exact: true })).toBeFocused();
+  await expect(page.getByRole("region", { name: "Topology drawing" })).toBeFocused();
 
-  await page.getByRole("button", { name: "Results & inspection", exact: true }).click();
+  const resource = page.getByRole("button", { name: "Inspect queue Orders.Process, vhost /orders", exact: true });
+  await resource.press("Escape");
+  const toggle = page.getByRole("button", { name: "Topology analysis", exact: true });
+  await expect(toggle).toBeFocused();
+
+  await toggle.click();
   await reset.focus();
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
@@ -744,7 +750,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
     await expect(sidebar.getByRole("button", { name: "Return to graph", exact: true })).toHaveCount(0);
     const generation = await completedLayoutGeneration(page);
     const transform = await viewportTransform(page);
-    const toggle = page.getByRole("button", { name: "Results & inspection" });
+    const toggle = page.getByRole("button", { name: "Topology analysis", exact: true });
     await toggle.click();
     await expectAlignedColumns();
     const resource = page.getByRole("button", { name: "Inspect queue Orders.Process, vhost /orders", exact: true });
@@ -766,23 +772,34 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
     await page.keyboard.press("Enter");
     await expect(page.getByRole("tab", { name: "Inspection", exact: true })).toBeFocused();
 
-    for (const [startLabel, openLabel, tab, status, count] of [
-      ["Run cyclic components", "Open components", "Components", "Cyclic-component operation status", "2 cyclic components found."],
-      ["Run structural cycles", "Open cycles", "Cycles", "Structural-cycle operation status", "52 structural cycles found."],
+    const skipResults = page.getByRole("button", { name: "Skip to topology analysis", exact: true });
+    await expect(sidebar.getByRole("button", { name: /^(Run|Review|Open (results|components|cycles|policy inventory))/ })).toHaveCount(0);
+    for (const [startLabel, tab, status, count] of [
+      ["Run cyclic components", "Components", "Cyclic-component operation status", "2 cyclic components found."],
+      ["Run structural cycles", "Cycles", "Structural-cycle operation status", "52 structural cycles found."],
     ]) {
       if (await toggle.getAttribute("aria-expanded") === "true") await toggle.click();
-      const start = page.getByRole("button", { name: startLabel, exact: true });
-      await start.focus();
-      await page.keyboard.press("Enter");
-      await expect(page.getByRole("status", { name: status })).toContainText(count);
-      await expect(start).toBeFocused();
-      await expect(toggle).toHaveAttribute("aria-expanded", "false");
-      await page.keyboard.press("Tab");
-      await expect(page.getByRole("button", { name: openLabel, exact: true })).toBeFocused();
-      await page.keyboard.press("Enter");
+      await skipResults.press("Enter");
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await page.keyboard.press("ArrowRight");
       const activeTab = page.getByRole("tab", { name: tab, exact: true });
       await expect(activeTab).toBeFocused();
       await expect(activeTab).toBeInViewport();
+      const start = page.getByRole("button", { name: startLabel, exact: true });
+      if (tab === "Components") {
+        const heading = page.getByRole("heading", { name: "Cyclic components", exact: true });
+        const summary = page.getByText(/^A cyclic component groups resources/);
+        const [titleBox, startBox, summaryBox] = await Promise.all([
+          heading.boundingBox(), start.boundingBox(), summary.boundingBox(),
+        ]);
+        expect(startBox!.x).toBeGreaterThan(titleBox!.x + titleBox!.width);
+        expect(startBox!.y).toBeLessThan(titleBox!.y + titleBox!.height);
+        expect(startBox!.y + startBox!.height).toBeLessThan(summaryBox!.y);
+      }
+      await start.press("Enter");
+      await expect(page.getByRole("status", { name: status })).toContainText(count);
+      await expect(start).toBeFocused();
+      await activeTab.focus();
       await page.keyboard.press("ArrowLeft");
       await page.keyboard.press("ArrowRight");
       await expect(activeTab).toBeFocused();
@@ -791,9 +808,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
       await page.keyboard.press("Enter");
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
       await expect(page.getByRole("button", { name: "Return to graph", exact: true })).toHaveCount(0);
-      await expect(page.getByRole("button", { name: /^View details for relationship/ })).toBeFocused();
+      await expect(page.getByRole("region", { name: "Topology drawing" })).toBeFocused();
     }
-    await page.getByRole("button", { name: "Components (2)", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^(Open inspection|Components|Cycles)( \(\d+\))?$/ })).toHaveCount(0);
+    await openResultsTab(page, "Components");
     await expect(page.getByRole("region", { name: "Cyclic components" })).toContainText("2 cyclic components found.");
     await page.keyboard.press("ArrowRight");
     await expect(page.getByRole("region", { name: "Structural cycles" })).toContainText("52 structural cycles found.");
@@ -833,7 +851,7 @@ test("puts the initial narrow-screen graph and capture evidence within reach", a
   await expect(page.locator('.react-flow__node[data-id="n.default"]')).toHaveCount(0);
   await tabTo(page, page.locator(".operations-sidebar").getByRole("button", { name: "Return to graph", exact: true }), true);
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Open inspection", exact: true })).toBeFocused();
+  await expect(page.getByRole("region", { name: "Topology drawing" })).toBeFocused();
   expect(await intersectsScreen()).toBe(true);
   // A return can be activated before the browser delivers the opening
   // disclosure's asynchronous toggle event.
@@ -846,7 +864,7 @@ test("puts the initial narrow-screen graph and capture evidence within reach", a
   });
   expect(opened).toBe(true);
   await expect(disclosure.locator("..")).not.toHaveAttribute("open");
-  await expect(page.getByRole("button", { name: "Open inspection", exact: true })).toBeFocused();
+  await expect(page.getByRole("region", { name: "Topology drawing" })).toBeFocused();
   expect(await intersectsScreen()).toBe(true);
   const transform = await viewportTransform(page);
   await panCanvas(page);
@@ -1168,6 +1186,7 @@ test("retains SCC and cycle results, pages, and focuses a cross-vhost shovel pat
   await openReadyApp(page, state);
   const topologyRequests = state.topologyRequests.length;
 
+  await openResultsTab(page, "Components");
   const startScc = page.getByRole("button", { name: "Run cyclic components" });
   await startScc.focus();
   await page.keyboard.press("Enter");
@@ -1198,6 +1217,7 @@ test("retains SCC and cycle results, pages, and focuses a cross-vhost shovel pat
   await crossVhostResult.getByText("Show all resources").click();
   await expect(crossVhostResult.getByText("shovel orders-to-audit in /orders", { exact: true })).toBeVisible();
 
+  await openResultsTab(page, "Cycles");
   const startCycles = page.getByRole("button", { name: "Run structural cycles" });
   await startCycles.focus();
   await page.keyboard.press("Enter");
@@ -1242,6 +1262,7 @@ test("reloads an active run without a duplicate start", async ({ page }) => {
   state.sccMode = "running";
   await openReadyApp(page, state);
 
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).click();
   await expect(
     page.getByRole("status", { name: "Cyclic-component operation status" }),
@@ -1262,8 +1283,9 @@ test("cancels active work and reconciles an expired snapshot", async ({ page }) 
   state.cycleMode = "running";
   await openReadyApp(page, state);
 
+  await openResultsTab(page, "Cycles");
   await page.getByRole("button", { name: "Run structural cycles" }).press("Enter");
-  const cancel = page.getByRole("button", { name: "Cancel analysis" });
+  const cancel = page.getByRole("button", { name: "Cancel cycle search" });
   await cancel.focus();
   await page.keyboard.press("Enter");
   await expect(
@@ -1272,6 +1294,7 @@ test("cancels active work and reconciles an expired snapshot", async ({ page }) 
   expect(state.cycleCancels).toBe(1);
 
   state.sccMode = "missing";
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).press("Enter");
   await expect(page.getByRole("combobox", { name: "Capture" })).toHaveValue(
     "static:audit-production",
@@ -1489,11 +1512,13 @@ test("separates cross-vhost return lanes and leaves a horizontal approach to SCC
     });
     return json(route, cycle, route.request().method() === "POST" ? 202 : 200);
   });
+  await openResultsTab(page, "Components");
   await page.getByRole("button", { name: "Run cyclic components" }).click();
   await page.getByRole("checkbox", { name: /Cyclic component 1/ }).check();
   const returns = [edges[5]!, edges[10]!];
   for (const mode of ["scc", "cycle"]) {
     if (mode === "cycle") {
+      await openResultsTab(page, "Cycles");
       await page.getByRole("button", { name: "Run structural cycles" }).click();
       await page.getByRole("button", { name: /Cycle 1 / }).click();
     }
@@ -1537,6 +1562,7 @@ test("retains exact parallel and self-loop wire IDs through real-canvas cycle fo
       edgeIds: selfLoop ? ["e.geometry.loop"] : ["e.geometry.beta", "e.geometry.return"],
     });
   });
+  await openResultsTab(page, "Cycles");
   await page.getByRole("button", { name: "Run structural cycles" }).click();
   const ids = () => page.locator(".edge-inspect-button").evaluateAll((buttons) =>
     buttons.map((button) => button.getAttribute("data-edge-id")).sort());
@@ -1573,8 +1599,10 @@ for (const operation of ["scc", "cycle"] as const) {
       if (new URL(request.url()).pathname === "/api/analyses") catalogueReads += 1;
     });
     await openReadyApp(page, state);
+    await openResultsTab(page, "Components");
     await page.getByRole("button", { name: "Run cyclic components" }).click();
     await page.getByRole("checkbox", { name: /Cyclic component 1/ }).check();
+    await openResultsTab(page, "Cycles");
     await page.getByRole("button", { name: "Run structural cycles" }).click();
     await page.getByRole("button", { name: /Cycle 2 / }).click();
     await expect(page.getByRole("article", { name: "Cycle 2 path" })).toBeVisible();
@@ -1593,6 +1621,8 @@ for (const operation of ["scc", "cycle"] as const) {
       } else await route.fallback();
     });
     const label = operation === "scc" ? "Run cyclic components" : "Run structural cycles";
+    const tab = operation === "scc" ? "Components" : "Cycles";
+    await openResultsTab(page, tab);
     await page.getByRole("button", { name: label }).click();
     await expect(page.getByRole("button", { name: "Inspect exchange revised.orders.events, vhost /orders" })).toBeVisible();
     await expect(page.locator(".topology-canvas")).toHaveAttribute("data-layout-state", "ready");
@@ -1605,6 +1635,7 @@ for (const operation of ["scc", "cycle"] as const) {
     ])).toEqual([null, null]);
     expect(catalogueReads).toBe(2);
     expect(state.topologyRequests).toHaveLength(2);
+    await openResultsTab(page, tab);
     await page.getByRole("button", { name: label }).click();
     await expect.poll(() => requests.length).toBe(2);
     expect(requests.map((request) => request.snapshotRevision)).toEqual([REVISION_A, REVISION_B]);
@@ -1618,6 +1649,8 @@ for (const operation of ["scc", "cycle"] as const) {
 for (const operation of ["scc", "cycle"] as const) {
   const storageKey = `rabbitmq-topology-active-${operation}-run`;
   const startLabel = operation === "scc" ? "Run cyclic components" : "Run structural cycles";
+  const cancelLabel = operation === "scc" ? "Cancel analysis" : "Cancel cycle search";
+  const tab = operation === "scc" ? "Components" : "Cycles";
   const statusLabel =
     operation === "scc" ? "Cyclic-component operation status" : "Structural-cycle operation status";
 
@@ -1648,13 +1681,14 @@ for (const operation of ["scc", "cycle"] as const) {
         await route.fallback();
       }
     });
+    await openResultsTab(page, tab);
     await page.getByRole("button", { name: startLabel }).click();
-    await expect(page.getByRole("button", { name: "Cancel analysis" })).toBeVisible();
+    await expect(page.getByRole("button", { name: cancelLabel })).toBeVisible();
     const recovery = await page.evaluate((key) => sessionStorage.getItem(key), storageKey);
     expect(JSON.parse(recovery!).runId).toBeTruthy();
     await expect.poll(() => times.length).toBe(1);
     expect(await page.evaluate((key) => sessionStorage.getItem(key), storageKey)).toBe(recovery);
-    await expect(page.getByRole("button", { name: "Cancel analysis" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: cancelLabel })).toBeEnabled();
     await expect(page.getByRole("button", { name: /running…/ })).toBeDisabled();
     await expect.poll(() => times.length, { timeout: 10_000 }).toBe(3);
     await expect(page.getByRole("status", { name: statusLabel })).toContainText(
@@ -1688,11 +1722,12 @@ for (const operation of ["scc", "cycle"] as const) {
       if (admissions.length === 1) await route.abort("failed");
       else await json(route, operation === "scc" ? state.lastSccRun : state.lastCycleRun, 202);
     });
+    await openResultsTab(page, tab);
     await page.getByRole("button", { name: startLabel }).click();
     await expect.poll(() => admissions.length).toBe(1);
     const unknown = await page.evaluate((key) => sessionStorage.getItem(key), storageKey);
     expect(JSON.parse(unknown!).runId).toBeNull();
-    await expect(page.getByRole("button", { name: "Cancel analysis" })).toBeVisible();
+    await expect(page.getByRole("button", { name: cancelLabel })).toBeVisible();
     expect(admissions).toHaveLength(2);
     expect(admissions[0]!.key).toBeTruthy();
     expect(admissions[1]).toEqual(admissions[0]);
@@ -1710,7 +1745,7 @@ for (const operation of ["scc", "cycle"] as const) {
     const known = await page.evaluate((key) => sessionStorage.getItem(key), storageKey);
     expect(JSON.parse(known!).idempotencyKey).toBe(admissions[0]!.key);
     expect(JSON.parse(known!).runId).toBeTruthy();
-    await page.getByRole("button", { name: "Cancel analysis" }).click();
+    await page.getByRole("button", { name: cancelLabel }).click();
     await expect(page.getByRole("status", { name: statusLabel })).toContainText("cancelled");
     expect(await page.evaluate((key) => sessionStorage.getItem(key), storageKey)).toBeNull();
     await page.waitForTimeout(2200);
@@ -1730,7 +1765,7 @@ for (const width of [320, 390, 780, 781, 800, 820, 900, 1024, 1440]) {
     await openReadyApp(page, state);
     const canvas = page.locator(".topology-canvas");
     const drawer = page.locator(".drawer-content");
-    const toggle = page.getByRole("button", { name: "Results & inspection" });
+    const toggle = page.getByRole("button", { name: "Topology analysis", exact: true });
 
     const expectDocumentFits = async () => {
       await expect.poll(() => page.evaluate(() => Math.max(
@@ -1755,9 +1790,15 @@ for (const width of [320, 390, 780, 781, 800, 820, 900, 1024, 1440]) {
     await toggle.press("Enter");
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
 
+    await openResultsTab(page, "Components");
     await page.getByRole("button", { name: "Run cyclic components" }).click();
     const component = page.getByRole("checkbox", { name: /Cyclic component 1/ });
     await expect(component).toBeVisible();
+    await openResultsTab(page, "Cycles");
+    const mode = page.getByRole("combobox", { name: "Cycle search mode" });
+    const limit = page.getByRole("spinbutton", { name: "Single-vhost cycle limit" });
+    expect((await mode.boundingBox())!.width).toBeLessThan(240);
+    expect((await limit.boundingBox())!.width).toBeLessThanOrEqual(160);
     await page.getByRole("button", { name: "Run structural cycles" }).click();
     const cycle = page.getByRole("button", { name: /Cycle 2 / });
     await expect(cycle).toBeVisible();
@@ -1767,6 +1808,9 @@ for (const width of [320, 390, 780, 781, 800, 820, 900, 1024, 1440]) {
     const sort = page.getByRole("combobox", { name: "Sort summaries" });
     const minimum = page.getByRole("spinbutton", { name: "Minimum length" });
     const maximum = page.getByRole("spinbutton", { name: "Maximum length" });
+    expect((await sort.boundingBox())!.width).toBeLessThan(240);
+    expect((await minimum.boundingBox())!.width).toBeLessThanOrEqual(160);
+    expect((await maximum.boundingBox())!.width).toBeLessThanOrEqual(160);
     const next = page.getByRole("button", { name: "Next", exact: true });
     for (const control of [sort, minimum, maximum, next, cycle]) {
       await control.scrollIntoViewIfNeeded();
