@@ -366,6 +366,7 @@
 
 .cycle-filter-grid,
 .routing-key-fields,
+.routing-expectation-fields,
 .report-filters {
   display: flex;
   flex-wrap: wrap;
@@ -375,6 +376,7 @@
 
 .cycle-filter-grid label,
 .routing-key-fields > .routing-field,
+.routing-expectation-fields > .routing-field,
 .report-filters > .routing-field {
   max-inline-size: 100%;
 }
@@ -383,6 +385,8 @@
 .report-filters > :has(.searchable-picker) { inline-size: min(100%, 18rem); }
 
 .routing-key-input { inline-size: min(100%, 24rem); }
+.routing-expectation-fields > :has(.searchable-picker) { inline-size: min(100%, 13rem); }
+.routing-expectation-fields > .routing-key-input { inline-size: min(100%, 14rem); }
 .cycle-filter-grid input { inline-size: min(100%, 9rem); }
 
 .cycle-filter-grid label,

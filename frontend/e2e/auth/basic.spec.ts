@@ -686,6 +686,7 @@ test("a Basic viewer edits and recovers an ordered routing batch", async ({ brow
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {
     const page = await context.newPage();
+    await page.setViewportSize({ width: 1024, height: 768 });
     await page.goto(basicOrigin);
     await readyGraph(page);
     const panel = await openRoutingCapture(page, "routing-fanout");
@@ -695,6 +696,14 @@ test("a Basic viewer edits and recovers an ordered routing batch", async ({ brow
     const [noteBox, labelBox] = await Promise.all([note.boundingBox(), workflow.locator("..").boundingBox()]);
     expect(labelBox!.y - noteBox!.y - noteBox!.height).toBeGreaterThanOrEqual(10);
     expect((await workflow.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width / 2);
+    const expectation = panel.getByRole("combobox", { name: "Expectation", exact: true });
+    const [fieldWidth, longestChoice] = await expectation.evaluate((control: HTMLSelectElement) => {
+      const style = getComputedStyle(control);
+      const canvas = document.createElement("canvas").getContext("2d")!;
+      canvas.font = style.font;
+      return [control.clientWidth, Math.max(...Array.from(control.options, (option) => canvas.measureText(option.label).width))];
+    });
+    expect(fieldWidth).toBeGreaterThan(longestChoice);
     await workflow.selectOption("batch");
     const name = panel.getByRole("textbox", { name: "Check name" });
     const add = panel.getByRole("button", { name: "Add check" });
