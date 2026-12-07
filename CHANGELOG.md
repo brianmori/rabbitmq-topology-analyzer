@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Release the development server ports when a server hangs during shutdown.
 - Keep the full Routing expectation choice readable at laptop widths.
 - Separate analysis introductions from the controls that follow them.
 - Keep the previous exchange coverage rows visible while filtering so typing

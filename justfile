@@ -25,13 +25,37 @@ dev:
     backend_pid=''
     frontend_pid=''
 
-    cleanup() {
-        trap - EXIT INT TERM
+    signal_dev_servers() {
+        local server_pid
         for server_pid in "$backend_pid" "$frontend_pid"; do
             if [[ -n "$server_pid" ]]; then
-                kill -TERM -- "-$server_pid" 2>/dev/null || true
+                kill -s "$1" -- "-$server_pid" 2>/dev/null || true
             fi
         done
+    }
+
+    dev_servers_running() {
+        local server_pid
+        for server_pid in "$backend_pid" "$frontend_pid"; do
+            if [[ -n "$server_pid" ]] && kill -0 -- "-$server_pid" 2>/dev/null; then
+                return 0
+            fi
+        done
+        return 1
+    }
+
+    cleanup() {
+        trap - EXIT
+        trap '' INT TERM
+        signal_dev_servers TERM
+        for attempt in {1..5}; do
+            if ! dev_servers_running; then break; fi
+            sleep 1
+        done
+        if dev_servers_running; then
+            printf 'A development server did not stop after 5 seconds. Forcing shutdown.\n' >&2
+            signal_dev_servers KILL
+        fi
         wait 2>/dev/null || true
     }
 

@@ -104,7 +104,13 @@ After updating the files or manifest, run `docker restart rabbitmq-topology-stat
 to reload them. Restart also clears session uploads and analysis results.
 
 For shovel locality, the optional `inClusterAmqpHosts` field lists hostnames
-that belong to that entry’s cluster. See the [manifest and metadata reference](design/data-lifecycle.md#41-static-sources--decided).
+that belong to that entry’s cluster. Set it on the cluster object alongside
+`definitionsPath`.
+
+The cluster object can also include an optional `metadataPath` pointing to a
+JSON file with `"schemaVersion": 1` and optional `description` and
+`ownerContact` strings. The same relative-path rules apply to that file.
+Metadata describes the capture and does not affect topology analysis.
 
 ## Mounted files and permissions
 
@@ -159,7 +165,7 @@ The analyzer enforces two application roles.
 
 | Role | What it allows |
 | --- | --- |
-| `viewer` | Inspect and export accessible topologies. Start analyses, read their results, and cancel runs started in the same session. |
+| `viewer` | Inspect and export accessible topologies. Read Users and permissions on shared static and same-session private captures. Start analyses, read their results, and cancel runs started in the same session. |
 | `analyst` | All viewer actions, plus uploading, replacing, and deleting the session’s captures. Submit two captures for comparison and read the resulting private report. |
 
 Mount a static capture when everyone with viewer access should see it.
@@ -172,7 +178,6 @@ user’s `roles` array in `users.json`. With [OIDC](#oidc-example), map values
 from the configured ID-token claim to roles in `role-mapping.json`. A user
 who signs in without a matching role has no topology access. With `none`,
 every caller has the analyst role and session ownership still applies.
-[Full authorization matrix](design/api-contract.md#authorization-matrix--decided-for-the-authenticated-modes)
 
 ## HTTP Basic example
 
@@ -333,9 +338,8 @@ resources; it is not authentication. Basic uses the verified username as the
 other owner component. OIDC ownership comes from the server session and
 survives token refresh. Authenticated production requires HTTPS; loopback HTTP
 and insecure OIDC cookies are permitted only by the explicit development
-exception, not by these production examples. See the canonical
-[authentication contract](design/data-lifecycle.md#121-authentication-mode-and-common-transport-contract--decided)
-for protocol details.
+exception. See the [runtime configuration reference](#runtime-configuration-reference)
+for provider settings and defaults.
 
 ## Runtime configuration reference
 
@@ -482,9 +486,8 @@ stop/remove the old container, and recreate it with the same chosen settings
 and read-only mounts. This deliberately discards ephemeral work; keep original
 captures outside the container. Rollback similarly recreates the previous
 digest. There is no rolling multi-replica upgrade or session migration.
-Advanced deployment details are in the
-[storage/authentication design](design/data-lifecycle.md) and
-[release checklist](release-checklist.md).
+See [capacity, writable storage, and restart behavior](#capacity-writable-storage-and-restart-behavior)
+for what to expect after recreating the container.
 
 ## Backend logging
 
