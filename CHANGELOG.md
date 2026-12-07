@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Separate analysis introductions from the controls that follow them.
 - Keep the previous exchange coverage rows visible while filtering so typing
   in the search box keeps its place on the page.
 - Keep permission patterns and wildcard labels readable without overlapping

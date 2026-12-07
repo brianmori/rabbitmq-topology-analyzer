@@ -269,6 +269,9 @@ test("a Basic viewer explores exchange routing coverage and reveals an exact exc
     await openResultsTab(page, "Exchange routing coverage");
     const panel = page.getByRole("tabpanel", { name: "Exchange routing coverage" });
     const keyContext = panel.getByRole("combobox", { name: "Routing key context" });
+    const intro = panel.getByText(/^Initial queue destinations for the selected routing context/);
+    const [introBox, keyLabelBox] = await Promise.all([intro.boundingBox(), keyContext.locator("..").boundingBox()]);
+    expect(keyLabelBox!.y - introBox!.y - introBox!.height).toBeGreaterThanOrEqual(10);
     const search = panel.getByRole("searchbox", { name: "Search exchanges" });
     const run = panel.getByRole("button", { name: "Run exchange coverage" });
     const rows = panel.getByRole("list", { name: "Exchange routing evidence" }).locator(":scope > li");
@@ -687,7 +690,10 @@ test("a Basic viewer edits and recovers an ordered routing batch", async ({ brow
     await readyGraph(page);
     const panel = await openRoutingCapture(page, "routing-fanout");
     const workflow = panel.getByLabel("Routing workflow");
+    const note = panel.getByText("Predictions from captured configuration. Each check uses the full capture.", { exact: true });
     await expect(workflow).toHaveValue("single");
+    const [noteBox, labelBox] = await Promise.all([note.boundingBox(), workflow.locator("..").boundingBox()]);
+    expect(labelBox!.y - noteBox!.y - noteBox!.height).toBeGreaterThanOrEqual(10);
     expect((await workflow.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width / 2);
     await workflow.selectOption("batch");
     const name = panel.getByRole("textbox", { name: "Check name" });
