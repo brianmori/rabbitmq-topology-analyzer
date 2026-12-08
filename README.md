@@ -45,20 +45,20 @@ The sample below lets you try it without a RabbitMQ broker or a capture of your 
 Pull the image from [Docker Hub](https://hub.docker.com/r/brianmori/rabbitmq-topology-analyzer).
 
 ```bash
-IMAGE=brianmori/rabbitmq-topology-analyzer:0.3.0
+IMAGE=brianmori/rabbitmq-topology-analyzer:0.4.0
 docker pull "$IMAGE"
 ```
 
-The `0.3.0` tag selects the release used in this guide. Use `latest` to try
+The `0.4.0` tag selects the release used in this guide. Use `latest` to try
 the newest stable release. For repeatable deployments, [pin the image by digest](docs/docker.md#pin-the-image-by-digest).
 
 <details>
 <summary>Build the image from source</summary>
 
-Run this from the root of the v0.3.0 checkout.
+Run this from the root of the v0.4.0 checkout.
 
 ```bash
-IMAGE=rabbitmq-topology-analyzer:0.3.0-local
+IMAGE=rabbitmq-topology-analyzer:0.4.0-local
 docker build --tag "$IMAGE" .
 ```
 

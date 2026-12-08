@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+Inspect captured users, permissions, and vhost caps. Check configured queue
+policies, investigate shadowed policies and redundant topic bindings, and
+compare effective queue settings across captures.
+
 ### Added
 
 - Open Users and permissions on a readable shared or uploaded capture. Search
@@ -227,7 +233,8 @@ analyze captured RabbitMQ configurations offline.
 > application sessions, jobs, and retained results. Configured static captures
 > load again at startup.
 
-[Unreleased]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/brianmori/rabbitmq-topology-analyzer/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/brianmori/rabbitmq-topology-analyzer/releases/tag/v0.1.0
