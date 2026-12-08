@@ -252,13 +252,13 @@ uses the token after approval.
 
 | Git tag | Application versions | Published image tags |
 |---|---|---|
-| `v0.3.0` | Backend/frontend `0.3.0` | `0.3.0`, `sha-COMMIT`, `latest` |
+| `v0.4.0` | Backend/frontend `0.4.0` | `0.4.0`, `sha-COMMIT`, `latest` |
 | `v0.4.0-rc.1` | Backend `0.4.0rc1`, frontend `0.4.0-rc.1` | `0.4.0-rc.1`, `sha-COMMIT` |
 
 Prepare the metadata for a proposed tag from the repository root:
 
 ```bash
-just release-prepare v0.3.0
+just release-prepare v0.4.0
 ```
 
 The command updates the backend package and its lock entry, frontend version,

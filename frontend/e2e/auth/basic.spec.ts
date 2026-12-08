@@ -373,9 +373,14 @@ test("a Basic viewer explores exchange routing coverage and reveals an exact exc
     await expect(panel.getByText("Exchanges 1–2 of 2")).toBeVisible();
 
     await page.setViewportSize({ width: 390, height: 844 });
-    const [contextBox, keyBox] = await Promise.all([keyContext.boundingBox(), keyInput.boundingBox()]);
-    expect(keyBox!.y).toBeGreaterThanOrEqual(contextBox!.y + contextBox!.height);
-    expect(keyBox!.x + keyBox!.width).toBeLessThanOrEqual(390);
+    // Compare both fields at the same scroll position after resizing.
+    const [contextBox, keyBox] = await keyContext.or(keyInput).evaluateAll((controls) =>
+      controls.map((control) => {
+        const { top, bottom, right } = control.getBoundingClientRect();
+        return { top, bottom, right };
+      }));
+    expect(keyBox.top).toBeGreaterThanOrEqual(contextBox.bottom);
+    expect(keyBox.right).toBeLessThanOrEqual(390);
     await keyContext.focus();
     await page.keyboard.press("Tab");
     await expect(keyInput).toBeFocused();
