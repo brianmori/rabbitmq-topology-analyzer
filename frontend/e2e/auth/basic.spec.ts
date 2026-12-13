@@ -504,6 +504,47 @@ test("a Basic viewer checks routing expectations against the complete captured c
   }
 });
 
+test("a Basic viewer distinguishes omitted bindings from a captured empty section", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    for (const [section, verdict, status] of [
+      ["omitted", "undetermined", "Undetermined"],
+      ["empty", "violated", "No destination"],
+    ]) {
+      const routing = await openRoutingCapture(page, `routing-bindings-${section}`);
+      await chooseRoutingOrigin(routing, "/", "publ", "publish");
+      await routing.getByRole("checkbox", { name: "A · vhost /", exact: true }).check();
+      await routing.getByRole("button", { name: "Run routing check" }).press("Enter");
+      const result = routing.getByRole("region", { name: `Verdict: ${verdict}` });
+      await expect(result).toBeVisible();
+      const gap = "The bindings section was not captured.";
+      await expect(result.getByText(gap)).toHaveCount(section === "omitted" ? 1 : 0);
+
+      await openResultsTab(page, "Exchange routing coverage");
+      const coverage = page.getByRole("tabpanel", { name: "Exchange routing coverage" });
+      await coverage.getByLabel("Routing key context").selectOption("concrete");
+      await coverage.getByRole("textbox", { name: "Routing key", exact: true }).fill("A");
+      await coverage.getByRole("button", { name: "Run exchange coverage" }).press("Enter");
+      const rows = coverage.getByRole("list", { name: "Exchange routing evidence" }).locator(":scope > li");
+      const publish = rows.filter({ has: page.getByText("Evidence for publish · vhost /", { exact: true }) });
+      await expect(publish.getByText(status, { exact: true })).toBeVisible();
+      await publish.locator("summary").press("Enter");
+      await expect(publish.getByText(gap)).toHaveCount(section === "omitted" ? 1 : 0);
+      const defaultExchange = rows.filter({
+        has: page.getByText("Evidence for (unnamed default exchange) · vhost /", { exact: true }),
+      });
+      await expect(defaultExchange.getByText("Destination possible", { exact: true })).toBeVisible();
+      await defaultExchange.locator("summary").press("Enter");
+      await expect(defaultExchange.getByRole("button", { name: "A · vhost /", exact: true })).toBeVisible();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 test("routing destinations navigate by exact queue identity and reveal hidden queues on request", async ({ browser }) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {

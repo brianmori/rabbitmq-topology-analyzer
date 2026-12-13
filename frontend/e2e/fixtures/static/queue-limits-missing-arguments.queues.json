@@ -1,0 +1,6 @@
+[
+  {"name": "events", "vhost": "/ops", "durable": true, "auto_delete": false, "type": "quorum",
+    "node": "rabbit@fixture", "state": "running",
+    "arguments": {"x-queue-type": "quorum", "x-message-ttl": 3000, "x-expires": 8000, "fixture-private": "opaque-fixture-value"},
+    "policy": null, "operator_policy": null, "effective_policy_definition": {}}
+]

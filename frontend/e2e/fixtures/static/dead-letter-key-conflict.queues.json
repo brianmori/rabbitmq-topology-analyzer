@@ -1,0 +1,10 @@
+[
+  {"name": "direct-source", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic",
+    "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"},
+    "policy": "dead-letter-policy", "effective_policy_definition": {"dead-letter-routing-key": "observed-key"}},
+  {"name": "fanout-source", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic",
+    "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"},
+    "policy": "dead-letter-policy", "effective_policy_definition": {"dead-letter-routing-key": "observed-key"}},
+  {"name": "dead-target", "vhost": "/", "durable": true, "auto_delete": false, "type": "classic",
+    "node": "rabbit@fixture", "state": "running", "arguments": {"x-queue-type": "classic"}, "policy": null}
+]

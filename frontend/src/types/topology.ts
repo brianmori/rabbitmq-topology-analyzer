@@ -539,8 +539,11 @@ export type RoutingUncertainty =
   | "message_headers_not_captured"
   | "unsupported_routing_semantics"
   | "missing_resource"
+  | "bindings_not_captured"
+  | "queues_not_captured"
   | "incomplete_binding"
   | "conflicting_routes"
+  | "conflicting_exchange_types"
   | "policy_selection_not_captured"
   | "exchange_arguments_not_captured";
 
@@ -607,7 +610,10 @@ export interface RoutingCoveragePage {
 
 export type DeadLetterCoverageStatus = RoutingCoverageStatus | "no_dlx" | "missing_exchange" | "not_applicable";
 
-export type DeadLetterUncertainty = RoutingUncertainty | "unsupported_queue_type" | "dlx_route_not_captured";
+export type DeadLetterUncertainty =
+  | Exclude<RoutingUncertainty, "queues_not_captured" | "conflicting_exchange_types">
+  | "unsupported_queue_type"
+  | "dlx_route_not_captured";
 
 export interface DeadLetterCoverageRunResponse extends RunBase {
   operation: "dead_letter_coverage";

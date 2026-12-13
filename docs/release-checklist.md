@@ -79,8 +79,9 @@ working tree based on `5e28574`.
 
 ## Immutable SDK release gate
 
-The application consumes the exact published `rabbitmq-management-sdk==0.8.0`
-through `backend/uv.lock`, without a sibling checkout or local source override.
+The application consumes the exact published `rabbitmq-management-sdk` version
+pinned in `backend/pyproject.toml` through `backend/uv.lock`, without a sibling
+checkout or local source override.
 The dependency tests guard the registry hashes and installed import origin;
 the image smoke checks the installed SDK and application distributions against
 the lock. The SDK is already published; publishing it again is not a release task.

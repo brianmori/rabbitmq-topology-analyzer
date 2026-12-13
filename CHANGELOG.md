@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Upgrade to the published `rabbitmq-management-sdk` 0.9.0 release. Routing
+  checks distinguish omitted bindings from an empty section. Dead-letter
+  coverage retains known exchanges and destinations when routing keys
+  conflict. Queue limits can use observed quorum TTL and expiry when
+  definitions omit queue arguments.
+
 ## [0.4.0] - 2026-12-07
 
 Inspect captured users, permissions, and vhost caps. Check configured queue

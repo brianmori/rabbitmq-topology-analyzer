@@ -670,6 +670,43 @@ def test_redundant_topic_binding_findings_preserve_exact_pairs_and_argument_cove
         assert "orders.updated" in edges
 
 
+def test_queue_limits_use_observed_quorum_arguments_when_definitions_omit_the_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    with TestClient(app) as client:
+        query = {"source": "static", "analysis_id": "queue-limits-missing-arguments"}
+        graph = client.get("/api/topology", params=query)
+        assert graph.status_code == 200, graph.text
+        graph_data = graph.json()
+        response = client.get(
+            "/api/topology/queue-limits",
+            params={**query, "snapshot_revision": graph_data["snapshotRevision"]},
+        )
+        assert response.status_code == 200, response.text
+        (row,) = response.json()["items"]
+        assert (row["vhost"], row["name"], row["queueType"]) == ("/ops", "events", "quorum")
+        assert row["nodeId"] == next(
+            node["id"] for node in graph_data["nodes"] if node["type"] == "queue"
+        )
+        for key, value in (("messageTtlMs", "3000"), ("queueExpiryMs", "8000")):
+            assert row[key] == {
+                "status": "known",
+                "value": value,
+                "uncertainties": [],
+                "evidence": [
+                    {
+                        "source": "observed_queue_argument",
+                        "policyName": None,
+                        "value": value,
+                        "valueOmitted": False,
+                    }
+                ],
+            }
+        assert "opaque-fixture-value" not in response.text
+
+
 def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

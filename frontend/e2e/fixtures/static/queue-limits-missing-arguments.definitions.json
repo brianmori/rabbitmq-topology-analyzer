@@ -1,0 +1,10 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "vhosts": [{"name": "/ops", "metadata": {"default_queue_type": "quorum"}}],
+  "policies": [],
+  "queues": [
+    {"name": "events", "vhost": "/ops", "durable": true, "auto_delete": false}
+  ],
+  "exchanges": [],
+  "bindings": []
+}

@@ -19,15 +19,30 @@ const STATUS_LABELS: Record<DeadLetterCoverageStatus, string> = {
 const UNCERTAINTY_LABELS: Record<DeadLetterUncertainty, string> = {
   ...ROUTING_UNCERTAINTY_LABELS,
   routing_key_not_captured: "Original message routing keys or a binding key are unavailable.",
-  conflicting_routes: "The capture contains conflicting routes.",
   unsupported_queue_type: "The SDK could not evaluate this queue type.",
   dlx_route_not_captured: "The capture lacks the effective dead-letter route.",
 };
+
+type DeadLetterIssue = DeadLetterCoverageRow["issues"][number];
+
+function isQueueRouteConflict({ resource, reason }: DeadLetterIssue): boolean {
+  return reason === "conflicting_routes" && resource.kind === "queue";
+}
+
+function issueLabel(row: DeadLetterCoverageRow, issue: DeadLetterIssue): string {
+  if (isQueueRouteConflict(issue)) {
+    return row.deadLetterExchange
+      ? "Captured policy evidence disagrees on the dead-letter routing key."
+      : "The capture contains conflicting dead-letter exchange evidence.";
+  }
+  return UNCERTAINTY_LABELS[issue.reason];
+}
 
 function keyEvidence(row: DeadLetterCoverageRow): string {
   if (row.routingKey !== null) return routingKeyLabel(row.routingKey);
   if (row.status === "no_dlx") return "No dead-letter route configured";
   if (row.status === "not_applicable" && !row.deadLetterExchange) return "Inapplicable";
+  if (row.deadLetterExchange && row.issues.some(isQueueRouteConflict)) return "Conflicting routing-key evidence";
   if (row.issues.some(({ reason }) => reason === "dlx_route_not_captured") || !row.deadLetterExchange) {
     return "Not captured";
   }
@@ -124,8 +139,8 @@ function QueueResults({ run, onStart, computeRunActive, offset, onOffsetChange, 
                 </>}
                 {row.issues.length > 0 && <>
                   <h4>Uncertainty reasons</h4>
-                  <ul>{row.issues.map(({ resource, reason }) => <li key={`${resource.nodeId}:${reason}`}>
-                    {UNCERTAINTY_LABELS[reason]} {resourceLink(resource)}
+                  <ul>{row.issues.map((issue) => <li key={`${issue.resource.nodeId}:${issue.reason}`}>
+                    {issueLabel(row, issue)} {resourceLink(issue.resource)}
                   </li>)}</ul>
                 </>}
               </details>
