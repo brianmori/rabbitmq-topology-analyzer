@@ -16,6 +16,16 @@
       "clusters": [{"definitionsPath": "routing-fanout.definitions.json"}]
     },
     {
+      "analysisId": "routing-bindings-omitted",
+      "label": "Routing with omitted bindings",
+      "clusters": [{"definitionsPath": "routing-bindings-omitted.definitions.json"}]
+    },
+    {
+      "analysisId": "routing-bindings-empty",
+      "label": "Routing with an empty bindings section",
+      "clusters": [{"definitionsPath": "routing-bindings-empty.definitions.json"}]
+    },
+    {
       "analysisId": "service-accounts",
       "label": "Shared service-account declarations",
       "clusters": [{"definitionsPath": "service-accounts.definitions.json"}]
@@ -35,11 +45,29 @@
       }]
     },
     {
+      "analysisId": "routing-dead-letter-key-conflict",
+      "label": "Dead-letter coverage with conflicting keys",
+      "clusters": [{
+        "definitionsPath": "dead-letter-key-conflict.definitions.json",
+        "queuesPath": "dead-letter-key-conflict.queues.json",
+        "exchangesPath": "queue-limits.exchanges.json"
+      }]
+    },
+    {
       "analysisId": "queue-limits",
       "label": "Queue limits fixture",
       "clusters": [{
         "definitionsPath": "queue-limits.definitions.json",
         "queuesPath": "queue-limits.queues.json",
+        "exchangesPath": "queue-limits.exchanges.json"
+      }]
+    },
+    {
+      "analysisId": "queue-limits-missing-arguments",
+      "label": "Queue limits from observations",
+      "clusters": [{
+        "definitionsPath": "queue-limits-missing-arguments.definitions.json",
+        "queuesPath": "queue-limits-missing-arguments.queues.json",
         "exchangesPath": "queue-limits.exchanges.json"
       }]
     },

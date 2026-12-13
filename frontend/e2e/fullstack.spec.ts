@@ -591,6 +591,44 @@ test("reviews SDK dead-letter evidence and reveals captured queues", async ({ pa
   await expect(inspector.getByText("policy-source", { exact: true })).toBeVisible();
 });
 
+test("keeps the dead-letter exchange and independently established destinations when keys conflict", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:routing-dead-letter-key-conflict");
+  await layoutReady(page);
+  await openResultsTab(page, "Dead-letter coverage");
+  const panel = page.getByRole("tabpanel", { name: "Dead-letter coverage" });
+  const rows = panel.getByRole("list", { name: "Queue dead-letter evidence" }).locator(":scope > li");
+  for (const [exchangeType, status] of [["direct", "Routing undetermined"], ["fanout", "Destination possible"]]) {
+    const summary = page.getByText(`Evidence for ${exchangeType}-source · vhost /`, { exact: true });
+    const row = rows.filter({ has: summary });
+    await expect(row.getByText(status, { exact: true })).toBeVisible();
+    await row.locator("summary").press("Enter");
+    await expect(summary).toBeFocused();
+    await expect(row.getByRole("button", { name: `dead-${exchangeType} · vhost /`, exact: true })).toBeVisible();
+    await expect(row.getByText("Conflicting routing-key evidence", { exact: true })).toBeVisible();
+    await expect(row.getByText(/Captured policy evidence disagrees on the dead-letter routing key/)).toBeVisible();
+    await expect(row.getByText(/no override/i)).toHaveCount(0);
+    if (exchangeType === "fanout") {
+      await expect(row.getByRole("button", { name: "dead-target · vhost /", exact: true })).toBeVisible();
+    } else {
+      await expect(row.getByText("None established", { exact: true })).toBeVisible();
+    }
+  }
+});
+
+test("shows TTL and expiry from observed quorum arguments", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:queue-limits-missing-arguments");
+  await layoutReady(page);
+  await openResultsTab(page, "Queue limits and stream retention");
+  const panel = page.getByRole("tabpanel", { name: "Queue limits and stream retention" });
+  await panel.getByText("Limits and evidence for events · vhost /ops", { exact: true }).press("Enter");
+  for (const value of [3000, 8000]) {
+    await expect(panel.getByText(`${value} ms`, { exact: true })).toBeVisible();
+    await expect(panel.getByText(`Observed queue argument · ${value}`, { exact: true })).toBeVisible();
+  }
+});
+
 test("searches queue limits and shows the evidence available in each capture", async ({ page }) => {
   await page.goto("/");
   const capture = page.getByRole("combobox", { name: "Capture" });

@@ -255,6 +255,35 @@ describe("TopologyExplorer", () => {
     }
   });
 
+  it("distinguishes a queue routing-key conflict from an exchange alternate-route conflict", async () => {
+    const run: DeadLetterCoverageRunResponse = {
+      ...succeededSccRunFixture, operation: "dead_letter_coverage", result: { queueCount: 1 },
+    };
+    const queue = { nodeId: "n1.source", kind: "queue", name: "source", vhost: "/" } as const;
+    const exchange = { nodeId: "n1.dead", kind: "exchange", name: "dead", vhost: "/" } as const;
+    vi.spyOn(topologyApi, "startRoutingRun").mockResolvedValue(run);
+    vi.spyOn(topologyApi, "fetchDeadLetterCoveragePage").mockResolvedValue({
+      runId: run.runId, snapshotRevision: run.snapshotRevision, offset: 0, limit: 20, total: 1,
+      items: [{
+        queue, status: "undetermined", deadLetterExchange: exchange, routingKey: null, destinations: [],
+        issues: [
+          { resource: queue, reason: "conflicting_routes" },
+          { resource: exchange, reason: "conflicting_routes" },
+          { resource: exchange, reason: "bindings_not_captured" },
+        ],
+      }],
+    });
+    render(<TopologyExplorer access={accessFixture} topology={topologyFixture} resetGeneration={0} />);
+    selectResultsTab("Dead-letter coverage");
+    const panel = within(screen.getByRole("tabpanel", { name: "Dead-letter coverage" }));
+    await userEvent.click(await panel.findByText("Evidence for source · vhost /"));
+    expect(panel.getByText("Conflicting routing-key evidence")).toBeVisible();
+    expect(panel.getByText(/Captured policy evidence disagrees on the dead-letter routing key/)).toBeVisible();
+    expect(panel.getByText(/The capture contains conflicting alternate routes/)).toBeVisible();
+    expect(panel.getByText(/The bindings section was not captured/)).toBeVisible();
+    expect(panel.queryByText(/no override/i)).not.toBeInTheDocument();
+  });
+
   it.each(["failed", "cancelled"] as const)(
     "hides the previous verdict for a %s follow-up routing check",
     async (status) => {

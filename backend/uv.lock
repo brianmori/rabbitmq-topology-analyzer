@@ -760,16 +760,16 @@ wheels = [
 
 [[package]]
 name = "rabbitmq-management-sdk"
-version = "0.8.0"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx2" },
     { name = "pydantic" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/32/6c/62463962d51c3ff0f21cee8b74bb98757d1291e0c5445f8cf9a92af1f6ec/rabbitmq_management_sdk-0.8.0.tar.gz", hash = "sha256:3366f17c13a131ff484972aff85df55589f001d804e8e65c833c5724ad99ab8b", size = 158759, upload-time = "2026-12-06T06:37:18.118Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8f/b9/353fbb4c4025a45ffe4dc84d73e13ca8571ef042a59490a71e9356be3073/rabbitmq_management_sdk-0.9.0.tar.gz", hash = "sha256:87b4efe82a595832d47a6b5aea67aab5b0017f6249a95029901a43d165f77d5f", size = 185405, upload-time = "2026-12-13T16:45:03.225Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/ba/20316acd3199dcf640267b937b65c07903720fcd6163d2c79f099d3ac3b9/rabbitmq_management_sdk-0.8.0-py3-none-any.whl", hash = "sha256:c3d9a5af95f729e3e0d83d7495f18ec34e9eac0b58b0705fddea7e6cdb6ddcef", size = 194649, upload-time = "2026-12-06T06:37:16.873Z" },
+    { url = "https://files.pythonhosted.org/packages/09/1e/0a1a8ea659494299ef2dce819f0c61be7b757dbc4d3ac6a0557156493555/rabbitmq_management_sdk-0.9.0-py3-none-any.whl", hash = "sha256:c1c1c31669571df3c4792ee848c0e30418454b05c248a477cf2ca0ec94c8e892", size = 224922, upload-time = "2026-12-13T16:45:01.868Z" },
 ]
 
 [[package]]
@@ -808,7 +808,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.14.3" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1,<3" },
     { name = "python-multipart", specifier = ">=0.0.33" },
-    { name = "rabbitmq-management-sdk", specifier = "==0.8.0" },
+    { name = "rabbitmq-management-sdk", specifier = "==0.9.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
 

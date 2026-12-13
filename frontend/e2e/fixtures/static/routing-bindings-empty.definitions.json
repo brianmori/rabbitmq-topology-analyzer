@@ -1,0 +1,12 @@
+{
+  "vhosts": [{"name": "/"}],
+  "policies": [],
+  "queues": [
+    {"name": "A", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}}
+  ],
+  "exchanges": [
+    {"name": "", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "publish", "vhost": "/", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "bindings": []
+}

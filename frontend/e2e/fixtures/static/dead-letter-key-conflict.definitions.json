@@ -1,0 +1,24 @@
+{
+  "vhosts": [{"name": "/", "metadata": {"default_queue_type": "classic"}}],
+  "policies": [
+    {"name": "dead-letter-policy", "vhost": "/", "pattern": "-source$", "apply-to": "queues",
+      "priority": 10, "definition": {"dead-letter-routing-key": "declared-key"}}
+  ],
+  "queues": [
+    {"name": "direct-source", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic", "x-dead-letter-exchange": "dead-direct"}},
+    {"name": "fanout-source", "vhost": "/", "durable": true, "auto_delete": false,
+      "arguments": {"x-queue-type": "classic", "x-dead-letter-exchange": "dead-fanout"}},
+    {"name": "dead-target", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}}
+  ],
+  "exchanges": [
+    {"name": "dead-direct", "vhost": "/", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "dead-fanout", "vhost": "/", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "bindings": [
+    {"source": "dead-direct", "vhost": "/", "destination": "dead-target", "destination_type": "queue",
+      "routing_key": "declared-key", "arguments": {"fixture-private-binding-argument": "opaque-fixture-value"}},
+    {"source": "dead-fanout", "vhost": "/", "destination": "dead-target", "destination_type": "queue",
+      "routing_key": "declared-key", "arguments": {}}
+  ]
+}

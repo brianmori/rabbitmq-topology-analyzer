@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import ClusterTopology
 
-# SDK upgrades since application 0.1.0 can change which shovel edges are captured.
-_SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v2"
+# SDK 0.9.0 can change the routing key on captured dead-letter edges.
+_SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v3"
 _HASH_CHUNK_BYTES = 1024 * 1024
 
 

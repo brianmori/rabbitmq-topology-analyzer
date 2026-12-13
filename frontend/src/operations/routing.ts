@@ -55,8 +55,11 @@ export const ROUTING_UNCERTAINTY_LABELS: Record<RoutingUncertainty, string> = {
   message_headers_not_captured: "Message headers are unavailable for this routing decision.",
   unsupported_routing_semantics: "The SDK could not evaluate this exchange’s routing semantics.",
   missing_resource: "The capture references a resource that is missing.",
+  bindings_not_captured: "The bindings section was not captured.",
+  queues_not_captured: "The queues section was not captured.",
   incomplete_binding: "The capture lacks binding details needed for this decision.",
   conflicting_routes: "The capture contains conflicting alternate routes.",
+  conflicting_exchange_types: "The capture contains conflicting exchange types.",
   policy_selection_not_captured: "The capture lacks policy evidence for an alternate route.",
   exchange_arguments_not_captured: "The capture lacks exchange arguments for an alternate route.",
 };

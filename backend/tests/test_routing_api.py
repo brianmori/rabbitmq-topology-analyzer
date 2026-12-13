@@ -252,6 +252,58 @@ def test_fanout_verdicts_and_wire_ids_survive_worker_transfer(client: TestClient
     assert other["queues"][0]["vhost"] == "other"
 
 
+@pytest.mark.parametrize(
+    ("section", "verdict", "status", "reasons"),
+    [
+        ("omitted", "undetermined", "undetermined", ["bindings_not_captured"]),
+        ("empty", "violated", "no_destination", []),
+    ],
+)
+def test_binding_section_presence_survives_worker_transfer(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    section: str,
+    verdict: str,
+    status: str,
+    reasons: list[str],
+) -> None:
+    async def viewer() -> Principal:
+        return Principal("routing-viewer", frozenset({AppRole.VIEWER}), AuthMode.BASIC)
+
+    monkeypatch.setitem(app.dependency_overrides, get_principal, viewer)
+    graph = _topology(client, f"routing-bindings-{section}")
+    owner = _headers()
+    result = _completed(client, _request(graph), owner)["result"]
+    assert result["verdict"] == verdict
+    assert result["establishedDestinations"] == result["conditionalDestinations"] == []
+    assert result["openBranch"] is bool(reasons)
+    assert result["issues"] == [{"resource": result["origin"], "reason": code} for code in reasons]
+
+    owner["Idempotency-Key"] = str(uuid4())
+    run = _completed(client, _coverage_request(graph, "A"), owner, start_path=_COVERAGE)
+    path = f"{_RUNS}/{run['runId']}/exchanges"
+    query = {"snapshot_revision": graph["snapshotRevision"]}
+    response = client.get(path, params=query, headers=owner)
+    assert response.status_code == 200, response.text
+    rows = {row["exchange"]["name"]: row for row in response.json()["items"]}
+    assert rows["publish"] == {
+        "exchange": result["origin"],
+        "status": status,
+        "destinations": [],
+        "issues": result["issues"],
+    }
+    assert rows[""]["status"] == "destination_possible"
+    assert rows[""]["issues"] == []
+    assert [row["nodeId"] for row in rows[""]["destinations"]] == [_node(graph, "queue", "A")]
+    assert client.get(path, params=query, headers=_headers()).status_code == 404
+
+    owner["Idempotency-Key"] = str(uuid4())
+    default = _completed(client, _request(graph, "", routingKey="A"), owner)["result"]
+    assert default["verdict"] == "satisfied"
+    assert default["establishedDestinations"] == rows[""]["destinations"]
+    assert default["issues"] == []
+
+
 def test_unspecified_and_concrete_empty_key_are_distinct_and_idempotent(client: TestClient) -> None:
     graph = _topology(client)
     a, b = (_node(graph, "queue", name) for name in ("A", "B"))
@@ -357,6 +409,51 @@ def test_viewer_pages_coverage_in_sdk_order_and_filters_the_completed_result(
     assert [queue["nodeId"] for queue in fallback["destinations"]] == [_node(graph, "queue", "B")]
     (unrouted,) = page(unmatched, search="direct-keys", status="no_destination")["items"]
     assert unrouted["destinations"] == []
+
+
+def test_dead_letter_key_conflict_keeps_exchange_and_independent_fanout_destination(
+    client: TestClient,
+) -> None:
+    graph = _topology(client, "routing-dead-letter-key-conflict")
+    owner = _headers()
+    run = _completed(client, _snapshot_request(graph), owner, start_path=_DEAD_LETTER)
+    response = client.get(
+        f"{_RUNS}/{run['runId']}/queues",
+        params={"snapshot_revision": graph["snapshotRevision"]},
+        headers=owner,
+    )
+    assert response.status_code == 200, response.text
+    rows = {row["queue"]["name"]: row for row in response.json()["items"]}
+    for exchange_type, status, destinations in (
+        ("direct", "undetermined", []),
+        ("fanout", "destination_possible", [rows["dead-target"]["queue"]]),
+    ):
+        row = rows[f"{exchange_type}-source"]
+        exchange = f"dead-{exchange_type}"
+        assert row == {
+            "queue": row["queue"],
+            "status": status,
+            "deadLetterExchange": {
+                "nodeId": _node(graph, "exchange", exchange),
+                "name": exchange,
+                "vhost": "/",
+                "kind": "exchange",
+            },
+            "routingKey": None,
+            "destinations": destinations,
+            "issues": [{"resource": row["queue"], "reason": "conflicting_routes"}],
+        }
+    assert "opaque-fixture-value" not in response.text
+    assert "observed-key" not in response.text
+    assert "declared-key" not in response.text
+    assert {
+        (edge["source"], edge["target"], edge["data"]["routingKey"])
+        for edge in graph["edges"]
+        if edge["type"] == "dead_letter"
+    } == {
+        (rows[name]["queue"]["nodeId"], rows[name]["deadLetterExchange"]["nodeId"], None)
+        for name in ("direct-source", "fanout-source")
+    }
 
 
 def test_dead_letter_report_preserves_sdk_evidence_and_pages_by_queue(client: TestClient) -> None:
