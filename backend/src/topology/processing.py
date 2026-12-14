@@ -9,6 +9,7 @@ from topology.schemas import (
     PolicyFindingsQuery,
     PolicyInventoryQuery,
     PolicySelectionsQuery,
+    PrincipalExposureRequest,
     PrincipalPermissionDetailRequest,
     PrincipalPermissionsRequest,
     QueueLimitsQuery,
@@ -29,6 +30,7 @@ from topology.sdk_bridge import (
     serialize_policy_findings,
     serialize_policy_inventory,
     serialize_policy_selections,
+    serialize_principal_exposure,
     serialize_principal_permission_detail,
     serialize_principal_permissions,
     serialize_queue_limits,
@@ -52,6 +54,7 @@ if TYPE_CHECKING:
 type PermissionsReadQuery = (
     PrincipalPermissionsRequest
     | PrincipalPermissionDetailRequest
+    | PrincipalExposureRequest
     | VhostPermissionsRequest
     | VhostPermissionDetailRequest
 )
@@ -77,6 +80,7 @@ _PROCESS_NAMES = {
     PolicySelectionsQuery: "analysis-policy-selections",
     PrincipalPermissionsRequest: "analysis-principal-permissions",
     PrincipalPermissionDetailRequest: "analysis-principal-permission-detail",
+    PrincipalExposureRequest: "analysis-principal-exposure",
     VhostPermissionsRequest: "analysis-vhost-permissions",
     VhostPermissionDetailRequest: "analysis-vhost-permission-detail",
 }
@@ -108,15 +112,24 @@ def _project_topology_read(topology: ClusterTopology, query: TopologyReadQuery) 
             result = serialize_policy_findings(topology, query)
         case PolicyInventoryQuery():
             result = serialize_policy_inventory(topology, query)
-        case PrincipalPermissionsRequest():
-            result = serialize_principal_permissions(topology, query)
-        case PrincipalPermissionDetailRequest():
-            result = serialize_principal_permission_detail(topology, query)
-        case VhostPermissionsRequest():
-            result = serialize_vhost_permissions(topology, query)
-        case VhostPermissionDetailRequest():
-            result = serialize_vhost_permission_detail(topology, query)
+        case _:
+            result = _project_permissions_read(topology, query)
     return result
+
+
+def _project_permissions_read(topology: ClusterTopology, query: PermissionsReadQuery) -> CamelModel:
+    """Select the allowlisted projection for a Users and permissions read."""
+    match query:
+        case PrincipalPermissionsRequest():
+            return serialize_principal_permissions(topology, query)
+        case PrincipalExposureRequest():
+            return serialize_principal_exposure(topology, query)
+        case PrincipalPermissionDetailRequest():
+            return serialize_principal_permission_detail(topology, query)
+        case VhostPermissionsRequest():
+            return serialize_vhost_permissions(topology, query)
+        case VhostPermissionDetailRequest():
+            return serialize_vhost_permission_detail(topology, query)
 
 
 def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:

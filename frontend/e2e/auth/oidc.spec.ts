@@ -212,6 +212,15 @@ for (const profile of ["viewer", "analyst"] as const) {
       await expect(principalDetail.getByRole("heading", { name: account, exact: true })).toBeVisible();
       await expect(principalDetail.getByText("monitoring", { exact: true })).toBeVisible();
       await expect(principalDetail.getByText(pattern, { exact: true })).toBeVisible();
+      const wildcardCount = principalDetail.getByRole("button", { name: "Confirmed topic wildcard fields (1)" });
+      const evidenceRead = page.waitForResponse((response) => apiResponse(response, "POST", "/api/topology/principals/exposure"));
+      await wildcardCount.press("Enter");
+      await expect(wildcardCount).toBeFocused();
+      const evidence = principalDetail.getByRole("region", { name: "Confirmed topic wildcard fields", exact: true });
+      await expect(evidence.getByText("billing.events", { exact: true })).toBeVisible();
+      await expect(evidence.getByText(/Read contains the literal/)).toBeVisible();
+      await evidence.getByText("View grant patterns", { exact: true }).press("Enter");
+      await expect(evidence.getByText("Literal wildcard", { exact: true })).toBeVisible();
       await report.getByRole("button", { name: "Back to vhost" }).press("Enter");
       await expect(search).toHaveValue("BILLING");
       await expect(billing).toHaveAttribute("aria-pressed", "true");
@@ -219,15 +228,29 @@ for (const profile of ["viewer", "analyst"] as const) {
       await expect(ordinary.getByText(pattern, { exact: true })).toBeVisible();
 
       const detail = await detailRead;
-      for (const response of [await searchRead, await vhostRead, detail]) {
+      const evidenceResponse = await evidenceRead;
+      for (const response of [await searchRead, await vhostRead, detail, evidenceResponse]) {
         expect(response.status()).toBe(200);
         expect(response.headers()["cache-control"]).toBe("no-store");
         expect(new URL(response.url()).search).toBe("");
         expect(response.request().postDataJSON()).toMatchObject({
           source: "static", analysisId, snapshotRevision: topology.snapshotRevision,
         });
+        expect(await response.text()).not.toContain("fixture-service-account-hash");
       }
       expect(detail.request().postDataJSON().name).toBe(account);
+      expect(evidenceResponse.request().postDataJSON()).toMatchObject({ name: account, kind: "topic_wildcards" });
+
+      await report.getByRole("button", { name: "By principal", exact: true }).press("Enter");
+      const principalChooser = report.getByRole("region", { name: "By principal" });
+      const confirmed = principalChooser.getByRole("checkbox", { name: "Confirmed literal wildcards" });
+      const filterRead = page.waitForResponse((response) => apiResponse(response, "POST", "/api/topology/principals") &&
+        response.request().postDataJSON().wildcardsOnly === true);
+      await confirmed.press("Space");
+      const filtered = await filterRead;
+      expect(new URL(filtered.url()).search).toBe("");
+      expect((await filtered.json()).items).toEqual([account]);
+      await expect(principalChooser.getByRole("button", { name: account, exact: true })).toBeVisible();
       await report.getByRole("button", { name: "Close" }).click();
       for (const label of ["Manage captures", "Compare captures"]) {
         await expect(page.getByRole("button", { name: label })).toHaveCount(profile === "analyst" ? 1 : 0);

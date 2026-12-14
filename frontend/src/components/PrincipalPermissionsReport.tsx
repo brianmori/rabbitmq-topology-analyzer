@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  ApiError, fetchPrincipalPermissionDetail, fetchPrincipalPermissions,
+  ApiError, fetchPrincipalExposure, fetchPrincipalPermissionDetail, fetchPrincipalPermissions,
   fetchVhostPermissionDetail, fetchVhostPermissions,
 } from "../api/topology";
-import type { PrincipalPermissionDetail, TopologyResponse, VhostPermissionSelection } from "../types/topology";
-import { GrantCount, Pattern, PermissionChooser, type NamePageRequest } from "./PermissionsReportParts";
+import type {
+  PermissionGrantSelection, PermissionNamesSelection, PermissionPage, PrincipalExposureSelection,
+  PrincipalPermissionDetail, TopologyResponse,
+} from "../types/topology";
+import { GrantCount, Pattern, PermissionChooser, PermissionPageControls } from "./PermissionsReportParts";
+import { PrincipalExposure } from "./PrincipalExposure";
 import { VhostPermissionsDetail } from "./VhostPermissionsDetail";
 
 interface ReportError {
@@ -104,7 +108,32 @@ function DetailStatus({ kind, pending, loaded, error, onRetry }: {
   );
 }
 
-function PrincipalDetail({ detail }: { detail: PrincipalPermissionDetail }) {
+function GrantPager({ page, pending, onPage }: {
+  page: PermissionPage<unknown> | undefined;
+  pending: boolean;
+  onPage: (offset: number) => void;
+}) {
+  if (!page || page.total <= page.limit) return null;
+  const status = pending ? "Loading grants…"
+    : `Grants ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`;
+  return <PermissionPageControls page={page} status={status} pending={pending} onPage={onPage} />;
+}
+
+function PrincipalDetail({ detail, exposure, pending, onOrdinaryPage, onTopicPage }: {
+  detail: PrincipalPermissionDetail;
+  exposure: ReactNode;
+  pending: boolean;
+  onOrdinaryPage: (offset: number) => void;
+  onTopicPage: (offset: number) => void;
+}) {
+  const ordinaryPage = detail.permissions && {
+    offset: detail.permissionOffset ?? 0, limit: detail.limit,
+    total: detail.permissionTotal ?? 0, items: detail.permissions.flatMap(({ grants }) => grants),
+  };
+  const topicPage = detail.topicPermissions && {
+    offset: detail.topicPermissionOffset ?? 0, limit: detail.limit,
+    total: detail.topicPermissionTotal ?? 0, items: detail.topicPermissions,
+  };
   return (
     <>
       <h3>{detail.name || "Empty principal name"}</h3>
@@ -118,8 +147,10 @@ function PrincipalDetail({ detail }: { detail: PrincipalPermissionDetail }) {
           <ul>{detail.managementTags.map((tag, index) => <li key={index}><code>{tag}</code></li>)}</ul>
         )}
       </section>
+      {exposure}
       <section aria-label="Ordinary permissions">
         <h4>Ordinary permissions</h4>
+        <GrantPager page={ordinaryPage ?? undefined} pending={pending} onPage={onOrdinaryPage} />
         {detail.permissions?.length ? detail.permissions.map(({ vhost, grants }) => (
           <div className="principal-vhost" key={vhost}>
             <h5>Virtual host <code>{vhost}</code></h5>
@@ -135,6 +166,7 @@ function PrincipalDetail({ detail }: { detail: PrincipalPermissionDetail }) {
       </section>
       <section aria-label="Topic permissions">
         <h4>Topic permissions</h4>
+        <GrantPager page={topicPage ?? undefined} pending={pending} onPage={onTopicPage} />
         {detail.topicPermissions?.length ? detail.topicPermissions.map((grant, index) => (
           <dl className="principal-patterns" key={index}>
             <div><dt>Virtual host</dt><dd><code>{grant.vhost}</code></dd></div>
@@ -168,10 +200,11 @@ export function PrincipalPermissionsReport({
   const [reads] = useState(createReportReads);
   const [view, setView] = useState<"principal" | "vhost">("principal");
   const [vhostOpener, setVhostOpener] = useState<HTMLButtonElement>();
-  const [principalPageRequest, setPrincipalPageRequest] = useState<NamePageRequest>({ search: "", offset: 0 });
-  const [vhostPageRequest, setVhostPageRequest] = useState<NamePageRequest>({ search: "", offset: 0 });
-  const [principalSelection, setPrincipalSelection] = useState<{ name: string }>();
-  const [vhostSelection, setVhostSelection] = useState<VhostPermissionSelection>();
+  const [principalPageRequest, setPrincipalPageRequest] = useState<PermissionNamesSelection>({ search: "", offset: 0 });
+  const [vhostPageRequest, setVhostPageRequest] = useState<PermissionNamesSelection>({ search: "", offset: 0 });
+  const [principalSelection, setPrincipalSelection] = useState<PermissionGrantSelection>();
+  const [exposureSelection, setExposureSelection] = useState<PrincipalExposureSelection>();
+  const [vhostSelection, setVhostSelection] = useState<PermissionGrantSelection>();
 
   useEffect(() => {
     const element = dialog.current;
@@ -194,15 +227,21 @@ export function PrincipalPermissionsReport({
     view === "principal" ? principalPageRequest : undefined, fetchPrincipalPermissions);
   const principal = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
     view === "principal" ? principalSelection : undefined, fetchPrincipalPermissionDetail);
+  const exposure = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
+    view === "principal" ? exposureSelection : undefined, fetchPrincipalExposure);
   const vhostPage = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
     view === "vhost" ? vhostPageRequest : undefined, fetchVhostPermissions);
   const vhost = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
     view === "vhost" ? vhostSelection : undefined, fetchVhostPermissionDetail);
-  const captureError = [principalPage.error, principal.error, vhostPage.error, vhost.error]
+  const captureError = [principalPage.error, principal.error, exposure.error, vhostPage.error, vhost.error]
     .find((error) => error?.captureUnavailable);
   const principalNames = principalPage.data ?? principalPage.previous;
+  const principalDetail = principal.data ??
+    (principal.previous?.name === principalSelection?.name ? principal.previous : undefined);
   const vhostNames = vhostPage.data ?? vhostPage.previous;
   const vhostDetail = vhost.data ?? (vhost.previous?.name === vhostSelection?.name ? vhost.previous : undefined);
+  const previousExposure = exposure.previous?.name === exposureSelection?.name &&
+    exposure.previous?.kind === exposureSelection?.kind ? exposure.previous : undefined;
 
   useEffect(() => {
     if (captureError) refreshButton.current?.focus();
@@ -217,7 +256,8 @@ export function PrincipalPermissionsReport({
 
   function selectPrincipal(name: string) {
     if (principalPanel.current) principalPanel.current.scrollTop = 0;
-    setPrincipalSelection({ name });
+    setPrincipalSelection({ name, permissionOffset: 0, topicPermissionOffset: 0 });
+    setExposureSelection(undefined);
   }
 
   function selectVhost(name: string) {
@@ -271,7 +311,11 @@ export function PrincipalPermissionsReport({
           <div className="principal-report__body" hidden={view !== "principal"}>
             <PermissionChooser kind="principal" request={principalPageRequest} page={principalPage.data}
               error={principalPage.error?.message} selected={principalSelection?.name} searchField={principalSearch}
-              onPage={(request) => { setPrincipalSelection(undefined); setPrincipalPageRequest(request); }}
+              onPage={(request) => {
+                setPrincipalSelection(undefined);
+                setExposureSelection(undefined);
+                setPrincipalPageRequest(request);
+              }}
               onSelect={selectPrincipal}>
               {principalNames && (
                 <dl className="principal-capture-evidence">
@@ -283,10 +327,22 @@ export function PrincipalPermissionsReport({
             </PermissionChooser>
             <section className="principal-detail" aria-label="Principal detail" ref={principalPanel} tabIndex={0}>
               {!principalSelection && <p>Select a principal to inspect its declarations.</p>}
-              <DetailStatus kind="principal" pending={principal.pending} loaded={!!principal.data}
+              <DetailStatus kind="principal" pending={principal.pending} loaded={!!principalDetail}
                 error={principal.error}
                 onRetry={() => retryDetail(principalPanel, principalSelection, setPrincipalSelection)} />
-              {principal.data && <PrincipalDetail detail={principal.data} />}
+              {principalSelection && principalDetail && (
+                <PrincipalDetail detail={principalDetail} pending={principal.pending}
+                  onOrdinaryPage={(offset) => setPrincipalSelection({ ...principalSelection, permissionOffset: offset })}
+                  onTopicPage={(offset) => setPrincipalSelection({ ...principalSelection, topicPermissionOffset: offset })}
+                  exposure={<PrincipalExposure summary={principalDetail.exposure} kind={exposureSelection?.kind}
+                    evidence={exposure.data} previous={previousExposure} error={exposure.error?.message}
+                    onSelect={(kind) => setExposureSelection(exposureSelection?.kind === kind
+                      ? undefined : { name: principalDetail.name, kind, offset: 0 })}
+                    onPage={(offset) => {
+                      if (exposureSelection) setExposureSelection({ ...exposureSelection, offset });
+                    }}
+                    onRetry={() => retryDetail(principalPanel, exposureSelection, setExposureSelection)} />} />
+              )}
             </section>
           </div>
           <div className="principal-report__body" hidden={view !== "vhost"}>

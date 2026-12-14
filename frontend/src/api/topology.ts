@@ -35,6 +35,10 @@ import type {
   PolicyIdentity,
   PolicyInventoryPage,
   PolicySelection,
+  PermissionGrantSelection,
+  PermissionNamesSelection,
+  PrincipalExposureEvidence,
+  PrincipalExposureSelection,
   PrincipalPermissionDetail,
   PrincipalPermissionsPage,
   QueueLimitsFilters,
@@ -56,7 +60,6 @@ import type {
   TraceDirection,
   UploadResponse,
   VhostPermissionDetail,
-  VhostPermissionSelection,
   VhostPermissionsPage,
 } from "../types/topology";
 
@@ -582,9 +585,9 @@ export function fetchPolicyFindings(
 }
 
 async function fetchPermissionsReport<Result extends { snapshotRevision: string }>(
-  path: "principals" | "principals/detail" | "vhost-permissions" | "vhost-permissions/detail",
+  path: "principals" | "principals/detail" | "principals/exposure" | "vhost-permissions" | "vhost-permissions/detail",
   snapshot: SnapshotIdentity,
-  parameters: { search: string; offset: number } | { name: string } | VhostPermissionSelection,
+  parameters: PermissionNamesSelection | PermissionGrantSelection | PrincipalExposureSelection,
   signal: AbortSignal,
 ): Promise<Result> {
   const authentication = authenticationGeneration;
@@ -616,15 +619,21 @@ async function fetchPermissionsReport<Result extends { snapshotRevision: string 
 }
 
 export function fetchPrincipalPermissions(
-  snapshot: SnapshotIdentity, parameters: { search: string; offset: number }, signal: AbortSignal,
+  snapshot: SnapshotIdentity, parameters: PermissionNamesSelection, signal: AbortSignal,
 ): Promise<PrincipalPermissionsPage> {
   return fetchPermissionsReport("principals", snapshot, parameters, signal);
 }
 
 export function fetchPrincipalPermissionDetail(
-  snapshot: SnapshotIdentity, parameters: { name: string }, signal: AbortSignal,
+  snapshot: SnapshotIdentity, parameters: PermissionGrantSelection, signal: AbortSignal,
 ): Promise<PrincipalPermissionDetail> {
   return fetchPermissionsReport("principals/detail", snapshot, parameters, signal);
+}
+
+export function fetchPrincipalExposure(
+  snapshot: SnapshotIdentity, parameters: PrincipalExposureSelection, signal: AbortSignal,
+): Promise<PrincipalExposureEvidence> {
+  return fetchPermissionsReport("principals/exposure", snapshot, parameters, signal);
 }
 
 export function fetchVhostPermissions(
@@ -634,7 +643,7 @@ export function fetchVhostPermissions(
 }
 
 export function fetchVhostPermissionDetail(
-  snapshot: SnapshotIdentity, parameters: VhostPermissionSelection, signal: AbortSignal,
+  snapshot: SnapshotIdentity, parameters: PermissionGrantSelection, signal: AbortSignal,
 ): Promise<VhostPermissionDetail> {
   return fetchPermissionsReport("vhost-permissions/detail", snapshot, parameters, signal);
 }

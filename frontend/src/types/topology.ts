@@ -73,21 +73,34 @@ export interface PrincipalPermissionsPage extends PermissionPage<string> {
   topicPermissionCount: number | null;
 }
 
+export interface PermissionNamesSelection {
+  search: string;
+  offset: number;
+  wildcardsOnly?: boolean;
+  conflictsOnly?: boolean;
+}
+
 export interface PermissionPattern {
-  text: string;
+  text: string | null;
   isWildcard: boolean;
 }
 
-interface OrdinaryPermission {
+export interface OrdinaryPermission {
   configure: PermissionPattern;
   write: PermissionPattern;
   read: PermissionPattern;
 }
 
-interface TopicPermissionPatterns {
+export interface TopicPermissionPatterns {
   exchange: string;
   write: PermissionPattern;
   read: PermissionPattern;
+}
+
+export interface PermissionGrantSelection {
+  name: string;
+  permissionOffset: number;
+  topicPermissionOffset: number;
 }
 
 export interface PrincipalPermissionDetail {
@@ -95,6 +108,12 @@ export interface PrincipalPermissionDetail {
   name: string;
   usersCaptured: boolean;
   managementTags: ReadonlyArray<string> | null;
+  exposure: PermissionExposureSummary;
+  permissionTotal: number | null;
+  topicPermissionTotal: number | null;
+  permissionOffset: number | null;
+  topicPermissionOffset: number | null;
+  limit: number;
   permissions: ReadonlyArray<{
     vhost: string;
     grants: ReadonlyArray<OrdinaryPermission>;
@@ -102,16 +121,51 @@ export interface PrincipalPermissionDetail {
   topicPermissions: ReadonlyArray<TopicPermissionPatterns & { vhost: string }> | null;
 }
 
+export interface PermissionExposureSummary {
+  ordinaryGrantCount: number | null;
+  topicGrantCount: number | null;
+  ordinaryWildcardCount: number | null;
+  topicWildcardCount: number | null;
+  conflictCount: number;
+}
+
+export type PermissionExposureKind =
+  | "ordinary_grants" | "topic_grants" | "ordinary_wildcards" | "topic_wildcards" | "conflicts";
+
+export interface PrincipalExposureSelection {
+  name: string;
+  kind: PermissionExposureKind;
+  offset: number;
+}
+
+interface PermissionExposureScope {
+  vhost: string;
+  exchange: string | null;
+}
+
+export type PermissionExposureItem =
+  | PermissionExposureScope
+  | (PermissionExposureScope & {
+    field: "configure" | "write" | "read";
+    grant: OrdinaryPermission | TopicPermissionPatterns;
+  })
+  | (PermissionExposureScope & {
+    candidateNumber: number;
+    candidateCount: number;
+    grant: OrdinaryPermission | TopicPermissionPatterns;
+  });
+
+export interface PrincipalExposureEvidence {
+  snapshotRevision: string;
+  name: string;
+  kind: PermissionExposureKind;
+  page: PermissionPage<PermissionExposureItem> | null;
+}
+
 export interface VhostPermissionsPage extends PermissionPage<string> {
   snapshotRevision: string;
   permissionsCaptured: boolean;
   topicPermissionsCaptured: boolean;
-}
-
-export interface VhostPermissionSelection {
-  name: string;
-  permissionOffset: number;
-  topicPermissionOffset: number;
 }
 
 export interface ConfiguredVhostCap {

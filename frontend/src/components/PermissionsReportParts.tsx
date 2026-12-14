@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type RefObject } from "react";
-import type { PermissionPage, PermissionPattern } from "../types/topology";
+import type { PermissionNamesSelection, PermissionPage, PermissionPattern } from "../types/topology";
 
 export function GrantCount({ count }: { count: number | null }) {
   if (count === null) return "Not captured";
@@ -11,7 +11,8 @@ export function Pattern({ label, pattern }: { label: string; pattern: Permission
     <div>
       <dt>{label}</dt>
       <dd>
-        {pattern.text === "" ? <em>Empty pattern</em> : <code>{pattern.text}</code>}
+        {pattern.text === null ? <em>Pattern text omitted</em>
+          : pattern.text === "" ? <em>Empty pattern</em> : <code>{pattern.text}</code>}
         {pattern.isWildcard && <span className="principal-wildcard">Literal wildcard</span>}
       </dd>
     </div>
@@ -43,19 +44,14 @@ export function PermissionPageControls({ page, status, pending, onPage }: PageCo
   );
 }
 
-export interface NamePageRequest {
-  search: string;
-  offset: number;
-}
-
 interface PermissionChooserProps {
   kind: "principal" | "vhost";
-  request: NamePageRequest;
+  request: PermissionNamesSelection;
   page: PermissionPage<string> | undefined;
   error: string | undefined;
   selected: string | undefined;
   searchField: RefObject<HTMLInputElement | null>;
-  onPage: (request: NamePageRequest) => void;
+  onPage: (request: PermissionNamesSelection) => void;
   onSelect: (name: string) => void;
   children: ReactNode;
 }
@@ -67,15 +63,16 @@ export function PermissionChooser({
   const plural = kind === "principal" ? "Principals" : "Vhosts";
   const lowerPlural = plural.toLowerCase();
   const searchId = `search-${kind}s`;
+  const filtered = request.search || request.wildcardsOnly || request.conflictsOnly;
   const status = !page && !error ? `Loading ${lowerPlural}…` : page?.items.length
     ? `${plural} ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`
-    : page && (request.search ? `No matching ${lowerPlural}` : `No ${lowerPlural} in the captured sections`);
+    : page && (filtered ? `No matching ${lowerPlural}` : `No ${lowerPlural} in the captured sections`);
 
   return (
     <section className="principal-chooser" aria-label={`By ${kind}`}>
       <form className="principal-search" onSubmit={(event) => {
         event.preventDefault();
-        onPage({ search, offset: 0 });
+        onPage({ ...request, search, offset: 0 });
       }}>
         <label htmlFor={searchId}>Search {lowerPlural}</label>
         <div>
@@ -84,9 +81,24 @@ export function PermissionChooser({
           <button type="submit" className="secondary-button">Search</button>
         </div>
       </form>
+      {kind === "principal" && (
+        <fieldset className="principal-exposure-filters">
+          <legend>Filter principals</legend>
+          <label>
+            <input type="checkbox" checked={request.wildcardsOnly ?? false}
+              onChange={(event) => onPage({ ...request, wildcardsOnly: event.target.checked, offset: 0 })} />
+            Confirmed literal wildcards
+          </label>
+          <label>
+            <input type="checkbox" checked={request.conflictsOnly ?? false}
+              onChange={(event) => onPage({ ...request, conflictsOnly: event.target.checked, offset: 0 })} />
+            Conflicting declarations
+          </label>
+        </fieldset>
+      )}
       {children}
       <PermissionPageControls page={page} status={status}
-        onPage={(offset) => onPage({ search: request.search, offset })} />
+        onPage={(offset) => onPage({ ...request, offset })} />
       {error && (
         <>
           <p role="alert">{error}</p>

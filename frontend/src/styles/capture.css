@@ -132,6 +132,34 @@
   cursor: default;
 }
 
+.principal-exposure-filters {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.75rem 0;
+  padding: 0;
+  border: 0;
+  font-size: 0.9rem;
+}
+
+.principal-exposure-filters legend {
+  padding: 0;
+  margin-bottom: 0.25rem;
+  font-weight: 650;
+}
+
+.principal-exposure-filters label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.principal-exposure-evidence {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0;
+  list-style: none;
+}
+
 .principal-list {
   display: grid;
   gap: 0.25rem;

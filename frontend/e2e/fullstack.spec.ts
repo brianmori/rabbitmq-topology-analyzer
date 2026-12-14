@@ -265,6 +265,105 @@ test("uploads an empty routing graph and inspects private users and permissions 
   await expect(open).toBeFocused();
 });
 
+test("filters principals before paging and inspects distinct conflicting grant candidates", async ({ page }) => {
+  const sharedVhost = "/orders";
+  const conflictName = "conflict / +";
+  const marker = "fixture-exposure-private-hash";
+  const grant = (name: string, read: string) => ({
+    user: name, vhost: sharedVhost, configure: "^$", write: "^$", read,
+  });
+  const confirmed = Array.from({ length: 21 }, (_, index) => `service-${String(index).padStart(2, "0")}`);
+  const conflict = grant(conflictName, ".*");
+  const definitions = {
+    vhosts: [{ name: sharedVhost }],
+    users: [{ name: conflictName, tags: [], password_hash: marker, hashing_algorithm: "rabbit_password_hashing_sha256" }],
+    permissions: [
+      grant("anchored", "^.*$"), conflict, conflict,
+      ...Array.from({ length: 20 }, (_, index) => grant(conflictName, `^candidate-${String(index).padStart(2, "0")}$`)),
+      ...confirmed.map((name) => grant(name, ".*")),
+    ],
+  };
+  const captureFile = (value: object) => ({
+    name: "exposure.definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(value)),
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Manage captures" }).press("Enter");
+  const upload = page.getByRole("dialog", { name: "Manage captures" });
+  await upload.getByLabel("Analysis ID").fill("permission-exposure");
+  await upload.getByLabel("Definitions export").setInputFiles(captureFile(definitions));
+  const uploaded = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/definitions/upload"));
+  await upload.getByRole("button", { name: "Upload capture" }).press("Enter");
+  const uploadResponse = await uploaded;
+  expect(uploadResponse.status()).toBe(201);
+  await expect(upload.getByText("Uploaded permission-exposure.")).toBeVisible();
+  await upload.getByRole("button", { name: "Close" }).press("Enter");
+  await expect(page.locator(".canvas-empty")).toContainText("Nothing to display");
+
+  await page.getByRole("button", { name: "Users and permissions" }).press("Enter");
+  const report = page.getByRole("dialog", { name: "Users and permissions" });
+  const chooser = report.getByRole("region", { name: "By principal" });
+  const search = chooser.getByRole("searchbox", { name: "Search principals" });
+  const wildcards = chooser.getByRole("checkbox", { name: "Confirmed literal wildcards" });
+  await wildcards.press("Space");
+  await expect(chooser.getByRole("status")).toHaveText("Principals 1–20 of 21");
+  await expect(chooser.getByRole("button", { name: "anchored" })).toHaveCount(0);
+  await expect(chooser.getByRole("button", { name: conflictName })).toHaveCount(0);
+  const nextPrincipal = chooser.getByRole("button", { name: "Next" });
+  await nextPrincipal.press("Enter");
+  await expect(nextPrincipal).toBeFocused();
+  await expect(chooser.getByRole("status")).toHaveText("Principals 21–21 of 21");
+  await search.fill("SERVICE-20");
+  await search.press("Enter");
+  await expect(chooser.getByRole("status")).toHaveText("Principals 1–1 of 1");
+  await expect(wildcards).toBeChecked();
+
+  await search.fill("");
+  await search.press("Enter");
+  await wildcards.press("Space");
+  await chooser.getByRole("checkbox", { name: "Conflicting declarations" }).press("Space");
+  await expect(chooser.getByRole("status")).toHaveText("Principals 1–1 of 1");
+  await chooser.getByRole("button", { name: conflictName, exact: true }).press("Enter");
+  const detail = report.getByRole("region", { name: "Principal detail" });
+  const summary = detail.getByRole("region", { name: "Permission exposure" });
+  const ordinary = detail.getByRole("region", { name: "Ordinary permissions" });
+  await expect(ordinary.getByRole("status")).toHaveText(/Grants 1–20 of /);
+  await ordinary.getByRole("button", { name: "Next" }).press("Enter");
+  await expect(ordinary.getByRole("status")).toHaveText(/Grants 21–/);
+  await expect(ordinary.locator("dl")).toHaveCount(2);
+  await expect(summary.getByRole("button", { name: /^Confirmed .* wildcard fields/ })).toHaveCount(0);
+  const count = summary.getByRole("button", { name: "Conflicting grant identities (1)" });
+  const exposureRead = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/topology/principals/exposure"));
+  await count.press("Enter");
+  const response = await exposureRead;
+  expect(response.status()).toBe(200);
+  expect(await response.text()).not.toContain(marker);
+  expect(new URL(response.url()).search).toBe("");
+  expect(response.request().postDataJSON()).toMatchObject({ name: conflictName, kind: "conflicts", offset: 0 });
+  const conflicts = summary.getByRole("region", { name: "Conflicting grant identities", exact: true });
+  await expect(conflicts.getByRole("status")).toHaveText("Candidates 1–20 of 21");
+  const first = conflicts.getByRole("listitem").first();
+  await expect(first.getByText("Candidate 1 of 21")).toBeVisible();
+  await first.getByText("View candidate patterns").press("Enter");
+  await expect(first.getByText("Literal wildcard")).toBeVisible();
+  const nextCandidate = conflicts.getByRole("button", { name: "Next" });
+  await nextCandidate.press("Enter");
+  await expect(nextCandidate).toBeFocused();
+  await expect(conflicts.getByRole("status")).toHaveText("Candidates 21–21 of 21");
+
+  const replacement = await page.request.post("/api/definitions/upload", {
+    headers: { "X-Session-Token": (await uploadResponse.request().headerValue("X-Session-Token"))! },
+    multipart: {
+      analysis_id: "permission-exposure",
+      definitions_file: captureFile({ ...definitions, permissions: [] }),
+    },
+  });
+  expect(replacement.status()).toBe(200);
+  await conflicts.getByRole("button", { name: "Previous" }).press("Enter");
+  await expect(report.getByRole("alert")).toHaveText("The selected snapshot revision is no longer current.");
+  await expect(report.getByRole("button", { name: "Refresh capture" })).toBeFocused();
+});
+
 test("compares offline captures and pages changes without switching the workbench", async ({ page }) => {
   const before = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"));
   const after = JSON.parse(before.toString());

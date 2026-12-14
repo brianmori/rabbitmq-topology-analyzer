@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Filter principals by confirmed literal wildcards or conflicting grant
+  declarations in Users and permissions. Open a principal's distinct grant
+  counts to inspect virtual hosts, topic exchanges, wildcard fields, and
+  conflicting candidates for the selected capture.
+
 ### Fixed
 
 - Upgrade to the published `rabbitmq-management-sdk` 0.9.0 release. Routing
