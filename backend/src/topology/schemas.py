@@ -48,14 +48,25 @@ class PermissionNamesRequest(TopologySnapshotQuery, CamelModel):
     limit: int = Field(default=20, ge=1, le=100)
 
 
-class PrincipalPermissionDetailRequest(TopologySnapshotQuery, CamelModel):
+class PrincipalNameRequest(TopologySnapshotQuery, CamelModel):
     """Select one exact principal name without changing its spelling."""
 
     name: str
 
 
+class PrincipalPermissionDetailRequest(PrincipalNameRequest):
+    """Select the declarations and optional independent grant pages."""
+
+    permission_offset: int | None = Field(default=None, ge=0)
+    topic_permission_offset: int | None = Field(default=None, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
 class PrincipalPermissionsRequest(PermissionNamesRequest):
     """Search and page captured principal names."""
+
+    wildcards_only: bool = False
+    conflicts_only: bool = False
 
 
 class PermissionPage[T](CamelModel):
@@ -77,9 +88,9 @@ class PrincipalPermissionsPage(PermissionPage[str]):
 
 
 class PermissionPattern(CamelModel):
-    """Verbatim pattern text and the SDK's literal wildcard classification."""
+    """Displayable pattern text and the SDK's literal wildcard classification."""
 
-    text: str
+    text: str | None
     is_wildcard: bool
 
 
@@ -112,6 +123,16 @@ class TopicPermission(TopicPermissionPatterns):
     vhost: str
 
 
+class PermissionExposureSummary(CamelModel):
+    """Distinct SDK grant identities, confirmed fields, and conflicts."""
+
+    ordinary_grant_count: int | None
+    topic_grant_count: int | None
+    ordinary_wildcard_count: int | None
+    topic_wildcard_count: int | None
+    conflict_count: int
+
+
 class PrincipalPermissionDetail(CamelModel):
     """The allowlisted captured declarations for one exact principal."""
 
@@ -119,8 +140,68 @@ class PrincipalPermissionDetail(CamelModel):
     name: str
     users_captured: bool
     management_tags: tuple[str, ...] | None
+    exposure: PermissionExposureSummary
+    permission_total: int | None
+    topic_permission_total: int | None
+    permission_offset: int | None
+    topic_permission_offset: int | None
+    limit: int
     permissions: tuple[VhostPermissionGroup, ...] | None
     topic_permissions: tuple[TopicPermission, ...] | None
+
+
+class PermissionExposureKind(StrEnum):
+    """Evidence collections available for one principal."""
+
+    ORDINARY_GRANTS = "ordinary_grants"
+    TOPIC_GRANTS = "topic_grants"
+    ORDINARY_WILDCARDS = "ordinary_wildcards"
+    TOPIC_WILDCARDS = "topic_wildcards"
+    CONFLICTS = "conflicts"
+
+
+class PrincipalExposureRequest(PrincipalNameRequest):
+    """Page one evidence collection for an exact principal name."""
+
+    kind: PermissionExposureKind
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class PermissionExposureScope(CamelModel):
+    """One captured ordinary vhost or topic vhost and exchange pair."""
+
+    vhost: str
+    exchange: str | None
+
+
+class PermissionExposureWildcard(PermissionExposureScope):
+    """One confirmed SDK wildcard field and its source grant."""
+
+    field: Literal["configure", "write", "read"]
+    grant: OrdinaryPermission | TopicPermissionPatterns
+
+
+class PermissionExposureCandidate(PermissionExposureScope):
+    """One of the SDK's distinct conflicting declarations for a grant."""
+
+    candidate_number: int
+    candidate_count: int
+    grant: OrdinaryPermission | TopicPermissionPatterns
+
+
+type PermissionExposureItem = (
+    PermissionExposureScope | PermissionExposureWildcard | PermissionExposureCandidate
+)
+
+
+class PrincipalExposureEvidence(CamelModel):
+    """Only the requested page of projected exposure evidence."""
+
+    snapshot_revision: str
+    name: str
+    kind: PermissionExposureKind
+    page: PermissionPage[PermissionExposureItem] | None
 
 
 class VhostPermissionsRequest(PermissionNamesRequest):

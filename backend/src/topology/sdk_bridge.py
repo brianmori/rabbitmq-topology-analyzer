@@ -1,7 +1,7 @@
 """Adapt public SDK topology values to explicit safe graph DTOs."""
 
 import re
-from itertools import groupby
+from itertools import groupby, islice
 from operator import itemgetter
 from typing import TYPE_CHECKING
 
@@ -15,6 +15,7 @@ from rabbitmq_management_sdk.topology import (
     PolicyId,
     PolicySelectionStatus,
     ResourceEndpoint,
+    VhostPermission,
     edge_sort_key,
     node_sort_key,
 )
@@ -34,6 +35,11 @@ from topology.schemas import (
     GraphNode,
     GraphPosition,
     OrdinaryPermission,
+    PermissionExposureCandidate,
+    PermissionExposureKind,
+    PermissionExposureScope,
+    PermissionExposureSummary,
+    PermissionExposureWildcard,
     PermissionPage,
     PermissionPattern,
     PolicyDeclarationRow,
@@ -47,6 +53,7 @@ from topology.schemas import (
     PolicySettingDifferenceRow,
     PolicySettingValue,
     PolicyShadowingRow,
+    PrincipalExposureEvidence,
     PrincipalPermissionDetail,
     PrincipalPermissionsPage,
     QueueDeclarationRow,
@@ -90,26 +97,30 @@ if TYPE_CHECKING:
         CatchAllPolicyScope,
         ClusterTopology,
         ConfigurationValue,
+        PermissionGrantConflict,
+        PermissionWildcardField,
         PolicyDeclaration,
         PolicyExchangeReference,
         PolicyInventory,
         PolicyKind,
         PolicyPriorityTieConsequence,
         PolicyShadowing,
+        PrincipalPermissionExposure,
         QueueLimits,
         StreamRetention,
         VhostLimit,
-        VhostPermission,
         VhostTopicPermission,
     )
 
     from core.state import AnalysisSnapshot
     from topology.schemas import (
         DeclarationCompatibilityQuery,
+        PermissionExposureItem,
         PolicyFinding,
         PolicyFindingsQuery,
         PolicyInventoryQuery,
         PolicySelectionsQuery,
+        PrincipalExposureRequest,
         PrincipalPermissionDetailRequest,
         PrincipalPermissionsRequest,
         QueueLimitSetting,
@@ -148,20 +159,36 @@ class CapturedVhostNotFoundError(LookupError):
     """The requested name is absent from the SDK vhost inventory."""
 
 
-_SENSITIVE_POLICY_TEXT = re.compile(
+_SENSITIVE_CAPTURE_TEXT = re.compile(
     r"://|^\s*(?:basic|bearer)\s+|\b(?:password|passwd|token|secret)\s*=|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     re.IGNORECASE,
 )
+_PASSWORD_HASH_TEXT = re.compile(r"\$(?:argon2(?:id|i|d)|2[abxy]|pbkdf2-[\w-]+)\$")
 
 
 def serialize_principal_permissions(
     topology: ClusterTopology, query: PrincipalPermissionsRequest
 ) -> PrincipalPermissionsPage:
     """Page the SDK's ordered names and preserve independent section presence."""
-    inventory = ClusterAuditor.from_topology(topology).principal_permissions_inventory()
+    auditor = ClusterAuditor.from_topology(topology)
+    inventory = auditor.principal_permissions_inventory()
     search = query.search.casefold()
-    matching = [row.principal for row in inventory.principals if search in row.principal.casefold()]
+    if query.wildcards_only or query.conflicts_only:
+        exposure = auditor.permission_exposure()
+        names = (
+            row.principal
+            for row in exposure.principals
+            if (
+                not query.wildcards_only
+                or row.ordinary_wildcard_fields
+                or row.topic_wildcard_fields
+            )
+            and (not query.conflicts_only or row.conflicts)
+        )
+    else:
+        names = (row.principal for row in inventory.principals)
+    matching = [name for name in names if search in name.casefold()]
     return PrincipalPermissionsPage(
         snapshot_revision=query.snapshot_revision,
         users_captured=inventory.users_captured,
@@ -185,22 +212,30 @@ def serialize_principal_permissions(
 def serialize_principal_permission_detail(
     topology: ClusterTopology, query: PrincipalPermissionDetailRequest
 ) -> PrincipalPermissionDetail:
-    """Project only exact-name SDK evidence, preserving verbatim patterns."""
+    """Project exact-name SDK declarations and a bounded exposure summary."""
     auditor = ClusterAuditor.from_topology(topology)
     principal = auditor.principal_lookup(query.name)
     if principal is None:
         raise CapturedPrincipalNotFoundError
+    exposure = auditor.permission_exposure()
+    summary = exposure.by_principal[principal.principal]
     permissions = None
     if principal.permissions is not None:
+        ordinary = _optional_grant_slice(
+            principal.permissions, query.permission_offset, query.limit
+        )
         permissions = tuple(
             VhostPermissionGroup(
                 vhost=vhost,
                 grants=tuple(_ordinary_grant(grant) for _, grant in pairs),
             )
-            for vhost, pairs in groupby(principal.permissions, key=itemgetter(0))
+            for vhost, pairs in groupby(ordinary, key=itemgetter(0))
         )
     topic_permissions = None
     if principal.topic_permissions is not None:
+        topic = _optional_grant_slice(
+            principal.topic_permissions, query.topic_permission_offset, query.limit
+        )
         topic_permissions = tuple(
             TopicPermission(
                 vhost=vhost,
@@ -208,33 +243,148 @@ def serialize_principal_permission_detail(
                 write=_write_pattern(grant),
                 read=_read_pattern(grant),
             )
-            for vhost, grant in principal.topic_permissions
+            for vhost, grant in topic
         )
     return PrincipalPermissionDetail(
         snapshot_revision=query.snapshot_revision,
         name=principal.principal,
-        users_captured=auditor.principal_permissions_inventory().users_captured,
-        management_tags=principal.tags,
+        users_captured=exposure.users_captured,
+        management_tags=summary.tags,
+        exposure=PermissionExposureSummary(
+            ordinary_grant_count=summary.captured_ordinary_grant_count,
+            topic_grant_count=summary.captured_topic_grant_count,
+            ordinary_wildcard_count=summary.captured_ordinary_wildcard_count,
+            topic_wildcard_count=summary.captured_topic_wildcard_count,
+            conflict_count=len(summary.conflicts),
+        ),
+        permission_total=len(principal.permissions) if principal.permissions is not None else None,
+        topic_permission_total=(
+            len(principal.topic_permissions) if principal.topic_permissions is not None else None
+        ),
+        permission_offset=query.permission_offset,
+        topic_permission_offset=query.topic_permission_offset,
+        limit=query.limit,
         permissions=permissions,
         topic_permissions=topic_permissions,
     )
 
 
+def _optional_grant_slice[Grant](
+    grants: tuple[Grant, ...], offset: int | None, limit: int
+) -> tuple[Grant, ...]:
+    """Keep legacy unpaged reads while bounding explicit pages."""
+    return grants if offset is None else grants[offset : offset + limit]
+
+
+def _permission_pattern(text: str, is_wildcard: bool) -> PermissionPattern:
+    if _SENSITIVE_CAPTURE_TEXT.search(text) or _PASSWORD_HASH_TEXT.search(text):
+        return PermissionPattern(text=None, is_wildcard=is_wildcard)
+    return PermissionPattern(text=text, is_wildcard=is_wildcard)
+
+
 def _write_pattern(grant: VhostPermission | VhostTopicPermission) -> PermissionPattern:
-    return PermissionPattern(text=grant.write_pattern, is_wildcard=grant.write_is_wildcard)
+    return _permission_pattern(grant.write_pattern, grant.write_is_wildcard)
 
 
 def _read_pattern(grant: VhostPermission | VhostTopicPermission) -> PermissionPattern:
-    return PermissionPattern(text=grant.read_pattern, is_wildcard=grant.read_is_wildcard)
+    return _permission_pattern(grant.read_pattern, grant.read_is_wildcard)
 
 
 def _ordinary_grant(grant: VhostPermission) -> OrdinaryPermission:
     return OrdinaryPermission(
-        configure=PermissionPattern(
-            text=grant.configure_pattern, is_wildcard=grant.configure_is_wildcard
-        ),
+        configure=_permission_pattern(grant.configure_pattern, grant.configure_is_wildcard),
         write=_write_pattern(grant),
         read=_read_pattern(grant),
+    )
+
+
+def _exposure_grant(
+    grant: VhostPermission | VhostTopicPermission,
+) -> OrdinaryPermission | TopicPermissionPatterns:
+    if isinstance(grant, VhostPermission):
+        return _ordinary_grant(grant)
+    return TopicPermissionPatterns(
+        exchange=grant.exchange, write=_write_pattern(grant), read=_read_pattern(grant)
+    )
+
+
+def _wildcard_evidence(field: PermissionWildcardField) -> PermissionExposureWildcard:
+    return PermissionExposureWildcard(
+        vhost=field.identity.vhost,
+        exchange=field.identity.exchange,
+        field=field.field,
+        grant=_exposure_grant(field.declaration),
+    )
+
+
+def _conflict_evidence(
+    conflicts: tuple[PermissionGrantConflict, ...], offset: int, limit: int
+) -> PermissionPage[PermissionExposureItem]:
+    total = sum(len(conflict.candidates) for conflict in conflicts)
+    candidates = (
+        (conflict, number, candidate)
+        for conflict in conflicts
+        for number, candidate in enumerate(conflict.candidates, start=1)
+    )
+    return PermissionPage(
+        offset=offset,
+        limit=limit,
+        total=total,
+        items=tuple(
+            PermissionExposureCandidate(
+                vhost=conflict.identity.vhost,
+                exchange=conflict.identity.exchange,
+                candidate_number=number,
+                candidate_count=len(conflict.candidates),
+                grant=_exposure_grant(candidate),
+            )
+            for conflict, number, candidate in islice(
+                candidates, min(offset, total), min(offset + limit, total)
+            )
+        ),
+    )
+
+
+def _exposure_page(
+    exposure: PrincipalPermissionExposure, query: PrincipalExposureRequest
+) -> PermissionPage[PermissionExposureItem] | None:
+    offset, limit = query.offset, query.limit
+    match query.kind:
+        case PermissionExposureKind.ORDINARY_GRANTS:
+            return _grant_page(
+                exposure.ordinary_vhosts,
+                offset,
+                limit,
+                lambda vhost: PermissionExposureScope(vhost=vhost, exchange=None),
+            )
+        case PermissionExposureKind.TOPIC_GRANTS:
+            return _grant_page(
+                exposure.topic_exchanges,
+                offset,
+                limit,
+                lambda scope: PermissionExposureScope(vhost=scope[0], exchange=scope[1]),
+            )
+        case PermissionExposureKind.ORDINARY_WILDCARDS:
+            return _grant_page(exposure.ordinary_wildcard_fields, offset, limit, _wildcard_evidence)
+        case PermissionExposureKind.TOPIC_WILDCARDS:
+            return _grant_page(exposure.topic_wildcard_fields, offset, limit, _wildcard_evidence)
+        case PermissionExposureKind.CONFLICTS:
+            return _conflict_evidence(exposure.conflicts, offset, limit)
+
+
+def serialize_principal_exposure(
+    topology: ClusterTopology, query: PrincipalExposureRequest
+) -> PrincipalExposureEvidence:
+    """Page SDK evidence by kind for the exact captured principal."""
+    report = ClusterAuditor.from_topology(topology).permission_exposure()
+    exposure = report.by_principal.get(query.name)
+    if exposure is None:
+        raise CapturedPrincipalNotFoundError
+    return PrincipalExposureEvidence(
+        snapshot_revision=query.snapshot_revision,
+        name=exposure.principal,
+        kind=query.kind,
+        page=_exposure_page(exposure, query),
     )
 
 
@@ -779,7 +929,7 @@ def _policy_exchange_reference_row(
     topology: ClusterTopology, reference: PolicyExchangeReference
 ) -> PolicyExchangeReferenceRow:
     policy, target = reference.policy, reference.target
-    name = None if _SENSITIVE_POLICY_TEXT.search(target.name) else target.name
+    name = None if _SENSITIVE_CAPTURE_TEXT.search(target.name) else target.name
     captured = (
         reference.status is PolicyExchangeReferenceStatus.PRESENT
         and target in topology.all_node_ids
@@ -799,7 +949,7 @@ def _policy_setting_value(
     topology: ClusterTopology, policy: PolicyId, setting: str, value: str | int | None
 ) -> PolicySettingValue:
     text = str(value) if value is not None else None
-    omitted = text is not None and _SENSITIVE_POLICY_TEXT.search(text) is not None
+    omitted = text is not None and _SENSITIVE_CAPTURE_TEXT.search(text) is not None
     target_id = None
     if isinstance(value, str) and not omitted and setting in PolicyExchangeReferenceKind:
         target = NodeId(policy.vhost, value, NodeKind.EXCHANGE, policy.cluster_id)

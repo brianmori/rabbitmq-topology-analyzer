@@ -27,6 +27,8 @@ from topology.schemas import (
     PolicyInventoryQuery,
     PolicySelectionRow,
     PolicySelectionsQuery,
+    PrincipalExposureEvidence,
+    PrincipalExposureRequest,
     PrincipalPermissionDetail,
     PrincipalPermissionDetailRequest,
     PrincipalPermissionsPage,
@@ -283,6 +285,17 @@ async def get_principal_permission_detail(
     request: Request,
 ) -> Response:
     """Return captured grants and tags for one exact principal name."""
+    return await _read_permissions(payload, owner_context, request)
+
+
+@router.post("/topology/principals/exposure", response_model=PrincipalExposureEvidence)
+async def get_principal_exposure(
+    payload: PrincipalExposureRequest,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Page the selected exposure evidence for an exact captured principal."""
     return await _read_permissions(payload, owner_context, request)
 
 

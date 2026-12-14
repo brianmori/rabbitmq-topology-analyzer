@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 _LIST = "/api/topology/principals"
 _DETAIL = "/api/topology/principals/detail"
+_EXPOSURE = "/api/topology/principals/exposure"
 _VHOSTS = "/api/topology/vhost-permissions"
 _VHOST_DETAIL = "/api/topology/vhost-permissions/detail"
 _USER = "BrokerAdmin / +"
@@ -146,12 +147,25 @@ def test_principal_list_and_exact_detail_use_the_normalized_upload(client: TestC
         "name",
         "usersCaptured",
         "managementTags",
+        "exposure",
+        "permissionTotal",
+        "topicPermissionTotal",
+        "permissionOffset",
+        "topicPermissionOffset",
+        "limit",
         "permissions",
         "topicPermissions",
     }
     assert row["snapshotRevision"] == snapshot["snapshot_revision"]
     assert row["name"] == _USER
     assert row["managementTags"] == ["administrator", "management"]
+    assert row["exposure"] == {
+        "ordinaryGrantCount": 2,
+        "topicGrantCount": 1,
+        "ordinaryWildcardCount": 1,
+        "topicWildcardCount": 1,
+        "conflictCount": 1,
+    }
     assert [group["vhost"] for group in row["permissions"]] == ["/a", "/z"]
     assert row["permissions"][0]["grants"] == [
         {
@@ -252,6 +266,178 @@ def test_capture_sections_preserve_missing_and_empty_evidence(
     assert row["managementTags"] == evidence[0]
     assert (bool(row["permissions"]) if evidence[1] is True else row["permissions"]) == evidence[1]
     assert row["topicPermissions"] == evidence[2]
+    assert row["exposure"] == {
+        "ordinaryGrantCount": counts[1],
+        "topicGrantCount": counts[2],
+        "ordinaryWildcardCount": None if counts[1] is None else 0,
+        "topicWildcardCount": None if counts[2] is None else 0,
+        "conflictCount": 0,
+    }
+
+
+def test_exposure_filters_apply_before_paging_and_count_distinct_sdk_evidence(
+    client: TestClient,
+) -> None:
+    owner = {"X-Session-Token": str(uuid4())}
+    repeated = _ordinary("svc/duplicate", "/a", ".*")
+    conflicted = _ordinary("svc/conflict", "/a", ".*")
+    capture = _definitions(
+        permissions=[
+            _ordinary("svc/anchored", "/a", "^.*$"),
+            conflicted,
+            conflicted,
+            _ordinary("svc/conflict", "/a", "^.*$"),
+            repeated,
+            repeated,
+            _ordinary("svc/both", "/z", ".*"),
+            _ordinary("svc/both", "/a", "^order$"),
+            _ordinary("svc/both", "/a", "^report$"),
+            _ordinary("other", "/a", ".*"),
+        ],
+        topic_permissions=[],
+    )
+    snapshot = _upload(client, owner, capture)
+
+    def names(**filters: object) -> dict[str, object]:
+        response = client.post(
+            _LIST, json={**snapshot, "search": "SvC/", "limit": 1, **filters}, headers=owner
+        )
+        assert response.status_code == 200, response.text
+        assert _HASH not in response.text
+        return response.json()
+
+    first = names(wildcardsOnly=True)
+    assert first["items"] == ["svc/both"]
+    assert first["total"] == 2
+    assert names(wildcardsOnly=True, offset=1)["items"] == ["svc/duplicate"]
+    assert names(wildcardsOnly=True, offset=2)["items"] == []
+    assert names(conflictsOnly=True, offset=1)["items"] == ["svc/conflict"]
+    assert names(wildcardsOnly=True, conflictsOnly=True)["total"] == 1
+    assert names(wildcardsOnly=True, conflictsOnly=True)["items"] == ["svc/both"]
+
+    for name, wildcard_count, conflict_count in (
+        ("svc/anchored", 0, 0),
+        ("svc/conflict", 0, 1),
+        ("svc/duplicate", 1, 0),
+    ):
+        detail = client.post(_DETAIL, json={**snapshot, "name": name}, headers=owner)
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["exposure"] == {
+            "ordinaryGrantCount": 1,
+            "topicGrantCount": 0,
+            "ordinaryWildcardCount": wildcard_count,
+            "topicWildcardCount": 0,
+            "conflictCount": conflict_count,
+        }
+        assert detail.json()["usersCaptured"] is False
+        assert detail.json()["managementTags"] is None
+
+
+def test_exposure_pages_preserve_sdk_order_exact_scope_and_safe_patterns(
+    client: TestClient,
+) -> None:
+    owner = {"X-Session-Token": str(uuid4())}
+    marker_uri = "amqps://fixture-user:fixture-secret@example.invalid"
+    marker_hash = "$argon2id$fixture-pattern-hash"
+    capture = _full_capture()
+    capture["permissions"] = [
+        _ordinary(_USER, "/a", "^.*$"),
+        _ordinary(_USER, "/a", ".*"),
+        _ordinary(_USER, "/a", ".*"),
+        _ordinary(_USER, "/a", marker_hash),
+        _ordinary(_USER, "/z", marker_uri),
+    ]
+    capture["topic_permissions"] = [
+        {"user": _USER, "vhost": "/a", "exchange": "", "write": "^.*$", "read": ".*"},
+    ]
+    snapshot = _upload(client, owner, capture)
+
+    def read(kind: str, **paging: int) -> dict[str, object]:
+        response = client.post(
+            _EXPOSURE, json={**snapshot, "name": _USER, "kind": kind, **paging}, headers=owner
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers["Cache-Control"] == "no-store"
+        for secret in (_HASH, "password_hash", "hashing_algorithm", marker_uri, marker_hash):
+            assert secret not in response.text
+        return response.json()["page"]
+
+    ordinary = read("ordinary_grants", limit=1, offset=1)
+    assert ordinary == {
+        "offset": 1,
+        "limit": 1,
+        "total": 2,
+        "items": [{"vhost": "/z", "exchange": None}],
+    }
+    assert read("topic_grants")["items"] == [{"vhost": "/a", "exchange": ""}]
+    assert read("ordinary_wildcards")["items"] == []
+    assert read("topic_wildcards")["items"] == [
+        {
+            "vhost": "/a",
+            "exchange": "",
+            "field": "read",
+            "grant": {
+                "exchange": "",
+                "write": {"text": "^.*$", "isWildcard": False},
+                "read": {"text": ".*", "isWildcard": True},
+            },
+        }
+    ]
+    for offset, (pattern, wildcard) in enumerate(((None, False), (".*", True), ("^.*$", False))):
+        page = read("conflicts", limit=1, offset=offset)
+        assert page["total"] == 3
+        (row,) = page["items"]
+        assert set(row) == {"vhost", "exchange", "candidateNumber", "candidateCount", "grant"}
+        assert row["vhost"] == "/a" and row["exchange"] is None
+        assert row["candidateNumber"] == offset + 1 and row["candidateCount"] == 3
+        assert row["grant"]["write"] == {"text": pattern, "isWildcard": wildcard}
+    assert read("conflicts", offset=10**30)["items"] == []
+
+    detail = client.post(_DETAIL, json={**snapshot, "name": _USER}, headers=owner)
+    assert marker_uri not in detail.text and marker_hash not in detail.text
+    assert detail.json()["exposure"]["ordinaryWildcardCount"] == 0
+    assert detail.json()["exposure"]["topicWildcardCount"] == 1
+    paged_detail = client.post(
+        _DETAIL,
+        json={
+            **snapshot,
+            "name": _USER,
+            "permissionOffset": 1,
+            "topicPermissionOffset": 0,
+            "limit": 1,
+        },
+        headers=owner,
+    ).json()
+    assert paged_detail["exposure"] == detail.json()["exposure"]
+    assert (paged_detail["permissionOffset"], paged_detail["topicPermissionOffset"]) == (1, 0)
+    assert paged_detail["permissions"] == [
+        {"vhost": "/a", "grants": detail.json()["permissions"][0]["grants"][1:2]}
+    ]
+    assert paged_detail["topicPermissions"] == detail.json()["topicPermissions"]
+    assert paged_detail["permissionTotal"] == sum(
+        len(group["grants"]) for group in detail.json()["permissions"]
+    )
+    exact = client.post(
+        _EXPOSURE, json={**snapshot, "name": _USER.lower(), "kind": "conflicts"}, headers=owner
+    )
+    assert exact.status_code == 404
+    assert exact.json()["error"]["code"] == "captured_principal_not_found"
+
+
+@pytest.mark.parametrize(("section", "total"), [({}, None), ({"topic_permissions": []}, 0)])
+def test_topic_exposure_distinguishes_omitted_and_empty_sections(
+    client: TestClient, section: dict[str, object], total: int | None
+) -> None:
+    owner = {"X-Session-Token": str(uuid4())}
+    snapshot = _upload(client, owner, _definitions(users=[_user(_USER)], **section))
+    for kind in ("topic_grants", "topic_wildcards"):
+        response = client.post(
+            _EXPOSURE, json={**snapshot, "name": _USER, "kind": kind}, headers=owner
+        )
+        assert response.status_code == 200
+        assert _HASH not in response.text
+        page = response.json()["page"]
+        assert (None if page is None else page["total"]) == total
 
 
 def test_shared_report_is_readable_without_browser_session_in_none_mode(client: TestClient) -> None:
@@ -286,7 +472,13 @@ def test_shared_report_is_readable_without_browser_session_in_none_mode(client: 
 
 @pytest.mark.parametrize(
     ("path", "field"),
-    [(_LIST, "search"), (_DETAIL, "name"), (_VHOSTS, "search"), (_VHOST_DETAIL, "name")],
+    [
+        (_LIST, "search"),
+        (_DETAIL, "name"),
+        (_EXPOSURE, "name"),
+        (_VHOSTS, "search"),
+        (_VHOST_DETAIL, "name"),
+    ],
 )
 def test_permission_reads_reject_query_strings(client: TestClient, path: str, field: str) -> None:
     body = {
@@ -295,6 +487,8 @@ def test_permission_reads_reject_query_strings(client: TestClient, path: str, fi
         "snapshotRevision": "sha256:" + "a" * 64,
         field: _USER,
     }
+    if path == _EXPOSURE:
+        body["kind"] = "topic_wildcards"
     assert client.get(path).status_code == 405
     response = client.post(path, json=body, params={field: _USER})
     assert response.status_code == 422
@@ -320,6 +514,7 @@ def test_report_requires_viewer_owner_and_current_session_revision(client: TestC
     reads = (
         (_LIST, {}),
         (_DETAIL, {"name": _USER}),
+        (_EXPOSURE, {"name": _USER, "kind": "topic_wildcards"}),
         (_VHOSTS, {}),
         (_VHOST_DETAIL, {"name": "/a"}),
     )
