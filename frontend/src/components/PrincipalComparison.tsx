@@ -53,7 +53,7 @@ export function PrincipalComparisonSummary({ row, onOpen }: {
 }) {
   return <>
     <strong className="comparison-capture-text">{principalName(row)}</strong>
-    <table className="comparison-grant-counts">
+    <table className="comparison-evidence-table">
       <caption className="visually-hidden">Captured grant evidence in shared virtual hosts</caption>
       <thead><tr><th scope="col">Grant evidence</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
       <tbody>{countLabels.map(([key, label]) => <tr key={key}>

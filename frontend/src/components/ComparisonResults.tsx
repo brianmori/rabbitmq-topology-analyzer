@@ -11,6 +11,7 @@ import type { QueueLimitSetting, QueueLimitStatus } from "../types/topology";
 import { QueueSettingEvidence } from "./QueueSettingEvidence";
 import { ComparisonGaps, ComparisonPager } from "./ComparisonEvidence";
 import { PermissionSectionGaps, PrincipalComparisonDetails, PrincipalComparisonSummary } from "./PrincipalComparison";
+import { VhostCapacityComparison } from "./VhostCapacityComparison";
 
 const categoryLabels: Record<ComparisonCategory, string> = {
   vhosts: "Virtual hosts",
@@ -22,6 +23,7 @@ const categoryLabels: Record<ComparisonCategory, string> = {
   bindings: "Bindings",
   policy_selections: "Observed policy selections",
   effective_queue_settings: "Effective queue settings",
+  vhost_capacity: "Virtual host capacity",
   principals: "Grants and management tags",
 };
 const queueSettings: Record<EffectiveQueueSetting, { label: string; unit: string }> = {
@@ -80,6 +82,8 @@ function ChangeRow({ row, onOpenPrincipal }: {
   switch (row.type) {
     case "principal":
       return <PrincipalComparisonSummary row={row} onOpen={onOpenPrincipal} />;
+    case "vhost_capacity":
+      return <VhostCapacityComparison row={row} />;
     case "binding":
       return <>
         <strong>{row.change === "added" ? "Added binding" : "Removed binding"}:</strong>{" "}
@@ -197,6 +201,8 @@ export function ComparisonResults({ result, expectation }: {
     {principal && <PrincipalComparisonDetails key={principal.principalIndex} result={result}
       principal={principal} onBack={() => setPrincipal(undefined)} />}
     <div hidden={!!principal}>
+    {category === "vhost_capacity" && <p>Queue counts describe captured declarations, including streams.
+      Live connection usage and available broker capacity require live evidence.</p>}
     {category === "principals" ? <PermissionSectionGaps evidence={result.permissionEvidence} />
       : summary?.indeterminate && <div className="capture-dialog__notice comparison-limitations">
       <strong>Incomplete evidence</strong>

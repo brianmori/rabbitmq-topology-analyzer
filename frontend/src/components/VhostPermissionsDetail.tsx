@@ -1,20 +1,11 @@
 import type { ConfiguredVhostCap, PermissionPage, VhostPermissionDetail } from "../types/topology";
-import { GrantCount, Pattern, PermissionPageControls } from "./PermissionsReportParts";
-
-const capStatus: Record<ConfiguredVhostCap["status"], string> = {
-  capped: "Capped",
-  blocked: "Blocked",
-  unlimited: "Unlimited",
-  cleared: "Cleared",
-  unset: "Unset",
-  unavailable: "Unavailable",
-};
+import { ConfiguredVhostCapValue, GrantCount, Pattern, PermissionPageControls } from "./PermissionsReportParts";
 
 function Cap({ label, cap }: { label: string; cap: ConfiguredVhostCap }) {
   return (
     <div>
       <dt>{label}</dt>
-      <dd>{cap.value === null ? capStatus[cap.status] : `${capStatus[cap.status]} (${cap.value})`}</dd>
+      <dd><ConfiguredVhostCapValue cap={cap} /></dd>
     </div>
   );
 }

@@ -414,7 +414,8 @@ def _grant_page[Grant, DTO](
     )
 
 
-def _configured_vhost_cap(limit: VhostLimit) -> ConfiguredVhostCap:
+def serialize_vhost_cap(limit: VhostLimit) -> ConfiguredVhostCap:
+    """Preserve the SDK cap status and the exact captured integer."""
     return ConfiguredVhostCap(
         status=limit.status, value=str(limit.value) if limit.value is not None else None
     )
@@ -431,8 +432,8 @@ def serialize_vhost_permission_detail(
     return VhostPermissionDetail(
         snapshot_revision=query.snapshot_revision,
         name=vhost.vhost,
-        max_queues=_configured_vhost_cap(vhost.max_queues),
-        max_connections=_configured_vhost_cap(vhost.max_connections),
+        max_queues=serialize_vhost_cap(vhost.max_queues),
+        max_connections=serialize_vhost_cap(vhost.max_connections),
         permissions=_grant_page(
             vhost.permissions,
             query.permission_offset,

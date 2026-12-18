@@ -29,11 +29,15 @@ from comparisons.schemas import (
     RoutingOutcome,
     SelectionObservation,
     StoredComparisonSummary,
+    VhostCapacityRow,
+    VhostCapacitySide,
 )
+from core.capture_text import capture_display_policy
 from jobs.indexed_rows import encode_row_report
 from jobs.worker import publish_worker_result
 from topology.queue_settings import display_exchange_name, serialize_queue_setting
 from topology.schemas import QueueOverflowMode
+from topology.sdk_bridge import serialize_vhost_cap
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -49,10 +53,13 @@ if TYPE_CHECKING:
         PolicySelection,
         PolicySelectionComparison,
         QueueSettingsComparison,
+        VhostCapacity,
+        VhostCapacityComparison,
     )
     from rabbitmq_management_sdk.topology.comparison import RoutingContractOutcome
 
     from comparisons.schemas import ExpectationInput
+    from core.capture_text import CaptureDisplay
     from definitions.staging import StagedCapture
     from jobs.results import ResultWriteSpec
     from topology.schemas import QueueLimitSetting
@@ -239,6 +246,33 @@ def _queue_setting_rows(change: QueueSettingsComparison) -> Iterator[QueueSettin
             )
 
 
+def _vhost_capacity_side(side: VhostCapacity | None) -> VhostCapacitySide | None:
+    if side is None:
+        return None
+    count = side.captured_queue_count
+    difference = side.queue_limit_minus_captured_count
+    return VhostCapacitySide(
+        max_queues=serialize_vhost_cap(side.max_queues),
+        max_connections=serialize_vhost_cap(side.max_connections),
+        captured_queue_count=str(count) if count is not None else None,
+        queue_limit_minus_captured_count=str(difference) if difference is not None else None,
+    )
+
+
+def _vhost_capacity_rows(
+    capacity: VhostCapacityComparison, display: CaptureDisplay
+) -> Iterator[VhostCapacityRow]:
+    for row in capacity.vhosts:
+        yield VhostCapacityRow(
+            vhost=display(row.vhost),
+            before=_vhost_capacity_side(row.before),
+            after=_vhost_capacity_side(row.after),
+            changed_fields=row.changed_fields,
+            indeterminate_fields=row.indeterminate_fields,
+            declaration_change=row.declaration_change,
+        )
+
+
 def _outcome(outcome: RoutingContractOutcome) -> RoutingOutcome:
     result = outcome.result
     return RoutingOutcome(
@@ -280,9 +314,9 @@ def _encode(
     bindings = comparison.bindings
     selections = comparison.policy_selections
     settings = comparison.effective_queue_settings
-    permissions = project_permission_rows(
-        comparison, captured_password_hashes=captured_password_hashes
-    )
+    capacity = comparison.vhost_capacity
+    display = capture_display_policy(captured_password_hashes)
+    permissions = project_permission_rows(comparison, display=display)
     groups = (
         _declaration_group(ComparisonCategory.VHOSTS, comparison.vhosts),
         _declaration_group(ComparisonCategory.QUEUES, comparison.queues),
@@ -316,6 +350,15 @@ def _encode(
                 settings.indeterminate,
             ),
             _queue_setting_rows(settings),
+        ),
+        (
+            _category_summary(
+                ComparisonCategory.VHOST_CAPACITY,
+                len(capacity.vhosts),
+                capacity.evidence,
+                capacity.indeterminate,
+            ),
+            _vhost_capacity_rows(capacity, display),
         ),
     )
     routing = None

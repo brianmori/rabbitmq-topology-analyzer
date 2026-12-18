@@ -654,19 +654,24 @@
   overflow-wrap: anywhere;
 }
 
-.comparison-grant-counts {
+.comparison-evidence-table {
   margin: 0.35rem 0;
   border-collapse: collapse;
   font-size: 0.85rem;
 }
 
-.comparison-grant-counts :is(th, td) {
+.comparison-evidence-table :is(th, td) {
   padding: 0.15rem 0.75rem 0.15rem 0;
   text-align: start;
 }
 
-.comparison-grant-counts tbody th {
+.comparison-evidence-table tbody th {
   font-weight: normal;
+}
+
+.comparison-vhost-capacity :is(th, td) {
+  overflow-wrap: anywhere;
+  vertical-align: top;
 }
 
 .comparison-principal-detail .comparison-category {
