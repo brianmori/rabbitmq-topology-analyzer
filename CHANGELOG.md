@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compare captured ordinary grants, topic grants, and management tags in
+  the private Compare captures report. Page principal changes and their
+  evidence, including literal wildcard transitions, conflicting declarations,
+  and missing sections.
+
 - Filter principals by confirmed literal wildcards or conflicting grant
   declarations in Users and permissions. Open a principal's distinct grant
   counts to inspect virtual hosts, topic exchanges, wildcard fields, and
@@ -16,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Withhold known captured password hashes repeated in comparison grant text,
+  scope grant conflicts to the relevant principal, and keep keyboard focus in
+  the report on page retries.
 - Upgrade to the published `rabbitmq-management-sdk` 0.9.0 release. Routing
   checks distinguish omitted bindings from an empty section. Dead-letter
   coverage retains known exchanges and destinations when routing keys

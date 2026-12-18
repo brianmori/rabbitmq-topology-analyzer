@@ -17,16 +17,23 @@ from fastapi import (
     Response,
     UploadFile,
 )
+from fastapi import Path as PathParameter
 from pydantic import ValidationError
 
 from analyses.validation import normalize_in_cluster_amqp_hosts
 from comparisons.schemas import (
+    ComparisonCategory,
     ComparisonPage,
     ComparisonPageQuery,
     ComparisonResponse,
-    ComparisonSummary,
     ExpectationInput,
+    PrincipalComparisonPage,
+    PrincipalDetailKind,
+    PrincipalDetailQuery,
     ReportRow,
+    StoredComparisonSummary,
+    StoredPrincipalDetailRow,
+    StoredPrincipalRow,
 )
 from comparisons.sdk_bridge import ComparisonRequest, compare_capture_child
 from core.concurrency import blocking_route, run_blocking
@@ -130,11 +137,11 @@ def _finish_report(
     scheduler: JobScheduler, job: ComparisonRequest, owner: OwnerContext
 ) -> ComparisonResponse:
     with job.output.committed_path.open("rb") as report:
-        summary = ComparisonSummary.model_validate_json(report.readline())
+        summary = StoredComparisonSummary.model_validate_json(report.readline())
     expiry = scheduler.commit_report(job.output.run_id, owner)
     return ComparisonResponse.model_validate(
         {
-            **summary.model_dump(),
+            **summary.model_dump(exclude={"principal_detail_count"}),
             "comparison_id": job.output.run_id,
             "expires_at": expiry,
         }
@@ -239,6 +246,14 @@ async def submit_comparison(
 router.include_router(upload_router)
 
 
+def _category_range(
+    summary: StoredComparisonSummary, category: ComparisonCategory
+) -> tuple[int, int, int]:
+    counts = {item.category: item.count for item in summary.categories}
+    position = tuple(counts).index(category)
+    return sum(tuple(counts.values())[:position]), counts[category], sum(counts.values())
+
+
 @router.get("/capture-comparisons/{comparison_id}/changes", response_model=ComparisonPage)
 @blocking_route
 def comparison_page(
@@ -251,15 +266,16 @@ def comparison_page(
     repository = get_job_scheduler().result_repository
     try:
         with repository.open_report(comparison_id, owner) as (report, expiry):
-            summary = ComparisonSummary.model_validate_json(report.readline())
-            counts = {category.category: category.count for category in summary.categories}
-            count = counts[query.category]
-            position = tuple(counts).index(query.category)
-            start = sum(tuple(counts.values())[:position])
+            summary = StoredComparisonSummary.model_validate_json(report.readline())
+            start, count, public_count = _category_range(summary, query.category)
             size = max(0, min(query.limit, count - query.offset))
             rows = (
                 read_indexed_rows(
-                    report, ReportRow, sum(counts.values()), start + query.offset, size
+                    report,
+                    ReportRow,
+                    public_count + summary.principal_detail_count,
+                    start + query.offset,
+                    size,
                 )
                 if size
                 else ()
@@ -271,6 +287,68 @@ def comparison_page(
     return ComparisonPage(
         comparison_id=comparison_id,
         category=query.category,
+        expires_at=expiry,
+        offset=query.offset,
+        limit=query.limit,
+        total=count,
+        items=tuple(row.row for row in rows),
+    )
+
+
+@router.get(
+    "/capture-comparisons/{comparison_id}/principals/{principal_index}",
+    response_model=PrincipalComparisonPage,
+)
+@blocking_route
+def principal_comparison_page(
+    comparison_id: str,
+    principal_index: Annotated[int, PathParameter(ge=0)],
+    query: Annotated[PrincipalDetailQuery, Query()],
+    owner: Annotated[OwnerContext, Depends(require_owner_context)],
+    response: Response,
+) -> PrincipalComparisonPage:
+    """Seek directly to an owned principal's grant or tag evidence."""
+    repository = get_job_scheduler().result_repository
+    try:
+        with repository.open_report(comparison_id, owner) as (report, expiry):
+            summary = StoredComparisonSummary.model_validate_json(report.readline())
+            start, principal_count, public_count = _category_range(
+                summary, ComparisonCategory.PRINCIPALS
+            )
+            if principal_index >= principal_count:
+                raise FileNotFoundError
+            index_start = report.tell()
+            total = public_count + summary.principal_detail_count
+            (principal,) = read_indexed_rows(
+                report, StoredPrincipalRow, total, start + principal_index, 1
+            )
+            first = public_count + principal.detail_offset
+            ordinary, topic = principal.row.ordinary_row_count, principal.row.topic_row_count
+            segment_start, count = {
+                PrincipalDetailKind.ORDINARY: (first, ordinary),
+                PrincipalDetailKind.TOPIC: (first + ordinary, topic),
+                PrincipalDetailKind.MANAGEMENT_TAGS: (
+                    first + ordinary + topic,
+                    principal.row.tag_row_count,
+                ),
+            }[query.kind]
+            size = max(0, min(query.limit, count - query.offset))
+            report.seek(index_start)
+            rows = (
+                read_indexed_rows(
+                    report, StoredPrincipalDetailRow, total, segment_start + query.offset, size
+                )
+                if size
+                else ()
+            )
+    except FileNotFoundError:
+        raise HTTPException(404, headers={"Cache-Control": "no-store"}) from None
+
+    response.headers["Cache-Control"] = "no-store"
+    return PrincipalComparisonPage(
+        comparison_id=comparison_id,
+        principal_index=principal_index,
+        kind=query.kind,
         expires_at=expiry,
         offset=query.offset,
         limit=query.limit,

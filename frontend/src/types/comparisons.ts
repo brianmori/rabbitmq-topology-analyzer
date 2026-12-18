@@ -9,7 +9,8 @@ export interface ComparisonExpectation {
 }
 
 export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
-  | "regular_policies" | "operator_policies" | "bindings" | "policy_selections" | "effective_queue_settings";
+  | "regular_policies" | "operator_policies" | "bindings" | "policy_selections" | "effective_queue_settings"
+  | "principals";
 
 export type EffectiveQueueSetting = "message_ttl_ms" | "queue_expiry_ms" | "max_length"
   | "max_length_bytes" | "overflow" | "stream_max_age_ms" | "stream_max_length_bytes" | "dead_letter_exchange";
@@ -17,14 +18,18 @@ export type EffectiveQueueSetting = "message_ttl_ms" | "queue_expiry_ms" | "max_
 export type ComparisonGap = "outside_shared_scope" | "definitions_not_captured" | "vhosts_not_captured"
   | "queues_not_captured" | "exchanges_not_captured" | "parameters_not_captured" | "policies_not_captured"
   | "bindings_not_captured" | "binding_arguments_unavailable" | "ambiguous_declaration"
-  | "observations_not_captured" | "observation_scope_incomplete";
+  | "observations_not_captured" | "observation_scope_incomplete"
+  | "users_not_captured" | "user_not_declared" | "permissions_not_captured" | "topic_permissions_not_captured";
 
-export interface ComparisonCategorySummary {
+export interface ComparisonSideGaps {
+  beforeGaps: ReadonlyArray<ComparisonGap>;
+  afterGaps: ReadonlyArray<ComparisonGap>;
+}
+
+export interface ComparisonCategorySummary extends ComparisonSideGaps {
   category: ComparisonCategory;
   count: number;
   indeterminate: boolean;
-  beforeGaps: ReadonlyArray<ComparisonGap>;
-  afterGaps: ReadonlyArray<ComparisonGap>;
 }
 
 export interface ComparisonRoutingOutcome {
@@ -41,6 +46,7 @@ export interface CaptureComparison {
   clusterIdentity: "captured" | "confirmed";
   categories: ReadonlyArray<ComparisonCategorySummary>;
   routing: { before: ComparisonRoutingOutcome; after: ComparisonRoutingOutcome } | null;
+  permissionEvidence: { ordinary: ComparisonSideGaps; topic: ComparisonSideGaps; users: ComparisonSideGaps };
 }
 
 interface ComparisonResource {
@@ -52,6 +58,79 @@ interface ComparisonResource {
 export interface SelectionObservation {
   status: "selected" | "no_selection" | "not_captured";
   policyName: string | null;
+}
+
+export interface GrantExposureCounts {
+  ordinaryGrants: number | null;
+  topicGrants: number | null;
+  ordinaryWildcards: number | null;
+  topicWildcards: number | null;
+}
+
+export interface ManagementTagSummary extends ComparisonSideGaps {
+  beforeCount: number | null;
+  afterCount: number | null;
+  addedCount: number | null;
+  removedCount: number | null;
+}
+
+export interface PrincipalComparisonRow {
+  type: "principal";
+  principalIndex: number;
+  name: string | null;
+  before: GrantExposureCounts;
+  after: GrantExposureCounts;
+  ordinaryRowCount: number;
+  topicRowCount: number;
+  tagRowCount: number;
+  managementTags: ManagementTagSummary | null;
+}
+
+export type PrincipalDetailKind = "ordinary" | "topic" | "management_tags";
+type GrantField = "configure" | "write" | "read";
+export type GrantSideStatus = "not_captured" | "absent" | "captured" | "conflicting";
+
+export interface GrantFieldChange {
+  field: GrantField;
+  before: string | null;
+  after: string | null;
+  beforeOmitted: boolean;
+  afterOmitted: boolean;
+  enteredWildcard: boolean;
+  leftWildcard: boolean;
+}
+
+interface CapturedGrantScope {
+  vhost: string | null;
+  exchange: string | null;
+}
+
+export type PrincipalDetailRow =
+  | (CapturedGrantScope & {
+      type: "grant_change";
+      change: "added" | "removed" | "changed" | "ambiguous";
+      beforeStatus: GrantSideStatus;
+      afterStatus: GrantSideStatus;
+      fields: ReadonlyArray<GrantFieldChange>;
+    })
+  | (CapturedGrantScope & {
+      type: "grant_candidate";
+      side: "before" | "after";
+      candidateNumber: number;
+      candidateCount: number;
+      patterns: ReadonlyArray<{ field: GrantField; text: string | null; isWildcard: boolean }>;
+    })
+  | { type: "tag"; change: "added" | "removed" | "captured_before" | "captured_after"; name: string | null };
+
+export interface PrincipalComparisonPage {
+  comparisonId: string;
+  principalIndex: number;
+  kind: PrincipalDetailKind;
+  expiresAt: string;
+  offset: number;
+  limit: number;
+  total: number;
+  items: ReadonlyArray<PrincipalDetailRow>;
 }
 
 export type ComparisonRow =
@@ -85,7 +164,8 @@ export type ComparisonRow =
     setting: EffectiveQueueSetting;
     before: QueueLimitSetting;
     after: QueueLimitSetting;
-  };
+  }
+  | PrincipalComparisonRow;
 
 export interface ComparisonPage {
   comparisonId: string;

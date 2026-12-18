@@ -649,6 +649,34 @@
 .comparison-setting-values ul { margin: 0.2rem 0; padding-inline-start: 1.2rem; }
 .comparison-setting-values p { margin: 0.2rem 0 0; }
 
+.comparison-capture-text {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+
+.comparison-grant-counts {
+  margin: 0.35rem 0;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.comparison-grant-counts :is(th, td) {
+  padding: 0.15rem 0.75rem 0.15rem 0;
+  text-align: start;
+}
+
+.comparison-grant-counts tbody th {
+  font-weight: normal;
+}
+
+.comparison-principal-detail .comparison-category {
+  margin-top: 0.75rem;
+}
+
+.comparison-limitations section + section {
+  margin-top: 0.5rem;
+}
+
 @media (max-width: 780px) {
   .capture-form__grid,
   .capture-form__observations,

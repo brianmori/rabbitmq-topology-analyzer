@@ -33,6 +33,7 @@ class ComparisonCategory(StrEnum):
     BINDINGS = "bindings"
     POLICY_SELECTIONS = "policy_selections"
     EFFECTIVE_QUEUE_SETTINGS = "effective_queue_settings"
+    PRINCIPALS = "principals"
 
 
 class QueueSettingName(StrEnum):
@@ -125,13 +126,146 @@ class QueueSettingRow(CamelModel):
     after: QueueLimitSetting[str]
 
 
-type ComparisonRow = DeclarationRow | BindingRow | PolicySelectionRow | QueueSettingRow
+class SideGaps(CamelModel):
+    """Independent SDK evidence gaps for the two captures."""
+
+    before_gaps: tuple[ComparisonGap, ...]
+    after_gaps: tuple[ComparisonGap, ...]
+
+
+class PermissionComparisonEvidence(CamelModel):
+    """Capture-wide evidence for each independent declaration section."""
+
+    ordinary: SideGaps
+    topic: SideGaps
+    users: SideGaps
+
+
+class GrantExposureCounts(CamelModel):
+    """SDK counts for the principal in shared virtual hosts."""
+
+    ordinary_grants: int | None
+    topic_grants: int | None
+    ordinary_wildcards: int | None
+    topic_wildcards: int | None
+
+
+class ManagementTagSummary(SideGaps):
+    """Bounded cluster-level evidence for one principal's tags."""
+
+    before_count: int | None
+    after_count: int | None
+    added_count: int | None
+    removed_count: int | None
+
+
+class PrincipalComparisonRow(CamelModel):
+    """A principal's bounded summary and report-local detail selector."""
+
+    type: Literal["principal"] = "principal"
+    principal_index: int
+    name: str | None
+    before: GrantExposureCounts
+    after: GrantExposureCounts
+    ordinary_row_count: int
+    topic_row_count: int
+    tag_row_count: int
+    management_tags: ManagementTagSummary | None
+
+
+type ComparisonRow = (
+    DeclarationRow | BindingRow | PolicySelectionRow | QueueSettingRow | PrincipalComparisonRow
+)
 
 
 class ReportRow(CamelModel):
     """One tagged row in the indexed result file."""
 
     row: ComparisonRow = Field(discriminator="type")
+
+
+class StoredPrincipalRow(CamelModel):
+    """Add the principal's start in the detail segment of the same report."""
+
+    row: PrincipalComparisonRow
+    detail_offset: int
+
+
+class PrincipalDetailKind(StrEnum):
+    """Independently pageable evidence for one captured principal."""
+
+    ORDINARY = "ordinary"
+    TOPIC = "topic"
+    MANAGEMENT_TAGS = "management_tags"
+
+
+type GrantField = Literal["configure", "write", "read"]
+type GrantSideStatus = Literal["not_captured", "absent", "captured", "conflicting"]
+type GrantChangeKind = Literal["added", "removed", "changed", "ambiguous"]
+
+
+class GrantFieldChange(CamelModel):
+    """One SDK field edit with explicit omission and wildcard transition flags."""
+
+    field: GrantField
+    before: str | None
+    after: str | None
+    before_omitted: bool
+    after_omitted: bool
+    entered_wildcard: bool
+    left_wildcard: bool
+
+
+class GrantIdentity(CamelModel):
+    """Scope of a captured grant, with independent safe display of each name."""
+
+    vhost: str | None
+    exchange: str | None
+
+
+class GrantChangeRow(GrantIdentity):
+    """The SDK's classification and known edits for one grant identity."""
+
+    type: Literal["grant_change"] = "grant_change"
+    change: GrantChangeKind
+    before_status: GrantSideStatus
+    after_status: GrantSideStatus
+    fields: tuple[GrantFieldChange, ...]
+
+
+class CandidatePattern(CamelModel):
+    """One allowlisted field from an ambiguous grant candidate."""
+
+    field: GrantField
+    text: str | None
+    is_wildcard: bool
+
+
+class GrantCandidateRow(GrantIdentity):
+    """A candidate on one side without implying a match across captures."""
+
+    type: Literal["grant_candidate"] = "grant_candidate"
+    side: Literal["before", "after"]
+    candidate_number: int
+    candidate_count: int
+    patterns: tuple[CandidatePattern, ...]
+
+
+class TagMembershipRow(CamelModel):
+    """Cluster-level tag evidence kept separately from vhost-scoped grants."""
+
+    type: Literal["tag"] = "tag"
+    change: Literal["added", "removed", "captured_before", "captured_after"]
+    name: str | None
+
+
+type PrincipalDetailRow = GrantChangeRow | GrantCandidateRow | TagMembershipRow
+
+
+class StoredPrincipalDetailRow(CamelModel):
+    """One independently indexed detail row."""
+
+    row: PrincipalDetailRow = Field(discriminator="type")
 
 
 class CategorySummary(CamelModel):
@@ -167,6 +301,13 @@ class ComparisonSummary(CamelModel):
     cluster_identity: Literal["captured", "confirmed"]
     categories: tuple[CategorySummary, ...]
     routing: RoutingComparison | None
+    permission_evidence: PermissionComparisonEvidence
+
+
+class StoredComparisonSummary(ComparisonSummary):
+    """Count internal detail rows without putting names or offsets in the API header."""
+
+    principal_detail_count: int
 
 
 class ComparisonResponse(ComparisonSummary):
@@ -194,3 +335,24 @@ class ComparisonPage(CamelModel):
     limit: int
     total: int
     items: tuple[ComparisonRow, ...]
+
+
+class PrincipalDetailQuery(StrictQuery):
+    """Page one principal's comparison evidence using only non-sensitive selectors."""
+
+    kind: PrincipalDetailKind
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class PrincipalComparisonPage(CamelModel):
+    """One stable page of a principal's owned comparison evidence."""
+
+    comparison_id: str
+    principal_index: int
+    kind: PrincipalDetailKind
+    expires_at: datetime
+    offset: int
+    limit: int
+    total: int
+    items: tuple[PrincipalDetailRow, ...]

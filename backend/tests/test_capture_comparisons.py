@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from base64 import b64encode
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import comparisons.router as comparison_routes
+from core.security import AppRole, AuthMode, Principal, get_principal
 from core.session import OwnerContext
 from definitions.config import configure_capture_uploads
 from jobs.runtime import get_job_scheduler
@@ -160,6 +162,286 @@ def test_report_retains_missing_evidence_and_expires(
     repository.reap_reports(datetime.now(UTC) + timedelta(hours=5))
     assert test_app.get(base, headers=owner).status_code == 404
     assert repository.accounted_bytes == 0
+
+
+@pytest.mark.parametrize("topic_captured", [False, True])
+def test_compares_service_account_grants_and_tags_with_safe_exact_owner_pages(
+    test_app: TestClient, monkeypatch: pytest.MonkeyPatch, topic_captured: bool
+) -> None:
+    before, after = (_definitions("service-accounts") for _ in range(2))
+    before_uri = "amqps://captured-user:before-secret@example.invalid"
+    after_uri = "amqps://captured-user:after-secret@example.invalid"
+    before["permissions"][0].update(write="^events$", configure=before_uri, read=".*")
+    after["permissions"][0].update(write=".*", configure=after_uri, read="^.*$")
+    after["users"][0]["tags"].append("management")
+    if topic_captured:
+        after["topic_permissions"] = []
+    else:
+        del after["topic_permissions"]
+
+    owner = _headers()
+    response = test_app.post(
+        _API, headers=owner, files=_files(before, after), data={"confirm_same_cluster": "true"}
+    )
+    assert response.status_code == 201, response.text
+    report = response.json()
+    assert report["permissionEvidence"] == {
+        "ordinary": {"beforeGaps": [], "afterGaps": []},
+        "topic": {
+            "beforeGaps": [],
+            "afterGaps": [] if topic_captured else ["topic_permissions_not_captured"],
+        },
+        "users": {"beforeGaps": [], "afterGaps": []},
+    }
+    assert "principalDetailCount" not in report
+    path = f"{_API}/{report['comparisonId']}"
+    principals = test_app.get(f"{path}/changes", params={"category": "principals"}, headers=owner)
+    assert principals.status_code == 200, principals.text
+    assert principals.headers["Cache-Control"] == "no-store"
+    (principal,) = principals.json()["items"]
+    assert principal == {
+        "type": "principal",
+        "principalIndex": 0,
+        "name": "svc/billing+report",
+        "before": {
+            "ordinaryGrants": 1,
+            "topicGrants": 1,
+            "ordinaryWildcards": 1,
+            "topicWildcards": 1,
+        },
+        "after": {
+            "ordinaryGrants": 1,
+            "topicGrants": 0 if topic_captured else None,
+            "ordinaryWildcards": 1,
+            "topicWildcards": 0 if topic_captured else None,
+        },
+        "ordinaryRowCount": 1,
+        "topicRowCount": int(topic_captured),
+        "tagRowCount": 1,
+        "managementTags": {
+            "beforeCount": 1,
+            "afterCount": 2,
+            "addedCount": 1,
+            "removedCount": 0,
+            "beforeGaps": [],
+            "afterGaps": [],
+        },
+    }
+    pages = {
+        kind: test_app.get(f"{path}/principals/0", params={"kind": kind}, headers=owner)
+        for kind in ("ordinary", "topic", "management_tags")
+    }
+    for page in pages.values():
+        assert page.status_code == 200, page.text
+        assert page.headers["Cache-Control"] == "no-store"
+    (ordinary,) = pages["ordinary"].json()["items"]
+    assert ordinary["type"] == "grant_change" and ordinary["change"] == "changed"
+    assert ordinary["vhost"] == "/billing" and ordinary["exchange"] is None
+    fields = {field["field"]: field for field in ordinary["fields"]}
+    assert fields["configure"] == {
+        "field": "configure",
+        "before": None,
+        "after": None,
+        "beforeOmitted": True,
+        "afterOmitted": True,
+        "enteredWildcard": False,
+        "leftWildcard": False,
+    }
+    assert (fields["write"]["before"], fields["write"]["after"]) == ("^events$", ".*")
+    assert fields["write"]["enteredWildcard"] is True
+    assert fields["read"]["leftWildcard"] is True
+    assert fields["read"]["after"] == "^.*$"
+    topic = pages["topic"].json()["items"]
+    if topic_captured:
+        (removed,) = topic
+        assert removed["change"] == "removed"
+        assert removed["vhost"] == "/billing" and removed["exchange"] == "billing.events"
+        assert removed["afterStatus"] == "absent"
+        assert all(
+            field["after"] is None and not field["afterOmitted"] for field in removed["fields"]
+        )
+    else:
+        assert topic == []
+    assert pages["management_tags"].json()["items"] == [
+        {"type": "tag", "change": "added", "name": "management"}
+    ]
+
+    repository = get_job_scheduler().result_repository
+    with repository.open_report(
+        report["comparisonId"], OwnerContext("anonymous", owner["X-Session-Token"])
+    ) as (stored, _):
+        retained = stored.read()
+    for secret in (
+        before_uri,
+        after_uri,
+        "fixture-service-account-hash",
+        "password_hash",
+        "hashing_algorithm",
+    ):
+        assert secret.encode() not in retained
+        assert all(secret not in item.text for item in (response, principals, *pages.values()))
+    assert "svc/billing+report" not in response.text
+    details_path = f"{path}/principals/0"
+    query = {"kind": "ordinary"}
+    no_owner = test_app.get(details_path, params=query, headers=_headers())
+    unknown = test_app.get(f"{path}/principals/100", params=query, headers=owner)
+    assert no_owner.status_code == unknown.status_code == 404
+    assert no_owner.json() == unknown.json()
+
+    async def viewer() -> Principal:
+        return Principal("anonymous", frozenset({AppRole.VIEWER}), AuthMode.NONE)
+
+    monkeypatch.setitem(app.dependency_overrides, get_principal, viewer)
+    assert test_app.get(details_path, params=query, headers=owner).status_code == 403
+    assert test_app.post(_API, headers=owner, files=_files(before, after)).status_code == 403
+
+
+def test_known_hashes_are_omitted_from_grant_edits_and_candidates(test_app: TestClient) -> None:
+    before, after = (_definitions("service-accounts") for _ in range(2))
+    before_hash = b64encode(b"\xff\xfe\xfb\xff" + bytes(range(32))).decode()
+    after_hash = b64encode(b"salt" + bytes(range(32))).decode()
+    before["users"][0]["password_hash"] = before_hash
+    after["users"][0]["password_hash"] = after_hash
+    escaped_before_hash = before_hash.replace("/", r"\/").replace("+", r"\+")
+    before["permissions"][0]["write"] = after_hash
+    after["permissions"][0].update(write=".*", configure=f"^prefix-{escaped_before_hash}$")
+    after["topic_permissions"].append({**after["topic_permissions"][0], "write": before_hash})
+
+    owner = _headers()
+    creation = test_app.post(
+        _API, headers=owner, files=_files(before, after), data={"confirm_same_cluster": "true"}
+    )
+    assert creation.status_code == 201
+    report_id = creation.json()["comparisonId"]
+    path = f"{_API}/{report_id}/principals/0"
+    ordinary = test_app.get(path, params={"kind": "ordinary"}, headers=owner)
+    topic = test_app.get(path, params={"kind": "topic"}, headers=owner)
+    assert ordinary.status_code == topic.status_code == 200
+    (edit,) = ordinary.json()["items"]
+    assert edit["change"] == "changed"
+    fields = {field["field"]: field for field in edit["fields"]}
+    assert fields["write"]["before"] is None and fields["write"]["beforeOmitted"] is True
+    assert fields["write"]["after"] == ".*" and fields["write"]["enteredWildcard"] is True
+    assert fields["configure"]["after"] is None and fields["configure"]["afterOmitted"] is True
+    ambiguous, *candidates = topic.json()["items"]
+    assert ambiguous["change"] == "ambiguous" and ambiguous["afterStatus"] == "conflicting"
+    assert any(
+        pattern == {"field": "write", "text": None, "isWildcard": False}
+        for candidate in candidates
+        if candidate["side"] == "after"
+        for pattern in candidate["patterns"]
+    )
+
+    repository = get_job_scheduler().result_repository
+    with repository.open_report(report_id, OwnerContext("anonymous", owner["X-Session-Token"])) as (
+        stored,
+        _,
+    ):
+        retained = stored.read()
+    for known_hash in (before_hash, after_hash, escaped_before_hash):
+        encoded = json.dumps(known_hash)[1:-1]
+        assert encoded.encode() not in retained
+        assert all(encoded not in response.text for response in (creation, ordinary, topic))
+
+
+def test_principals_and_conflict_candidates_page_independently_in_sdk_order(
+    test_app: TestClient,
+) -> None:
+    names = [f"service-{index:02}" for index in range(20)]
+
+    def grant(name: str, pattern: str) -> dict[str, str]:
+        return {"user": name, "vhost": "/", "configure": "^$", "write": pattern, "read": ""}
+
+    ambiguous = [grant("zz-conflict", f"^{index:02}$") for index in range(21)]
+    ambiguous[0]["write"] = ".*"
+    duplicate = grant("duplicate", ".*")
+    before = {
+        "vhosts": [{"name": "/"}],
+        "users": [
+            {
+                "name": name,
+                "tags": [],
+                "password_hash": "fixture-only",
+                "hashing_algorithm": "rabbit_password_hashing_sha256",
+            }
+            for name in [*names, "zz-conflict", "duplicate"]
+        ],
+        "permissions": [duplicate, duplicate, *ambiguous, ambiguous[0]],
+        "topic_permissions": [],
+    }
+    after = {
+        **before,
+        "permissions": [duplicate, *ambiguous, *(grant(name, "^event$") for name in names)],
+    }
+    owner = _headers()
+    response = test_app.post(
+        _API, headers=owner, files=_files(before, after), data={"confirm_same_cluster": "true"}
+    )
+    assert response.status_code == 201, response.text
+    report = response.json()
+    assert report["permissionEvidence"]["ordinary"] == {
+        "beforeGaps": ["ambiguous_declaration"],
+        "afterGaps": ["ambiguous_declaration"],
+    }
+    path = f"{_API}/{report['comparisonId']}"
+    first = test_app.get(f"{path}/changes", params={"category": "principals"}, headers=owner).json()
+    last = test_app.get(
+        f"{path}/changes", params={"category": "principals", "offset": 20}, headers=owner
+    ).json()
+    assert first["total"] == last["total"] == 21
+    assert [item["name"] for item in first["items"]] == names
+    (conflict,) = last["items"]
+    assert conflict["name"] == "zz-conflict"
+    assert conflict["before"]["ordinaryGrants"] == conflict["after"]["ordinaryGrants"] == 1
+    assert conflict["before"]["ordinaryWildcards"] == conflict["after"]["ordinaryWildcards"] == 0
+    assert conflict["ordinaryRowCount"] == 43
+    query = {"kind": "ordinary", "limit": 20}
+    detail = test_app.get(f"{path}/principals/20", params=query, headers=owner).json()
+    assert detail["total"] == 43
+    assert detail["items"][0]["change"] == "ambiguous"
+    assert detail["items"][0]["fields"] == []
+    assert detail["items"][1]["candidateNumber"] == 1
+    assert detail["items"][1]["patterns"][1]["isWildcard"] is True
+    next_detail = test_app.get(
+        f"{path}/principals/20", params={**query, "offset": 20}, headers=owner
+    ).json()
+    assert next_detail["items"][0]["side"] == "before"
+    assert next_detail["items"][2]["side"] == "after"
+    assert next_detail["items"][2]["candidateNumber"] == 1
+    first_principal = test_app.get(f"{path}/principals/0", params=query, headers=owner).json()
+    (added,) = first_principal["items"]
+    assert added["change"] == "added"
+    assert added["vhost"] == "/"
+    assert added["fields"][1]["after"] == "^event$"
+    repository = get_job_scheduler().result_repository
+    repository.reap_reports(datetime.now(UTC) + timedelta(hours=5))
+    assert test_app.get(f"{path}/principals/20", params=query, headers=owner).status_code == 404
+
+
+def test_independent_permission_gaps_survive_an_empty_principal_page(test_app: TestClient) -> None:
+    before = {
+        "vhosts": [{"name": "/"}],
+        "users": [],
+        "permissions": [
+            {"user": "grant-only", "vhost": "/", "configure": "", "write": ".*", "read": ""}
+        ],
+        "topic_permissions": [],
+    }
+    after = {"vhosts": [{"name": "/"}], "permissions": [], "topic_permissions": []}
+    del after["permissions"]
+    owner = _headers()
+    result = test_app.post(
+        _API, files=_files(before, after), headers=owner, data={"confirm_same_cluster": "true"}
+    )
+    assert result.status_code == 201, result.text
+    report = result.json()
+    summary = next(item for item in report["categories"] if item["category"] == "principals")
+    assert summary["count"] == 0 and summary["indeterminate"] is True
+    assert report["permissionEvidence"] == {
+        "ordinary": {"beforeGaps": [], "afterGaps": ["permissions_not_captured"]},
+        "topic": {"beforeGaps": [], "afterGaps": []},
+        "users": {"beforeGaps": [], "afterGaps": ["users_not_captured"]},
+    }
 
 
 def test_confirmed_identity_only_fills_missing_broker_ids(test_app: TestClient) -> None:
