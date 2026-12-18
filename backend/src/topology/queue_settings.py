@@ -8,6 +8,8 @@ from topology.schemas import QueueLimitEvidence, QueueLimitSetting, QueueOverflo
 if TYPE_CHECKING:
     from rabbitmq_management_sdk.topology import ConfigurationEvidence, ConfigurationValue
 
+    from core.capture_text import CaptureDisplay
+
 
 _CAPTURED_STREAM_AGE = re.compile(r"[0-9]{1,4300}[YMDhms]")
 _DEAD_LETTER_KEYS = frozenset(
@@ -35,11 +37,18 @@ def _evidence_value(item: ConfigurationEvidence, *, exchange_name: bool) -> str 
     return None
 
 
-def _setting_evidence(item: ConfigurationEvidence, *, exchange_name: bool) -> QueueLimitEvidence:
+def _setting_evidence(
+    item: ConfigurationEvidence, *, exchange_name: bool, display_text: CaptureDisplay | None
+) -> QueueLimitEvidence:
     value = _evidence_value(item, exchange_name=exchange_name)
+    policy_name = item.policy_name
+    if display_text is not None:
+        policy_name = display_text(policy_name)
+        if isinstance(item.value, str):
+            value = display_text(value)
     return QueueLimitEvidence(
         source=item.source,
-        policy_name=item.policy_name,
+        policy_name=policy_name,
         value=value,
         value_omitted=item.value is not None and value is None,
     )
@@ -50,13 +59,15 @@ def serialize_queue_setting[T: str](
     value: T | None,
     *,
     exchange_name: bool = False,
+    display_text: CaptureDisplay | None = None,
 ) -> QueueLimitSetting[T]:
     """Preserve SDK state and uncertainties with allowlisted scalar evidence."""
     return QueueLimitSetting(
         status=setting.status,
         value=value,
         evidence=tuple(
-            _setting_evidence(item, exchange_name=exchange_name) for item in setting.evidence
+            _setting_evidence(item, exchange_name=exchange_name, display_text=display_text)
+            for item in setting.evidence
         ),
         uncertainties=setting.uncertainties,
     )

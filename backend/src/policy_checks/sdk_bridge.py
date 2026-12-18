@@ -8,6 +8,7 @@ from rabbitmq_management_sdk.topology import (
     NodeId,
     NodeKind,
     PolicyCondition,
+    PolicyConditionKind,
     PolicyContract,
     PolicyId,
     PolicySelection,
@@ -16,9 +17,9 @@ from rabbitmq_management_sdk.topology import (
 from jobs.models import encode_result_envelope
 from policy_checks.schemas import (
     ByteLimitAtMost,
-    DeadLetterExchangeIs,
     PolicyCheckParameters,
     PolicyCheckResult,
+    PolicyConditionEvidence,
     PolicyConditionOutcome,
     PolicySelectorEvidence,
     SelectsPolicy,
@@ -29,6 +30,7 @@ from topology.wire_ids import captured_node_id
 if TYPE_CHECKING:
     from rabbitmq_management_sdk.topology import ClusterTopology, PolicyConditionResult
 
+    from core.capture_text import CaptureDisplay
     from jobs.models import ResultEnvelopeContext
     from policy_checks.schemas import PolicyCheckCondition
 
@@ -52,37 +54,68 @@ def _sdk_condition(queue: NodeId, condition: PolicyCheckCondition) -> PolicyCond
     return PolicyCondition.dead_letter_exchange_is(_exchange(queue, condition.exchange_name))
 
 
+def build_policy_contract(
+    queue: NodeId, conditions: tuple[PolicyCheckCondition, ...]
+) -> PolicyContract:
+    """Build the same ordered SDK conditions for single and paired checks."""
+    return PolicyContract(
+        "Check policy", queue, tuple(_sdk_condition(queue, item) for item in conditions)
+    )
+
+
+def serialize_policy_condition(
+    result: PolicyConditionResult, *, display_text: CaptureDisplay | None = None
+) -> PolicyConditionEvidence:
+    """Project SDK evidence without a dependency on the workbench graph."""
+    evidence = result.evidence
+    outcome = PolicyConditionEvidence(verdict=result.verdict)
+    if isinstance(evidence, PolicySelection):
+        name = evidence.policy_name if display_text is None else display_text(evidence.policy_name)
+        outcome.selection = PolicySelectorEvidence(status=evidence.status, policy_name=name)
+    elif isinstance(evidence, ConfigurationValue):
+        value = evidence.value
+        exchange_name = result.condition.kind is PolicyConditionKind.DEAD_LETTER_EXCHANGE_IS
+        if exchange_name and isinstance(value, str):
+            label = display_exchange_name(value)
+        else:
+            label = str(value) if value is not None else None
+        if display_text is not None and isinstance(value, str):
+            label = display_text(label)
+        outcome.setting = serialize_queue_setting(
+            evidence, label, exchange_name=exchange_name, display_text=display_text
+        )
+    return outcome
+
+
 def _outcome(
     topology: ClusterTopology,
     queue: NodeId,
     condition: PolicyCheckCondition,
     result: PolicyConditionResult,
 ) -> PolicyConditionOutcome:
+    projected = serialize_policy_condition(result)
     evidence = result.evidence
-    outcome = PolicyConditionOutcome(condition=condition, verdict=result.verdict)
-    if isinstance(evidence, PolicySelection):
-        outcome.selection = PolicySelectorEvidence(
-            status=evidence.status, policy_name=evidence.policy_name
-        )
-    elif isinstance(evidence, ConfigurationValue):
-        value = evidence.value
-        exchange_name = isinstance(condition, DeadLetterExchangeIs)
-        if exchange_name and isinstance(value, str):
-            outcome.target_in_graph = _exchange(queue, value) in topology.all_node_ids
-            label = display_exchange_name(value)
-        else:
-            label = str(value) if value is not None else None
-        outcome.setting = serialize_queue_setting(evidence, label, exchange_name=exchange_name)
-    return outcome
+    target_in_graph = None
+    if (
+        result.condition.kind is PolicyConditionKind.DEAD_LETTER_EXCHANGE_IS
+        and isinstance(evidence, ConfigurationValue)
+        and isinstance(evidence.value, str)
+    ):
+        target_in_graph = _exchange(queue, evidence.value) in topology.all_node_ids
+    return PolicyConditionOutcome(
+        condition=condition,
+        verdict=projected.verdict,
+        selection=projected.selection,
+        setting=projected.setting,
+        target_in_graph=target_in_graph,
+    )
 
 
 def execute_policy_check(topology: ClusterTopology, context: ResultEnvelopeContext) -> bytes:
     """Evaluate the ordered conditions in one SDK call on the captured snapshot."""
     parameters = PolicyCheckParameters.model_validate(context.parameters)
     queue = require_policy_queue(topology, parameters.queue_node_id)
-    contract = PolicyContract(
-        "Check policy", queue, tuple(_sdk_condition(queue, item) for item in parameters.conditions)
-    )
+    contract = build_policy_contract(queue, parameters.conditions)
     (report,) = ClusterAuditor.from_topology(topology).evaluate_policy_contracts((contract,))
     result = PolicyCheckResult(
         queue_node_id=parameters.queue_node_id,

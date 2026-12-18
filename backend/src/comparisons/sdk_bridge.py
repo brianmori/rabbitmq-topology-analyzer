@@ -19,6 +19,8 @@ from comparisons.schemas import (
     CategorySummary,
     ComparisonCategory,
     DeclarationRow,
+    PolicyComparison,
+    PolicyOutcome,
     PolicySelectionRow,
     QueueIdentity,
     QueueSettingName,
@@ -35,6 +37,7 @@ from comparisons.schemas import (
 from core.capture_text import capture_display_policy
 from jobs.indexed_rows import encode_row_report
 from jobs.worker import publish_worker_result
+from policy_checks.sdk_bridge import build_policy_contract, serialize_policy_condition
 from topology.queue_settings import display_exchange_name, serialize_queue_setting
 from topology.schemas import QueueOverflowMode
 from topology.sdk_bridge import serialize_vhost_cap
@@ -49,6 +52,8 @@ if TYPE_CHECKING:
         ComparisonEvidence,
         ConfigurationValue,
         DeclarationComparison,
+        PolicyContract,
+        PolicyContractOutcome,
         PolicyId,
         PolicySelection,
         PolicySelectionComparison,
@@ -58,7 +63,7 @@ if TYPE_CHECKING:
     )
     from rabbitmq_management_sdk.topology.comparison import RoutingContractOutcome
 
-    from comparisons.schemas import ExpectationInput
+    from comparisons.schemas import ExpectationInput, PolicyCheckInput
     from core.capture_text import CaptureDisplay
     from definitions.staging import StagedCapture
     from jobs.results import ResultWriteSpec
@@ -121,6 +126,7 @@ class ComparisonRequest:
     after_hosts: tuple[str, ...]
     confirm_same_cluster: bool
     expectation: ExpectationInput | None
+    policy_check: PolicyCheckInput | None
     output: ResultWriteSpec
 
 
@@ -286,6 +292,19 @@ def _outcome(outcome: RoutingContractOutcome) -> RoutingOutcome:
     )
 
 
+def _policy_outcome(outcome: PolicyContractOutcome, display: CaptureDisplay) -> PolicyOutcome:
+    return PolicyOutcome(
+        verdict=outcome.verdict,
+        gaps=outcome.gaps,
+        conditions=tuple(
+            serialize_policy_condition(condition, display_text=display)
+            for condition in outcome.result.conditions
+        )
+        if outcome.result is not None
+        else (),
+    )
+
+
 def _category_summary(
     category: ComparisonCategory, count: int, evidence: ComparisonEvidence, indeterminate: bool
 ) -> CategorySummary:
@@ -367,6 +386,13 @@ def _encode(
         routing = RoutingComparison(
             before=_outcome(contract.before), after=_outcome(contract.after)
         )
+    policy_check = None
+    if comparison.policy_contracts:
+        (policy,) = comparison.policy_contracts
+        policy_check = PolicyComparison(
+            before=_policy_outcome(policy.before, display),
+            after=_policy_outcome(policy.after, display),
+        )
     principal_category = CategorySummary(
         category=ComparisonCategory.PRINCIPALS,
         count=len(permissions.principals),
@@ -378,6 +404,7 @@ def _encode(
         cluster_identity="confirmed" if confirmed else "captured",
         categories=(*tuple(category for category, _ in groups), principal_category),
         routing=routing,
+        policy_check=policy_check,
         permission_evidence=permissions.evidence,
         principal_detail_count=permissions.detail_count,
     )
@@ -400,12 +427,17 @@ def compare_capture_child(request: ComparisonRequest, connection: Connection) ->
         cluster_mapping = (
             (before.cluster_id or after.cluster_id or request.output.run_id) if confirmed else None
         )
+        policy_contracts: tuple[PolicyContract, ...] = ()
+        if check := request.policy_check:
+            queue = NodeId(check.vhost, check.queue_name, NodeKind.QUEUE)
+            policy_contracts = (build_policy_contract(queue, check.conditions),)
         try:
             comparison = compare_captures(
                 before,
                 after,
                 cluster_id=cluster_mapping,
                 routing_contracts=_contracts(request.expectation),
+                policy_contracts=policy_contracts,
             )
         except TopologyAnalysisError as exc:
             code = _IDENTITY_ERRORS.get(str(exc))

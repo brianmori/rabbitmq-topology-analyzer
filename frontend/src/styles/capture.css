@@ -595,6 +595,10 @@
 
 .comparison-results p { margin-bottom: 0.65rem; }
 
+.comparison-policy { margin-top: 0.85rem; }
+.comparison-policy h5 { margin: 0 0 0.4rem; font-size: 0.9rem; }
+.comparison-policy .comparison-capture-text { margin-top: 0; }
+
 .comparison-outcome {
   padding: 0.7rem 0.8rem;
   background: var(--surface-subtle);

@@ -10,7 +10,7 @@
 
 import { browserUuid } from "../browserUuid";
 import type {
-  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage,
+  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage, ComparisonPolicyCheck,
   PrincipalComparisonPage, PrincipalDetailKind,
 } from "../types/comparisons";
 import type {
@@ -1032,16 +1032,16 @@ function appendCaptureFiles(form: FormData, files: CaptureFiles, prefix = "") {
 export async function compareCaptures(
   before: CaptureFiles,
   after: CaptureFiles,
-  confirmSameCluster: boolean,
-  expectation: ComparisonExpectation | null,
+  options: { confirmSameCluster: boolean; expectation: ComparisonExpectation | null; policyCheck: ComparisonPolicyCheck | null },
   signal: AbortSignal,
 ): Promise<CaptureComparison> {
   const authentication = authenticationGeneration;
   const body = new FormData();
   appendCaptureFiles(body, before, "before_");
   appendCaptureFiles(body, after, "after_");
-  body.append("confirm_same_cluster", String(confirmSameCluster));
-  if (expectation) body.append("routing_expectation", JSON.stringify(expectation));
+  body.append("confirm_same_cluster", String(options.confirmSameCluster));
+  if (options.expectation) body.append("routing_expectation", JSON.stringify(options.expectation));
+  if (options.policyCheck) body.append("policy_check", JSON.stringify(options.policyCheck));
   const response = await apiFetch("/api/capture-comparisons", { method: "POST", body, signal }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "comparison_processing_failed");
   const result = await response.json() as CaptureComparison;

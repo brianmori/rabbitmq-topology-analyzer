@@ -38,6 +38,9 @@ _CODE_MESSAGES: Mapping[str, str] = {
     ),
     "comparison_expectation_invalid": "The comparison routing expectation is invalid.",
     "comparison_hosts_invalid": "Local AMQP hosts must be nonempty.",
+    "comparison_policy_check_invalid": (
+        "Provide an exact queue name and one to four valid policy conditions."
+    ),
     "comparison_processing_failed": "The capture comparison could not be completed.",
     "comparison_request_cancelled": "The capture comparison was cancelled.",
     "cycle_run_not_succeeded": "Cycle results are available only after a successful run.",

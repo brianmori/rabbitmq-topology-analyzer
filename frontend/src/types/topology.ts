@@ -537,11 +537,14 @@ export interface PolicyCheckParameters {
   conditions: ReadonlyArray<PolicyCheckCondition>;
 }
 
-export interface PolicyConditionOutcome {
-  condition: PolicyCheckCondition;
+export interface PolicyConditionEvidence {
   verdict: RoutingResult["verdict"];
   selection: { status: PolicySelection["status"]; policyName: string | null } | null;
   setting: QueueLimitSetting | null;
+}
+
+export interface PolicyConditionOutcome extends PolicyConditionEvidence {
+  condition: PolicyCheckCondition;
   targetInGraph: boolean | null;
 }
 

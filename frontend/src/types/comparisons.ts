@@ -1,5 +1,6 @@
 import type {
-  ConfiguredVhostCap, QueueLimitSetting, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind,
+  ConfiguredVhostCap, PolicyCheckCondition, PolicyConditionEvidence,
+  QueueLimitSetting, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind,
 } from "./topology";
 
 export interface ComparisonExpectation {
@@ -8,6 +9,12 @@ export interface ComparisonExpectation {
   routingKey: string | null;
   expectation: RoutingExpectation;
   queues: ReadonlyArray<{ vhost: string; name: string }>;
+}
+
+export interface ComparisonPolicyCheck {
+  vhost: string;
+  queueName: string;
+  conditions: ReadonlyArray<PolicyCheckCondition>;
 }
 
 export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
@@ -42,12 +49,19 @@ export interface ComparisonRoutingOutcome {
   uncertainties: ReadonlyArray<RoutingUncertainty>;
 }
 
+export interface ComparisonPolicyOutcome {
+  verdict: RoutingResult["verdict"];
+  gaps: ReadonlyArray<ComparisonGap>;
+  conditions: ReadonlyArray<PolicyConditionEvidence>;
+}
+
 export interface CaptureComparison {
   comparisonId: string;
   expiresAt: string;
   clusterIdentity: "captured" | "confirmed";
   categories: ReadonlyArray<ComparisonCategorySummary>;
   routing: { before: ComparisonRoutingOutcome; after: ComparisonRoutingOutcome } | null;
+  policyCheck: { before: ComparisonPolicyOutcome; after: ComparisonPolicyOutcome } | null;
   permissionEvidence: { ordinary: ComparisonSideGaps; topic: ComparisonSideGaps; users: ComparisonSideGaps };
 }
 

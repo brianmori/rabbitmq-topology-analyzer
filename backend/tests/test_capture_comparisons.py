@@ -36,6 +36,9 @@ _ROUTING = {
     "expectation": "reaches_all",
     "queues": [{"vhost": "/", "name": "B"}],
 }
+_DEFAULT_DLX = {"kind": "dead_letter_exchange_is", "exchangeName": ""}
+_REGULAR_SHARED = {"kind": "selects_policy", "policyKind": "regular", "policyName": "shared"}
+_OPERATOR_SHARED = {**_REGULAR_SHARED, "policyKind": "operator"}
 
 
 @pytest.fixture
@@ -74,6 +77,255 @@ def _files(before: object, after: object) -> dict[str, tuple[str, bytes, str]]:
 
 def _headers() -> dict[str, str]:
     return {"X-Session-Token": str(uuid4())}
+
+
+def _with_policy_observations(before: dict, after: dict) -> dict:
+    files = _files(before, after)
+    for side in ("before", "after"):
+        for role in ("queues", "exchanges"):
+            data = (_FIXTURES / f"policy-inventory.{role}.json").read_bytes()
+            files[f"{side}_{role}_file"] = (f"{role}.json", data, "application/json")
+    return files
+
+
+@pytest.mark.parametrize("include_routing", [False, True])
+def test_comparison_checks_one_queue_policy_on_both_sides(
+    test_app: TestClient, monkeypatch: pytest.MonkeyPatch, include_routing: bool
+) -> None:
+    before, after = (_definitions("policy-inventory") for _ in range(2))
+    for capture, cap in ((before, 2048), (after, 8192)):
+        capture["policies"][1]["definition"]["max-length-bytes"] = cap
+        capture["queues"][0]["arguments"]["x-dead-letter-exchange"] = ""
+        capture["bindings"] = [
+            {
+                "source": "events",
+                "vhost": "/east",
+                "destination": "events",
+                "destination_type": "queue",
+                "routing_key": "events",
+                "arguments": {},
+            }
+        ]
+    conditions = [
+        _DEFAULT_DLX,
+        {"kind": "byte_limit_at_most", "maxBytes": "4096"},
+        _REGULAR_SHARED,
+        _OPERATOR_SHARED,
+    ]
+    data = {
+        "policy_check": json.dumps(
+            {"vhost": "/east", "queueName": "events", "conditions": conditions}
+        )
+    }
+    if include_routing:
+        data["routing_expectation"] = json.dumps(
+            {
+                "originVhost": "/east",
+                "originExchange": "events",
+                "routingKey": "events",
+                "expectation": "reaches_all",
+                "queues": [{"vhost": "/east", "name": "events"}],
+            }
+        )
+    files = _with_policy_observations(before, after)
+    owner = _headers()
+    creation = test_app.post(_API, headers=owner, files=files, data=data)
+    assert creation.status_code == 201, creation.text
+    assert creation.headers["Cache-Control"] == "no-store"
+    report = creation.json()
+    if include_routing:
+        assert (
+            report["routing"]["before"]["verdict"]
+            == report["routing"]["after"]["verdict"]
+            == "satisfied"
+        )
+    else:
+        assert report["routing"] is None
+    for side, verdict, cap in (("before", "satisfied", "2048"), ("after", "violated", "8192")):
+        result = report["policyCheck"][side]
+        assert result["verdict"] == verdict and result["gaps"] == []
+        exchange, byte_limit, regular, operator = result["conditions"]
+        assert exchange["verdict"] == "satisfied" and exchange["setting"]["value"] == ""
+        assert byte_limit == {
+            "verdict": verdict,
+            "selection": None,
+            "setting": {
+                "status": "known",
+                "value": cap,
+                "uncertainties": [],
+                "evidence": [
+                    {
+                        "value": cap,
+                        "valueOmitted": False,
+                        "source": "regular_policy",
+                        "policyName": "shared",
+                    }
+                ],
+            },
+        }
+        for selection in (regular, operator):
+            assert selection == {
+                "verdict": "satisfied",
+                "setting": None,
+                "selection": {"status": "selected", "policyName": "shared"},
+            }
+    assert "opaque-policy-value" not in creation.text
+    assert "targetInGraph" not in creation.text and "queueName" not in creation.text
+    page = f"{_API}/{report['comparisonId']}/changes"
+    query = {"category": "effective_queue_settings"}
+    assert test_app.get(page, headers=owner, params=query).status_code == 200
+    assert test_app.get(page, headers=_headers(), params=query).status_code == 404
+
+    async def viewer() -> Principal:
+        return Principal("anonymous", frozenset({AppRole.VIEWER}), AuthMode.NONE)
+
+    monkeypatch.setitem(app.dependency_overrides, get_principal, viewer)
+    assert test_app.post(_API, headers=owner, files=files, data=data).status_code == 403
+    assert test_app.get(page, headers=owner, params=query).status_code == 403
+
+
+@pytest.mark.parametrize("after_queue_exists", [False, True])
+def test_comparison_policy_check_keeps_missing_evidence_and_exact_byte_limits(
+    test_app: TestClient, after_queue_exists: bool
+) -> None:
+    before, after = (_definitions("queue-limits") for _ in range(2))
+    if after_queue_exists:
+        after["queues"][2]["arguments"] = {
+            "x-queue-type": "classic",
+            "x-max-length-bytes": 9_007_199_254_740_995,
+        }
+    else:
+        del after["queues"][2]
+    conditions = [
+        {"kind": "byte_limit_at_most", "maxBytes": "9007199254740993"},
+        _OPERATOR_SHARED,
+        _DEFAULT_DLX,
+    ]
+    request = {"vhost": "/payments", "queueName": "events-archive", "conditions": conditions}
+    creation = test_app.post(
+        _API,
+        headers=_headers(),
+        files=_files(before, after),
+        data={"policy_check": json.dumps(request)},
+    )
+    assert creation.status_code == 201, creation.text
+    before_result, after_result = (
+        creation.json()["policyCheck"][side] for side in ("before", "after")
+    )
+    byte_limit, selector, exchange = before_result["conditions"]
+    assert byte_limit["verdict"] == "satisfied"
+    assert byte_limit["setting"]["value"] == "9007199254740993"
+    assert selector == {
+        "verdict": "undetermined",
+        "selection": {"status": "not_captured", "policyName": None},
+        "setting": None,
+    }
+    assert exchange["setting"]["status"] == "not_applicable"
+
+    if after_queue_exists:
+        after_limit, after_selector, after_exchange = after_result["conditions"]
+        assert after_limit["verdict"] == "violated"
+        assert after_limit["setting"]["value"] == "9007199254740995"
+        assert after_selector == selector
+        assert after_exchange["setting"]["status"] == "unset"
+    else:
+        assert after_result == {
+            "verdict": "undetermined",
+            "gaps": [],
+            "conditions": [
+                {"verdict": "undetermined", "selection": None, "setting": None},
+            ]
+            * 3,
+        }
+
+
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        [],
+        [_DEFAULT_DLX] * 5,
+        [{"kind": "byte_limit_at_most", "maxBytes": -1}],
+        [{"kind": "byte_limit_at_most", "maxBytes": "-1"}],
+        [{"kind": "byte_limit_at_most", "maxBytes": "01"}],
+        [{"kind": "selects_policy", "policyKind": "invalid-secret", "policyName": "shared"}],
+        [{"kind": "dead_letter_exchange_is", "exchangeName": None}],
+        [{**_DEFAULT_DLX, "private": "invalid-secret"}],
+    ],
+)
+def test_comparison_policy_rejects_invalid_conditions_before_staging(
+    test_app: TestClient, staged_dirs: list[Path], conditions: list[dict]
+) -> None:
+    capture = _definitions()
+    response = test_app.post(
+        _API,
+        headers=_headers(),
+        files=_files(capture, capture),
+        data={
+            "policy_check": json.dumps({"vhost": "/", "queueName": "A", "conditions": conditions}),
+        },
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "comparison_policy_check_invalid"
+    assert "invalid-secret" not in response.text
+    assert not staged_dirs
+    assert get_job_scheduler().result_repository.accounted_bytes == 0
+
+
+def test_comparison_policy_omits_sensitive_selector_and_setting_evidence(
+    test_app: TestClient,
+) -> None:
+    before, after = (_definitions("policy-inventory") for _ in range(2))
+    private_name = before["policies"][1]["name"] = after["policies"][1]["name"] = (
+        "fixture-capture-hash"
+    )
+    for capture in (before, after):
+        capture["users"] = [
+            {
+                "name": "test-user",
+                "password_hash": private_name,
+                "hashing_algorithm": "rabbit_password_hashing_sha256",
+                "tags": [],
+            }
+        ]
+        capture["policies"][1]["definition"]["max-length-bytes"] = 2048
+    files = _with_policy_observations(before, after)
+    for side in ("before", "after"):
+        for role in ("queues", "exchanges"):
+            field = f"{side}_{role}_file"
+            observations = json.loads(files[field][1])
+            for row in observations:
+                if row["vhost"] == "/east" and row.get("policy") == "shared":
+                    row["policy"] = private_name
+            files[field] = _part(observations)
+    conditions = [
+        {**_REGULAR_SHARED, "policyName": private_name},
+        {"kind": "byte_limit_at_most", "maxBytes": "4096"},
+    ]
+    owner = _headers()
+    creation = test_app.post(
+        _API,
+        headers=owner,
+        files=files,
+        data={
+            "policy_check": json.dumps(
+                {"vhost": "/east", "queueName": "events", "conditions": conditions}
+            ),
+        },
+    )
+    assert creation.status_code == 201
+    assert private_name not in creation.text
+    report = creation.json()
+    for side in ("before", "after"):
+        result = report["policyCheck"][side]
+        assert result["verdict"] == "satisfied"
+        assert result["conditions"][0]["selection"] == {"status": "selected", "policyName": None}
+        (evidence,) = result["conditions"][1]["setting"]["evidence"]
+        assert evidence["value"] == "2048" and evidence["policyName"] is None
+    repository = get_job_scheduler().result_repository
+    with repository.open_report(
+        report["comparisonId"], OwnerContext("anonymous", owner["X-Session-Token"])
+    ) as (file, _):
+        assert private_name.encode() not in file.read()
 
 
 def _vhost_caps(vhost: str, queues: int, connections: int) -> dict:
@@ -236,6 +488,7 @@ def test_real_binding_removal_changes_routing_verdict_and_report_is_private(
     report = response.json()
     assert report["clusterIdentity"] == "captured"
     assert report["routing"]["before"]["verdict"] == "satisfied"
+    assert report["policyCheck"] is None
     assert report["routing"]["after"]["verdict"] == "violated"
     assert len(staged_dirs) == 1 and not staged_dirs[0].exists()
     assert test_app.get("/api/analyses", headers=owner).json()["session"] == []
