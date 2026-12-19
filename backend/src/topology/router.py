@@ -18,6 +18,7 @@ from jobs.immediate import (
 from jobs.runtime import get_job_scheduler
 from topology.permission_operation_schemas import PermissionExplanationResponse
 from topology.processing import process_topology_read
+from topology.publication_schemas import PublicationResponse
 from topology.schemas import (
     DeclarationCompatibilityPage,
     DeclarationCompatibilityQuery,
@@ -35,6 +36,7 @@ from topology.schemas import (
     PrincipalPermissionDetailRequest,
     PrincipalPermissionsPage,
     PrincipalPermissionsRequest,
+    PublicationReachabilityRequest,
     QueueLimitsPage,
     QueueLimitsQuery,
     TopologyDirectReferencesQuery,
@@ -127,7 +129,7 @@ async def _read_topology(
             is_disconnected=request.is_disconnected,
             capture_hash_fingerprints=(
                 snapshot.capture_hash_fingerprints
-                if isinstance(query, PermissionExplanationRequest)
+                if isinstance(query, PermissionExplanationRequest | PublicationReachabilityRequest)
                 else frozenset()
             ),
         )
@@ -314,6 +316,17 @@ async def explain_principal_permission(
     request: Request,
 ) -> Response:
     """Explain one offline AMQP example for a principal in a readable capture."""
+    return await _read_permissions(payload, owner_context, request)
+
+
+@router.post("/topology/principals/publication-reachability", response_model=PublicationResponse)
+async def get_publication_reachability(
+    payload: PublicationReachabilityRequest,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Page the modeled publication on the caller's exact readable revision."""
     return await _read_permissions(payload, owner_context, request)
 
 

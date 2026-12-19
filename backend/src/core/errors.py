@@ -43,6 +43,7 @@ _CODE_MESSAGES: Mapping[str, str] = {
         "Provide an exact queue name and one to four valid policy conditions."
     ),
     "comparison_processing_failed": "The capture comparison could not be completed.",
+    "comparison_publication_invalid": "Provide one valid AMQP publish example for reachability.",
     "comparison_quorum_invalid": (
         "Use valid broker and domain names and assign each broker at most once on each side."
     ),

@@ -30,6 +30,8 @@ from core.capture_text import (
 )
 from topology.permission_operation_schemas import PermissionExplanationResponse
 from topology.permission_operations import build_permission_batch, project_permission_explanation
+from topology.publication_rows import publication_page, publication_summary
+from topology.publication_schemas import PublicationResponse
 from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
     BindingDurabilityRow,
@@ -131,6 +133,7 @@ if TYPE_CHECKING:
         PrincipalExposureRequest,
         PrincipalPermissionDetailRequest,
         PrincipalPermissionsRequest,
+        PublicationReachabilityRequest,
         QueueLimitSetting,
         QueueLimitsQuery,
         TopologyDirectReferencesQuery,
@@ -403,6 +406,24 @@ def serialize_permission_explanation(
         explanation=project_permission_explanation(
             result, capture_display_policy(fingerprints=fingerprints)
         ),
+    )
+
+
+def serialize_publication_reachability(
+    topology: ClusterTopology,
+    request: PublicationReachabilityRequest,
+    fingerprints: CaptureHashFingerprints,
+) -> PublicationResponse:
+    """Evaluate one publication and project a bounded page from the SDK result."""
+    auditor = ClusterAuditor.from_topology(topology)
+    if auditor.principal_lookup(request.example.principal) is None:
+        raise CapturedPrincipalNotFoundError
+    (result,) = auditor.publication_reachability(build_permission_batch(request.example))
+    display = capture_display_policy(fingerprints=fingerprints)
+    return PublicationResponse(
+        snapshot_revision=request.snapshot_revision,
+        publication=publication_summary(result, display),
+        page=publication_page(topology, result, request, display),
     )
 
 

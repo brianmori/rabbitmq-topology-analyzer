@@ -5,11 +5,16 @@ interface ExampleScope {
   vhost: string;
 }
 
-export type PermissionExample = ExampleScope & (
-  | { operation: "basic.publish"; exchange: string; routingKey: string | null }
+export interface PublishExample extends ExampleScope {
+  operation: "basic.publish";
+  exchange: string;
+  routingKey: string | null;
+}
+
+export type PermissionExample = PublishExample | (ExampleScope & (
   | { operation: "basic.consume"; queue: string }
   | { operation: "queue.bind"; queue: string; exchange: string; routingKey: string | null }
-);
+));
 
 export type PermissionExampleGap = "unsupported_protocol" | "unsupported_backend"
   | "broker_version_not_captured" | "conflicting_broker_versions" | "unsupported_broker_version"

@@ -27,7 +27,8 @@ from core.state import (  # noqa: TC001 - Pydantic resolves these fields at runt
     AnalysisSource,
     CaptureCompleteness,
 )
-from topology.permission_operation_schemas import PermissionExample  # noqa: TC001 - Pydantic resolves at runtime.
+from topology.permission_operation_schemas import PermissionExample, PublishExample  # noqa: TC001 - Pydantic resolves at runtime.
+from topology.publication_schemas import PublicationPageKind  # noqa: TC001 - Pydantic resolves at runtime.
 
 
 class TopologyQuery(StrictQuery):
@@ -173,6 +174,15 @@ class PermissionExplanationRequest(TopologySnapshotQuery, CamelModel):
     """Explain one concrete example on the authorized capture revision."""
 
     example: PermissionExample
+
+
+class PublicationReachabilityRequest(TopologySnapshotQuery, CamelModel):
+    """Select one publish-only example and one page of evidence."""
+
+    example: PublishExample
+    kind: PublicationPageKind = "queues"
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=20, ge=1, le=100)
 
 
 class PermissionExposureScope(CamelModel):

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Check which initial queues a captured principal can reach with one publish
+  example. Compare reachable queues and inspect routing evidence in private reports.
 - Explain offline AMQP publish, consume, and queue bind permissions for a
   captured principal, and compare one example across two private uploads.
 - Compare captured quorum placement and one optional shared broker and domain

@@ -11,11 +11,13 @@ import type {
 import type { QueueLimitSetting, QueueLimitStatus } from "../types/topology";
 import { QueueSettingEvidence } from "./QueueSettingEvidence";
 import { ComparisonGaps, ComparisonPager } from "./ComparisonEvidence";
+import { ComparisonPublication, PublicationChange } from "./ComparisonPublication";
 import { ComparePermissionExplanation } from "./PermissionExplanation";
 import { PermissionSectionGaps, PrincipalComparisonDetails, PrincipalComparisonSummary } from "./PrincipalComparison";
 import { VhostCapacityComparison } from "./VhostCapacityComparison";
 import { PolicyCheckComparison } from "./PolicyCheckComparison";
 import { QuorumComparison } from "./QuorumComparison";
+import { PublicationIssue } from "./PublicationEvidence";
 
 const categoryLabels: Record<ComparisonCategory, string> = {
   vhosts: "Virtual hosts",
@@ -31,6 +33,9 @@ const categoryLabels: Record<ComparisonCategory, string> = {
   quorum_placement: "Quorum placement",
   quorum_domains: "Quorum failure-domain assignments",
   quorum_scenario: "Quorum failure scenario",
+  publication_queues: "Publication queues",
+  publication_before_issues: "Before publication routing issues",
+  publication_after_issues: "After publication routing issues",
   principals: "Grants and management tags",
 };
 const queueSettings: Record<EffectiveQueueSetting, { label: string; unit: string }> = {
@@ -95,6 +100,10 @@ function ChangeRow({ row, onOpenPrincipal }: {
     case "quorum_domain":
     case "quorum_scenario":
       return <QuorumComparison row={row} />;
+    case "publication_change":
+      return <PublicationChange row={row} />;
+    case "publication_issue":
+      return <PublicationIssue row={row} />;
     case "binding":
       return <>
         <strong>{row.change === "added" ? "Added binding" : "Removed binding"}:</strong>{" "}
@@ -147,7 +156,8 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
   policyCheck?: ComparisonPolicyCheck | null;
 }) {
   const [category, setCategory] = useState<ComparisonCategory>(() =>
-    result.categories.find((item) => item.category === "quorum_placement")?.category
+    result.publicationReachability ? "publication_queues"
+    : result.categories.find((item) => item.category === "quorum_placement")?.category
     ?? result.categories.find((item) => item.category === "bindings" && item.count > 0)?.category
     ?? result.categories.find((item) => item.count > 0)?.category ?? "bindings");
   const [offset, setOffset] = useState(0);
@@ -180,6 +190,9 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
   }, [result.comparisonId, category, offset, retry]);
 
   const page = state.kind === "ready" ? state.page : null;
+  const empty = category === "publication_queues" ? "No queue destinations were reported."
+    : category === "publication_before_issues" || category === "publication_after_issues" ? "No routing issues reported."
+    : summary?.indeterminate ? "No differences could be confirmed." : "No differences found.";
 
   return <section className="comparison-results" aria-labelledby="comparison-result-title">
     <h3 id="comparison-result-title" ref={heading} tabIndex={-1}>Comparison results</h3>
@@ -199,6 +212,7 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
     </section>}
     {result.policyCheck && policyCheck && <PolicyCheckComparison check={policyCheck} result={result.policyCheck} />}
     {result.permissionOperation && <ComparePermissionExplanation comparison={result.permissionOperation} />}
+    {result.publicationReachability && <ComparisonPublication summary={result.publicationReachability} />}
     <label className="comparison-category">
       Result category
       <select value={category} onChange={(event) => {
@@ -234,8 +248,7 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
       }}>Retry page</button>}
     </>}
     <ComparisonPager offset={offset} total={summary?.count ?? 0} status={state.kind === "loading"
-      ? "Loading result rows…" : page ? comparisonPageStatus(page,
-        summary?.indeterminate ? "No differences could be confirmed." : "No differences found.") : undefined}
+      ? "Loading result rows…" : page ? comparisonPageStatus(page, empty) : undefined}
       onPage={(next) => { setState({ kind: "loading" }); setOffset(next); }} />
     {page && page.items.length > 0 && <ol className="comparison-changes" start={page.offset + 1}>
       {page.items.map((row, index) => <li key={page.offset + index}><ChangeRow row={row}

@@ -16,11 +16,13 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolve
     RoutingVerdict,
 )
 
+from comparisons.publication_schemas import PublicationChangeRow, PublicationComparison
 from comparisons.quorum_schemas import QuorumDomainRow, QuorumPlacementRow, QuorumScenarioRow
 from core.query import StrictQuery
 from core.schemas import CamelModel
 from policy_checks.schemas import PolicyCheckConditions, PolicyConditionEvidence  # noqa: TC001 - Pydantic resolves at runtime.
 from topology.permission_operation_schemas import PermissionExampleComparison  # noqa: TC001 - Pydantic resolves at runtime.
+from topology.publication_schemas import PublicationIssueRow
 from topology.schemas import ConfiguredVhostCap, QueueLimitSetting  # noqa: TC001 - Pydantic resolves at runtime.
 
 
@@ -40,6 +42,9 @@ class ComparisonCategory(StrEnum):
     QUORUM_PLACEMENT = "quorum_placement"
     QUORUM_DOMAINS = "quorum_domains"
     QUORUM_SCENARIO = "quorum_scenario"
+    PUBLICATION_QUEUES = "publication_queues"
+    PUBLICATION_BEFORE_ISSUES = "publication_before_issues"
+    PUBLICATION_AFTER_ISSUES = "publication_after_issues"
     PRINCIPALS = "principals"
 
 
@@ -222,6 +227,8 @@ type ComparisonRow = (
     | QuorumPlacementRow
     | QuorumDomainRow
     | QuorumScenarioRow
+    | PublicationChangeRow
+    | PublicationIssueRow
     | PrincipalComparisonRow
 )
 
@@ -366,6 +373,7 @@ class ComparisonSummary(CamelModel):
     routing: RoutingComparison | None
     policy_check: PolicyComparison | None = None
     permission_operation: PermissionExampleComparison | None = None
+    publication_reachability: PublicationComparison | None = None
     permission_evidence: PermissionComparisonEvidence
 
 
