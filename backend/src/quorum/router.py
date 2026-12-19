@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 
+from core.capture_text import capture_display_policy
 from core.concurrency import blocking_route
 from core.query import NoQuery, SnapshotRevisionQuery  # noqa: TC001 - FastAPI resolves at runtime.
 from core.security import require_viewer
@@ -46,6 +47,8 @@ def _open_result(run: AnalysisRun) -> Iterator[tuple[QuorumResult, BinaryIO]]:
                 or metadata.analysis_id != run.analysis_id
                 or metadata.snapshot_revision != run.snapshot_revision
                 or metadata.result.failed_nodes != metadata.parameters.failed_nodes
+                or metadata.result.failed_domains != metadata.parameters.failed_domains
+                or metadata.result.failure_domains != metadata.parameters.failure_domains
             ):
                 raise ValueError("committed quorum evidence does not match its run")
             yield metadata.result, result_file
@@ -79,8 +82,21 @@ def start_quorum_run(
         request.source, analysis_id, request.snapshot_revision, owner_context
     )
     failed_nodes = tuple(sorted(set(request.failed_nodes)))
-    if failed_nodes and not captured_broker_nodes(snapshot.topology).issuperset(failed_nodes):
+    failed_domains = tuple(sorted(set(request.failed_domains)))
+    assignments = sorted(request.failure_domains, key=lambda assignment: assignment.broker)
+    mapped = {assignment.broker: assignment.domain for assignment in assignments}
+    if len(mapped) != len(assignments):
+        raise HTTPException(422, "quorum_domain_assignment_duplicate")
+    selected_brokers = set(failed_nodes) | mapped.keys()
+    if selected_brokers and not captured_broker_nodes(snapshot.topology).issuperset(
+        selected_brokers
+    ):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="quorum_broker_invalid")
+    display = capture_display_policy(frozenset())
+    if any(not name.strip() or display(name) is None for name in mapped.values()) or not set(
+        failed_domains
+    ).issubset(mapped.values()):
+        raise HTTPException(422, "quorum_domain_invalid")
     admission = admit_run(
         JobStart(
             owner_context=owner_context,
@@ -89,7 +105,13 @@ def start_quorum_run(
             analysis_id=analysis_id,
             snapshot_revision=request.snapshot_revision,
             topology=snapshot.topology,
-            parameters={"failedNodes": failed_nodes},
+            parameters={
+                "failedNodes": failed_nodes,
+                "failedDomains": failed_domains,
+                "failureDomains": tuple(
+                    {"broker": entry.broker, "domain": entry.domain} for entry in assignments
+                ),
+            },
             worker=execute_quorum_resilience,
         ),
         key,

@@ -207,6 +207,17 @@
 
 .routing-evidence button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 
+.quorum-controls {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-end: 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+.quorum-controls > button { justify-self: start; }
+.quorum-controls button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.quorum-controls details > button { margin-block-start: 0.5rem; }
+
 .report-status:empty { position: absolute; }
 
 .routing-queue-picker {

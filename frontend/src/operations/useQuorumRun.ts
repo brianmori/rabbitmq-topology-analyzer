@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, requestQuorumRun, startQuorumRun } from "../api/topology";
 import { browserUuid } from "../browserUuid";
-import type { QuorumResult, QuorumRunResponse, TopologyResponse } from "../types/topology";
-import { clearQuorumRecovery, writeQuorumRecovery, type QuorumRecovery } from "./quorum";
+import type { QuorumParameters, QuorumResult, QuorumRunResponse, TopologyResponse } from "../types/topology";
+import { CAPTURED_QUORUM, clearQuorumRecovery, sameQuorumParameters, writeQuorumRecovery, type QuorumRecovery } from "./quorum";
 import { operationRecoveryInvalid, retryOperationRequest } from "./retry";
 import { isActiveRunStatus } from "./scc";
 
 const POLL_INTERVAL_MS = 600;
-const BROKER_SELECTION_DELAY_MS = 250;
+const SCENARIO_EDIT_DELAY_MS = 250;
 
 export function useQuorumRun(
   topology: TopologyResponse,
@@ -16,7 +16,11 @@ export function useQuorumRun(
   requestErrorMessage: (error: unknown, fallback: string) => string,
 ) {
   const [pending, setPending] = useState(recovery);
-  const [scheduled, setScheduled] = useState<ReadonlyArray<string> | null>(null);
+  const [parameters, setParameters] = useState<QuorumParameters>(() => recovery ? {
+    failedNodes: recovery.failedNodes, failedDomains: recovery.failedDomains, failureDomains: recovery.failureDomains,
+  } : CAPTURED_QUORUM);
+  const latestParameters = useRef(parameters);
+  const [scheduled, setScheduled] = useState<QuorumParameters | null>(null);
   const [paused, setPaused] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [completed, setCompleted] = useState<(QuorumRunResponse & { result: QuorumResult }) | null>(null);
@@ -31,7 +35,7 @@ export function useQuorumRun(
     request.current = controller;
     const isCurrent = () => !controller.signal.aborted && (isWorkspaceCurrent?.() ?? true);
     const input = pending;
-    const { runId, idempotencyKey, source, analysisId, snapshotRevision, failedNodes } = input;
+    const { runId, idempotencyKey, source, analysisId, snapshotRevision } = input;
     let timeout: number | undefined;
 
     async function readRun() {
@@ -39,17 +43,15 @@ export function useQuorumRun(
         const run = await retryOperationRequest(
           () => runId
             ? requestQuorumRun(runId, snapshotRevision, cancelling ? "DELETE" : "GET", controller.signal)
-            : startQuorumRun(topology, failedNodes, idempotencyKey, controller.signal),
+            : startQuorumRun(topology, input, idempotencyKey, controller.signal),
           controller.signal,
           isCurrent,
           () => setStatusText("Quorum resilience temporarily unavailable. Retrying…"),
         );
         if (!isCurrent()) return;
-        const requestedNodes = new Set(failedNodes);
         if (run.operation !== "quorum_resilience" || run.source !== source ||
           run.analysisId !== analysisId || run.snapshotRevision !== snapshotRevision ||
-          (runId && run.runId !== runId) || (run.result && (run.result.failedNodes.length !== requestedNodes.size ||
-            run.result.failedNodes.some((node) => !requestedNodes.has(node))))) {
+          (runId && run.runId !== runId) || (run.result && !sameQuorumParameters(input, run.result))) {
           throw new ApiError(502, "invalid_quorum_run", "The quorum response did not match the request.", null);
         }
 
@@ -96,28 +98,29 @@ export function useQuorumRun(
     };
   }, [topology, pending, paused, cancelling, isWorkspaceCurrent, requestErrorMessage]);
 
-  const start = useCallback((failedNodes: ReadonlyArray<string>) => {
+  const start = useCallback((scenario = latestParameters.current) => {
     if (pending || !(isWorkspaceCurrent?.() ?? true)) return;
     const { source, analysisId, snapshotRevision } = topology;
-    const next = { source, analysisId, snapshotRevision, failedNodes, idempotencyKey: browserUuid(), runId: null };
+    const next = { source, analysisId, snapshotRevision, ...scenario, idempotencyKey: browserUuid(), runId: null };
     writeQuorumRecovery(next);
     setScheduled(null);
     setPending(next);
-    setStatusText(failedNodes.length ? "Evaluating hypothetical broker loss…" : "Loading captured quorum placement…");
+    setStatusText(scenario.failedNodes.length || scenario.failedDomains.length
+      ? "Evaluating hypothetical failure…" : "Loading captured quorum placement…");
   }, [topology, pending, isWorkspaceCurrent]);
 
   useEffect(() => {
     if (scheduled === null) return;
-    const timeout = window.setTimeout(() => start(scheduled), BROKER_SELECTION_DELAY_MS);
+    const timeout = window.setTimeout(() => start(scheduled), SCENARIO_EDIT_DELAY_MS);
     return () => window.clearTimeout(timeout);
   }, [scheduled, start]);
 
-  function scheduleBrokerSelection(failedNodes: ReadonlyArray<string>) {
+  function editScenario(update: (current: QuorumParameters) => QuorumParameters) {
     if (pending || !(isWorkspaceCurrent?.() ?? true)) return;
-    const evaluatedNodes = completed?.result.failedNodes;
-    const matchesResult = evaluatedNodes !== undefined && evaluatedNodes.length === failedNodes.length &&
-      failedNodes.every((node) => evaluatedNodes.includes(node));
-    setScheduled(matchesResult ? null : failedNodes);
+    const next = update(latestParameters.current);
+    latestParameters.current = next;
+    setParameters(next);
+    setScheduled(completed && sameQuorumParameters(next, completed.result) ? null : next);
   }
 
   function cancel() {
@@ -133,8 +136,8 @@ export function useQuorumRun(
     setPaused(false);
   }
 
-  return { active: scheduled !== null || pending !== null, scheduling: scheduled !== null, completed,
+  return { active: scheduled !== null || pending !== null, scheduling: scheduled !== null, completed, parameters,
     statusText: scheduled !== null ? "Updating quorum results…" : statusText,
-    start, scheduleBrokerSelection, cancel, retry,
+    start, editScenario, cancel, retry,
     canCancel: Boolean(pending?.runId) && !cancelling, canRetry: paused };
 }
