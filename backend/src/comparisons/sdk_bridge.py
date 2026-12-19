@@ -46,6 +46,8 @@ from core.capture_text import capture_display_policy
 from jobs.indexed_rows import encode_row_report
 from jobs.worker import publish_worker_result
 from policy_checks.sdk_bridge import build_policy_contract, serialize_policy_condition
+from topology.permission_operation_schemas import PermissionExampleComparison
+from topology.permission_operations import build_permission_batch, project_permission_explanation
 from topology.queue_settings import display_exchange_name, serialize_queue_setting
 from topology.schemas import QueueOverflowMode
 from topology.sdk_bridge import serialize_vhost_cap
@@ -77,6 +79,7 @@ if TYPE_CHECKING:
     from core.capture_text import CaptureDisplay
     from definitions.staging import StagedCapture
     from jobs.results import ResultWriteSpec
+    from topology.permission_operation_schemas import PermissionExample
     from topology.schemas import QueueLimitSetting
 
 
@@ -138,6 +141,7 @@ class ComparisonRequest:
     expectation: ExpectationInput | None
     policy_check: PolicyCheckInput | None
     quorum_resilience: QuorumComparisonInput | None
+    permission_example: PermissionExample | None
     output: ResultWriteSpec
 
 
@@ -466,6 +470,14 @@ def _encode(
             before=_policy_outcome(policy.before, display),
             after=_policy_outcome(policy.after, display),
         )
+    permission_operation = None
+    if comparison.permission_operations:
+        (permission,) = comparison.permission_operations
+        permission_operation = PermissionExampleComparison(
+            changed=permission.changed,
+            before=project_permission_explanation(permission.before, display),
+            after=project_permission_explanation(permission.after, display),
+        )
     principal_category = CategorySummary(
         category=ComparisonCategory.PRINCIPALS,
         count=len(permissions.principals),
@@ -478,6 +490,7 @@ def _encode(
         categories=(*tuple(category for category, _ in groups), principal_category),
         routing=routing,
         policy_check=policy_check,
+        permission_operation=permission_operation,
         permission_evidence=permissions.evidence,
         principal_detail_count=permissions.detail_count,
     )
@@ -512,6 +525,11 @@ def compare_capture_child(request: ComparisonRequest, connection: Connection) ->
                 routing_contracts=_contracts(request.expectation),
                 policy_contracts=policy_contracts,
                 quorum_resilience=_quorum_request(request.quorum_resilience),
+                permission_operations=(
+                    build_permission_batch(request.permission_example)
+                    if request.permission_example is not None
+                    else None
+                ),
             )
         except TopologyAnalysisError as exc:
             code = _IDENTITY_ERRORS.get(str(exc))

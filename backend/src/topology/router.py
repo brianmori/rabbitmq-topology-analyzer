@@ -16,10 +16,12 @@ from jobs.immediate import (
     ImmediateRequestDisconnectedError,
 )
 from jobs.runtime import get_job_scheduler
+from topology.permission_operation_schemas import PermissionExplanationResponse
 from topology.processing import process_topology_read
 from topology.schemas import (
     DeclarationCompatibilityPage,
     DeclarationCompatibilityQuery,
+    PermissionExplanationRequest,
     PolicyDeclarationRow,
     PolicyFindingsPage,
     PolicyFindingsQuery,
@@ -123,6 +125,11 @@ async def _read_topology(
             query,
             scheduler=get_job_scheduler(),
             is_disconnected=request.is_disconnected,
+            capture_hash_fingerprints=(
+                snapshot.capture_hash_fingerprints
+                if isinstance(query, PermissionExplanationRequest)
+                else frozenset()
+            ),
         )
     except TraceResourceInvalidError as exc:
         raise HTTPException(
@@ -296,6 +303,17 @@ async def get_principal_exposure(
     request: Request,
 ) -> Response:
     """Page the selected exposure evidence for an exact captured principal."""
+    return await _read_permissions(payload, owner_context, request)
+
+
+@router.post("/topology/principals/explain", response_model=PermissionExplanationResponse)
+async def explain_principal_permission(
+    payload: PermissionExplanationRequest,
+    _query: NoQuery,
+    owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
+    request: Request,
+) -> Response:
+    """Explain one offline AMQP example for a principal in a readable capture."""
     return await _read_permissions(payload, owner_context, request)
 
 

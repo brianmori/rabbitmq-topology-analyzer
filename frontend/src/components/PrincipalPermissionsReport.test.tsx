@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import * as api from "../api/topology";
 import { topologyFixture } from "../test/api-fixtures";
+import type { PermissionExplanationResponse } from "../types/permissionOperations";
 import type {
   PermissionExposureItem, PrincipalExposureEvidence, PrincipalPermissionDetail,
 } from "../types/topology";
@@ -95,4 +96,43 @@ it("discards pending exposure evidence when a different principal is selected", 
   expect(report.queryByText("billing.events")).not.toBeInTheDocument();
   expect(report.getByRole("button", { name: "Confirmed topic wildcard fields (1)" }))
     .toHaveAttribute("aria-expanded", "false");
+});
+
+it("submits only command-specific fields and discards obsolete permission evidence", async () => {
+  let finish!: (result: PermissionExplanationResponse) => void;
+  const pending = new Promise<PermissionExplanationResponse>((resolve) => { finish = resolve; });
+  const read = vi.spyOn(api, "fetchPermissionExplanation").mockReturnValueOnce(pending).mockResolvedValueOnce({
+    snapshotRevision,
+    explanation: { operation: "basic.consume", status: "pass", applicability: "applicable", resources: [], checks: [], gaps: [] },
+  });
+  const { user, report } = openReport();
+  await user.click(await report.findByRole("button", { name: "svc/first" }));
+  await user.click(await report.findByText("Explain AMQP permissions"));
+  expect(report.getByText(/sole authorization backend/)).toBeVisible();
+  await user.type(report.getByRole("textbox", { name: /Exchange name for permission example/ }), "events");
+  await user.selectOptions(report.getByRole("combobox", { name: "Effective key context" }), "concrete");
+  expect(report.queryByRole("textbox", { name: "Queue name for permission example" })).not.toBeInTheDocument();
+  const run = report.getByRole("button", { name: "Explain permissions" });
+  await user.click(run);
+  expect(read).toHaveBeenCalledWith(topologyFixture, {
+    principal: "svc/first", vhost: "/", operation: "basic.publish", exchange: "events", routingKey: "",
+  }, expect.any(AbortSignal));
+
+  await user.selectOptions(report.getByRole("combobox", { name: "AMQP command" }), "basic.consume");
+  expect(report.queryByRole("textbox", { name: /Exchange name for permission example/ })).not.toBeInTheDocument();
+  expect(report.queryByRole("combobox", { name: "Effective key context" })).not.toBeInTheDocument();
+  await user.type(report.getByRole("textbox", { name: "Queue name for permission example" }), "inbox + ");
+  await user.click(run);
+  await act(async () => finish({ snapshotRevision,
+    explanation: { operation: "basic.publish", status: "fail", applicability: "applicable", resources: [], checks: [], gaps: [] },
+  }));
+  expect(read).toHaveBeenLastCalledWith(topologyFixture, {
+    principal: "svc/first", vhost: "/", operation: "basic.consume", queue: "inbox + ",
+  }, expect.any(AbortSignal));
+  const explanation = within(report.getByRole("region", { name: "Permission explanation" }));
+  expect(await explanation.findByText("Pass", { exact: true })).toBeVisible();
+  expect(explanation.queryByText("Fail", { exact: true })).not.toBeInTheDocument();
+  await user.click(report.getByRole("button", { name: "svc/second" }));
+  expect(await report.findByRole("heading", { name: "svc/second" })).toBeVisible();
+  expect(report.queryByText("Pass", { exact: true })).not.toBeInTheDocument();
 });

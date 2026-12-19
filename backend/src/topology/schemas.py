@@ -27,6 +27,7 @@ from core.state import (  # noqa: TC001 - Pydantic resolves these fields at runt
     AnalysisSource,
     CaptureCompleteness,
 )
+from topology.permission_operation_schemas import PermissionExample  # noqa: TC001 - Pydantic resolves at runtime.
 
 
 class TopologyQuery(StrictQuery):
@@ -166,6 +167,12 @@ class PrincipalExposureRequest(PrincipalNameRequest):
     kind: PermissionExposureKind
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)
+
+
+class PermissionExplanationRequest(TopologySnapshotQuery, CamelModel):
+    """Explain one concrete example on the authorized capture revision."""
+
+    example: PermissionExample
 
 
 class PermissionExposureScope(CamelModel):

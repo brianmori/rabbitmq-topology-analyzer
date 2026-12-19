@@ -2,7 +2,7 @@
 
 import logging
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from threading import RLock
@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import ClusterTopology
 
+    from core.capture_text import CaptureHashFingerprints
     from core.session import OwnerContext
 
 _DEFAULT_SESSION_ANALYSIS_LIMIT = 5
@@ -59,6 +60,7 @@ class AnalysisSnapshot:
     vhost_count: int
     description: str | None = None
     owner_contact: str | None = None
+    capture_hash_fingerprints: CaptureHashFingerprints = field(default=frozenset(), repr=False)
 
     def __post_init__(self) -> None:
         """Freeze copied metadata and require an aware UTC load timestamp."""

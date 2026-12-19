@@ -1,14 +1,18 @@
 """The adapter between this domain and rabbitmq_management_sdk."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from rabbitmq_management_sdk import ClusterAuditor, TopologyError
+
+from core.capture_text import capture_hash_fingerprints
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from rabbitmq_management_sdk.topology import ClusterTopology
+
+    from core.capture_text import CaptureHashFingerprints
 
 
 class DefinitionsLoadError(Exception):
@@ -22,6 +26,7 @@ class LoadedDefinitions:
     topology: ClusterTopology
     vhost_count: int
     cluster_tags: dict[str, str]
+    capture_hash_fingerprints: CaptureHashFingerprints = field(default=frozenset(), repr=False)
 
 
 def load_definitions(
@@ -59,4 +64,7 @@ def load_definitions(
         topology=auditor.topology,
         vhost_count=len(auditor.definitions.vhosts),
         cluster_tags=dict(auditor.definitions.cluster_tags or {}),
+        capture_hash_fingerprints=capture_hash_fingerprints(
+            user.password_hash for user in auditor.definitions.users
+        ),
     )

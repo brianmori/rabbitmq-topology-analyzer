@@ -242,6 +242,7 @@ async def upload_definitions(
                 cluster_tags=loaded_definitions.cluster_tags,
                 in_cluster_amqp_hosts=normalized_hosts,
                 vhost_count=loaded_definitions.vhost_count,
+                capture_hash_fingerprints=loaded_definitions.capture_hash_fingerprints,
             ),
         )
         publication = await run_blocking(_publish_capture, owner_context, snapshot, reservation)

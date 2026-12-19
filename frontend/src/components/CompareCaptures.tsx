@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { ApiError, compareCaptures, type CaptureFiles } from "../api/topology";
 import { usePolicyCheckDraft } from "../operations/policyCheckDraft";
+import { initialPermissionExample, permissionExample } from "../operations/permissionExamples";
 import { ROUTING_EXPECTATIONS } from "../operations/routing";
 import type { CaptureComparison, ComparisonExpectation, ComparisonPolicyCheck, ComparisonQuorumRequest } from "../types/comparisons";
 import type { RoutingExpectation } from "../types/topology";
 import { ComparisonQuorumFields } from "./ComparisonQuorumFields";
 import { ComparisonResults } from "./ComparisonResults";
+import { PermissionExampleFields } from "./PermissionExampleFields";
 import { PolicyCheckFields } from "./PolicyCheckFields";
 import { RoutingKeyField } from "./RoutingKeyField";
 
@@ -111,6 +113,8 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
   const [includeExpectation, setIncludeExpectation] = useState(false);
   const [includePolicyCheck, setIncludePolicyCheck] = useState(false);
   const [includeQuorum, setIncludeQuorum] = useState(false);
+  const [includePermission, setIncludePermission] = useState(false);
+  const [permissionDraft, setPermissionDraft] = useState(initialPermissionExample);
   const policyDraft = usePolicyCheckDraft();
   const [expectationKind, setExpectationKind] = useState<RoutingExpectation>("reaches_all");
   const [confirmSameCluster, setConfirmSameCluster] = useState(false);
@@ -183,13 +187,14 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
       conditions: policyDraft.conditions,
     } : null;
     const quorumResilience = includeQuorum ? readComparisonQuorum(form) : null;
+    const example = includePermission ? permissionExample(String(form.get("permission-principal")), permissionDraft) : null;
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
     setResult(null);
     try {
       const report = await compareCaptures(before, after, {
-        confirmSameCluster, expectation, policyCheck, quorumResilience,
+        confirmSameCluster, expectation, policyCheck, quorumResilience, permissionExample: example,
       }, controller.signal);
       if (!controller.signal.aborted) {
         setEditingInputs(false);
@@ -237,7 +242,8 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
         <button type="button" className="secondary-button" onClick={onClose}>Close</button>
       </div>
     </header>
-    <form id="comparison-form" className="capture-form" hidden={!showForm} onSubmit={(event) => void submit(event)}>
+    <form id="comparison-form" className="capture-form" autoComplete="off" hidden={!showForm}
+      onSubmit={(event) => void submit(event)}>
       <p className="comparison-intro">Choose the earlier and later exports from the same RabbitMQ cluster.</p>
       <fieldset className="comparison-inputs" disabled={pending} aria-label="Capture comparison inputs">
         <div className="comparison-columns">
@@ -307,6 +313,15 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
           Compare quorum resilience
         </label>
         <ComparisonQuorumFields enabled={includeQuorum} />
+        <label className="comparison-check">
+          <input type="checkbox" checked={includePermission} onChange={(event) => setIncludePermission(event.target.checked)} />
+          Compare an AMQP permission example
+        </label>
+        <fieldset className="comparison-fields" disabled={!includePermission} hidden={!includePermission}>
+          <legend>AMQP permission example</legend>
+          <label>RabbitMQ principal<input name="permission-principal" required maxLength={4096} /></label>
+          <PermissionExampleFields draft={permissionDraft} onChange={setPermissionDraft} />
+        </fieldset>
       </fieldset>
       <div className="comparison-actions">
         <button ref={run} type="submit" className="primary-button" disabled={pending}>Run comparison</button>

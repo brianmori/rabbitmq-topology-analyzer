@@ -18,7 +18,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi import Path as PathParameter
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from analyses.validation import normalize_in_cluster_amqp_hosts
 from comparisons.quorum_schemas import QuorumComparisonInput
@@ -54,6 +54,7 @@ from jobs.immediate import (
 from jobs.indexed_rows import read_indexed_rows
 from jobs.models import SchedulerShuttingDownError
 from jobs.runtime import get_job_scheduler
+from topology.permission_operation_schemas import PermissionExample
 
 if TYPE_CHECKING:
     from jobs.scheduler import JobScheduler
@@ -68,6 +69,7 @@ _VALIDATION_STATUS = {
     "comparison_cluster_conflict": 422,
     "routing_queues_required": 422,
 }
+_PERMISSION_EXAMPLE = TypeAdapter(PermissionExample)
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,12 +196,14 @@ class _ComparisonChecks:
     expectation: ExpectationInput | None
     policy: PolicyCheckInput | None
     quorum: QuorumComparisonInput | None
+    permission: PermissionExample | None
 
 
 async def _comparison_checks(
     routing_expectation: Annotated[str | None, Form()] = None,
     policy_check: Annotated[str | None, Form()] = None,
     quorum_resilience: Annotated[str | None, Form()] = None,
+    permission_operation: Annotated[str | None, Form()] = None,
 ) -> _ComparisonChecks:
     try:
         expectation = (
@@ -223,7 +227,15 @@ async def _comparison_checks(
         )
     except ValidationError:
         raise HTTPException(422, "comparison_quorum_invalid") from None
-    return _ComparisonChecks(expectation, policy, quorum)
+    try:
+        permission = (
+            _PERMISSION_EXAMPLE.validate_json(permission_operation)
+            if permission_operation is not None
+            else None
+        )
+    except ValidationError:
+        raise HTTPException(422, "comparison_permission_operation_invalid") from None
+    return _ComparisonChecks(expectation, policy, quorum, permission)
 
 
 @upload_router.post("/capture-comparisons", status_code=201, response_model=ComparisonResponse)
@@ -259,6 +271,7 @@ async def submit_comparison(
                     expectation=checks.expectation,
                     policy_check=checks.policy,
                     quorum_resilience=checks.quorum,
+                    permission_example=checks.permission,
                     output=repository.prepare(report_id),
                 ),
                 request,

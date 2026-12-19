@@ -2,6 +2,7 @@ import type {
   ConfiguredVhostCap, PolicyCheckCondition, PolicyConditionEvidence,
   QueueLimitSetting, QuorumDomainAssignment, QuorumQueueRow, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind,
 } from "./topology";
+import type { PermissionOperationComparison } from "./permissionOperations";
 
 export interface ComparisonExpectation {
   originVhost: string;
@@ -69,6 +70,7 @@ export interface CaptureComparison {
   categories: ReadonlyArray<ComparisonCategorySummary>;
   routing: { before: ComparisonRoutingOutcome; after: ComparisonRoutingOutcome } | null;
   policyCheck: { before: ComparisonPolicyOutcome; after: ComparisonPolicyOutcome } | null;
+  permissionOperation: PermissionOperationComparison | null;
   permissionEvidence: { ordinary: ComparisonSideGaps; topic: ComparisonSideGaps; users: ComparisonSideGaps };
 }
 

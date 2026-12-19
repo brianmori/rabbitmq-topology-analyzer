@@ -11,6 +11,7 @@ import type {
 import type { QueueLimitSetting, QueueLimitStatus } from "../types/topology";
 import { QueueSettingEvidence } from "./QueueSettingEvidence";
 import { ComparisonGaps, ComparisonPager } from "./ComparisonEvidence";
+import { ComparePermissionExplanation } from "./PermissionExplanation";
 import { PermissionSectionGaps, PrincipalComparisonDetails, PrincipalComparisonSummary } from "./PrincipalComparison";
 import { VhostCapacityComparison } from "./VhostCapacityComparison";
 import { PolicyCheckComparison } from "./PolicyCheckComparison";
@@ -197,6 +198,7 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
       </div>
     </section>}
     {result.policyCheck && policyCheck && <PolicyCheckComparison check={policyCheck} result={result.policyCheck} />}
+    {result.permissionOperation && <ComparePermissionExplanation comparison={result.permissionOperation} />}
     <label className="comparison-category">
       Result category
       <select value={category} onChange={(event) => {

@@ -697,6 +697,65 @@ test("compares queue policy with no selected capture and combines it with a rout
   await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
 });
 
+test("compares one AMQP permission example with explicit and missing topic evidence", async ({ page }) => {
+  const text = await readFile(resolve(import.meta.dirname, "fixtures/static/permission-example.definitions.json"), "utf8");
+  const before = JSON.parse(text);
+  const removed = { ...before, topic_permissions: [] };
+  const omitted = { ...before, topic_permissions: undefined };
+  const file = (name: string, capture: object) => ({
+    name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(capture)),
+  });
+  // Only the catalogue is empty. Submission, analysis, and report reads use FastAPI.
+  await page.route("**/api/analyses", (route) => route.fulfill({ json: { static: [], session: [] } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
+  const open = page.getByRole("button", { name: "Compare captures", exact: true });
+  await open.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  await dialog.getByLabel("Before definitions export").setInputFiles(file("before.json", before));
+  const afterFile = dialog.getByLabel("After definitions export");
+  await afterFile.setInputFiles(file("removed.json", removed));
+  const include = dialog.getByRole("checkbox", { name: "Compare an AMQP permission example" });
+  await include.press("Space");
+  const principal = dialog.getByRole("textbox", { name: "RabbitMQ principal" });
+  await principal.fill("svc/permission-check +");
+  await dialog.getByLabel("Virtual host for permission example").fill("/events");
+  await dialog.getByRole("textbox", { name: /Exchange name for permission example/ }).fill("events");
+  const example = dialog.getByRole("group", { name: "AMQP permission example", exact: true });
+  await example.getByLabel("Effective key context").selectOption("concrete");
+  const key = example.getByRole("textbox", { name: "Effective key", exact: true });
+  await key.fill("orders.cancelled");
+  const run = dialog.getByRole("button", { name: "Run comparison" });
+  await run.press("Enter");
+  const result = dialog.getByRole("region", { name: "AMQP permission example" });
+  const first = result.getByRole("region", { name: "Before permission explanation" });
+  const second = result.getByRole("region", { name: "After permission explanation" });
+  await expect(result.getByText(/Permission outcome changed/)).toBeVisible();
+  await expect(first.getByText("Fail", { exact: true })).toBeVisible();
+  await expect(first.getByText("Topic write · No match")).toBeVisible();
+  await expect(second.getByText("Pass", { exact: true })).toBeVisible();
+  await expect(second.getByText("Topic write · No additional topic grant")).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Comparison results" })).toBeFocused();
+
+  const edit = dialog.getByRole("button", { name: "Edit inputs" });
+  await edit.press("Enter");
+  await expect(include).toBeChecked();
+  await expect(principal).toHaveValue("svc/permission-check +");
+  await expect(key).toHaveValue("orders.cancelled");
+  await afterFile.setInputFiles(file("omitted.json", omitted));
+  await run.press("Enter");
+  await expect(result.getByText(/Permission change undetermined/)).toBeVisible();
+  await expect(first.getByText("Fail", { exact: true })).toBeVisible();
+  await expect(second.getByText("Undetermined", { exact: true })).toBeVisible();
+  await expect(second.getByText("Topic permissions were not captured.").first()).toBeVisible();
+  await expect(second.getByRole("list", { name: "Permission checks" })
+    .getByText("Topic write · Undetermined")).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain("orders.cancelled");
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
+});
+
 test("compares quorum placement and shared failure evidence without changing the workbench", async ({ page }) => {
   const fixtures = resolve(import.meta.dirname, "fixtures/static");
   const [definitionsText, queueText, exchanges] = await Promise.all([

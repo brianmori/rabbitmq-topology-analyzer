@@ -13,6 +13,7 @@ import type {
   CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage, ComparisonPolicyCheck, ComparisonQuorumRequest,
   PrincipalComparisonPage, PrincipalDetailKind,
 } from "../types/comparisons";
+import type { PermissionExample, PermissionExplanationResponse } from "../types/permissionOperations";
 import type {
   AccessResponse,
   AnalysisCatalogueResponse,
@@ -589,9 +590,10 @@ export function fetchPolicyFindings(
 }
 
 async function fetchPermissionsReport<Result extends { snapshotRevision: string }>(
-  path: "principals" | "principals/detail" | "principals/exposure" | "vhost-permissions" | "vhost-permissions/detail",
+  path: "principals" | "principals/detail" | "principals/exposure" | "principals/explain"
+    | "vhost-permissions" | "vhost-permissions/detail",
   snapshot: SnapshotIdentity,
-  parameters: PermissionNamesSelection | PermissionGrantSelection | PrincipalExposureSelection,
+  parameters: PermissionNamesSelection | PermissionGrantSelection | PrincipalExposureSelection | { example: PermissionExample },
   signal: AbortSignal,
 ): Promise<Result> {
   const authentication = authenticationGeneration;
@@ -638,6 +640,12 @@ export function fetchPrincipalExposure(
   snapshot: SnapshotIdentity, parameters: PrincipalExposureSelection, signal: AbortSignal,
 ): Promise<PrincipalExposureEvidence> {
   return fetchPermissionsReport("principals/exposure", snapshot, parameters, signal);
+}
+
+export function fetchPermissionExplanation(
+  snapshot: SnapshotIdentity, example: PermissionExample, signal: AbortSignal,
+): Promise<PermissionExplanationResponse> {
+  return fetchPermissionsReport("principals/explain", snapshot, { example }, signal);
 }
 
 export function fetchVhostPermissions(
@@ -1038,6 +1046,7 @@ export async function compareCaptures(
     expectation: ComparisonExpectation | null;
     policyCheck: ComparisonPolicyCheck | null;
     quorumResilience: ComparisonQuorumRequest | null;
+    permissionExample: PermissionExample | null;
   },
   signal: AbortSignal,
 ): Promise<CaptureComparison> {
@@ -1049,6 +1058,7 @@ export async function compareCaptures(
   if (options.expectation) body.append("routing_expectation", JSON.stringify(options.expectation));
   if (options.policyCheck) body.append("policy_check", JSON.stringify(options.policyCheck));
   if (options.quorumResilience) body.append("quorum_resilience", JSON.stringify(options.quorumResilience));
+  if (options.permissionExample) body.append("permission_operation", JSON.stringify(options.permissionExample));
   const response = await apiFetch("/api/capture-comparisons", { method: "POST", body, signal }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "comparison_processing_failed");
   const result = await response.json() as CaptureComparison;
