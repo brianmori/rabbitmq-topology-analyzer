@@ -1,6 +1,6 @@
 import type {
   ConfiguredVhostCap, PolicyCheckCondition, PolicyConditionEvidence,
-  QueueLimitSetting, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind,
+  QueueLimitSetting, QuorumDomainAssignment, QuorumQueueRow, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind,
 } from "./topology";
 
 export interface ComparisonExpectation {
@@ -17,9 +17,16 @@ export interface ComparisonPolicyCheck {
   conditions: ReadonlyArray<PolicyCheckCondition>;
 }
 
+export interface ComparisonQuorumRequest {
+  beforeFailureDomains: ReadonlyArray<QuorumDomainAssignment>;
+  afterFailureDomains: ReadonlyArray<QuorumDomainAssignment>;
+  failedNodes: ReadonlyArray<string>;
+  failedDomains: ReadonlyArray<string>;
+}
+
 export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
   | "regular_policies" | "operator_policies" | "bindings" | "policy_selections" | "effective_queue_settings"
-  | "vhost_capacity" | "principals";
+  | "vhost_capacity" | "quorum_placement" | "quorum_domains" | "quorum_scenario" | "principals";
 
 export type EffectiveQueueSetting = "message_ttl_ms" | "queue_expiry_ms" | "max_length"
   | "max_length_bytes" | "overflow" | "stream_max_age_ms" | "stream_max_length_bytes" | "dead_letter_exchange";
@@ -168,6 +175,68 @@ export interface VhostCapacityRow {
   declarationChange: "added" | "removed" | null;
 }
 
+export type QuorumEvidenceField = "members" | "online_members" | "leader" | "required_majority"
+  | "observed_failure_margin" | "affected" | "leader_failed" | "failed_members" | "unmapped_members"
+  | "member_majority_after_failure" | "observed_online_majority_after_failure"
+  | "observed_failure_margin_after_failure";
+
+export interface QuorumFieldChanges {
+  changed: ReadonlyArray<QuorumEvidenceField>;
+  gained: ReadonlyArray<QuorumEvidenceField>;
+  lost: ReadonlyArray<QuorumEvidenceField>;
+  unavailable: ReadonlyArray<QuorumEvidenceField>;
+}
+
+type BrokerNames = ReadonlyArray<string | null> | null;
+
+interface QuorumQueueIdentity {
+  vhost: string | null;
+  name: string | null;
+}
+
+export interface QuorumPlacementSide {
+  members: BrokerNames;
+  onlineMembers: BrokerNames;
+  leader: string | null;
+  leaderOmitted: boolean;
+  requiredMajority: number | null;
+  observedFailureMargin: number | null;
+}
+
+export interface QuorumPlacementRow {
+  type: "quorum_placement";
+  queue: QuorumQueueIdentity;
+  before: QuorumPlacementSide | null;
+  after: QuorumPlacementSide | null;
+  membersJoined: BrokerNames;
+  membersLeft: BrokerNames;
+  fields: QuorumFieldChanges;
+  declaration: { kind: "added" | "removed" | "type_changed"; beforeType: string | null; afterType: string | null } | null;
+}
+
+export interface QuorumDomainRow {
+  type: "quorum_domain";
+  broker: string | null;
+  before: string | null;
+  after: string | null;
+  beforeOmitted: boolean;
+  afterOmitted: boolean;
+}
+
+export interface QuorumScenarioSide extends NonNullable<QuorumQueueRow["impact"]> {
+  affected: boolean | null;
+}
+
+export interface QuorumScenarioRow {
+  type: "quorum_scenario";
+  queue: QuorumQueueIdentity;
+  before: QuorumScenarioSide | null;
+  after: QuorumScenarioSide | null;
+  fields: QuorumFieldChanges;
+  memberMajorityLost: boolean;
+  observedOnlineMajorityLost: boolean;
+}
+
 export type ComparisonRow =
   | {
     type: "declaration";
@@ -201,6 +270,9 @@ export type ComparisonRow =
     after: QueueLimitSetting;
   }
   | VhostCapacityRow
+  | QuorumPlacementRow
+  | QuorumDomainRow
+  | QuorumScenarioRow
   | PrincipalComparisonRow;
 
 export interface ComparisonPage {

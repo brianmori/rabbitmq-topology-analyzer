@@ -10,7 +10,7 @@
 
 import { browserUuid } from "../browserUuid";
 import type {
-  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage, ComparisonPolicyCheck,
+  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage, ComparisonPolicyCheck, ComparisonQuorumRequest,
   PrincipalComparisonPage, PrincipalDetailKind,
 } from "../types/comparisons";
 import type {
@@ -1033,7 +1033,12 @@ function appendCaptureFiles(form: FormData, files: CaptureFiles, prefix = "") {
 export async function compareCaptures(
   before: CaptureFiles,
   after: CaptureFiles,
-  options: { confirmSameCluster: boolean; expectation: ComparisonExpectation | null; policyCheck: ComparisonPolicyCheck | null },
+  options: {
+    confirmSameCluster: boolean;
+    expectation: ComparisonExpectation | null;
+    policyCheck: ComparisonPolicyCheck | null;
+    quorumResilience: ComparisonQuorumRequest | null;
+  },
   signal: AbortSignal,
 ): Promise<CaptureComparison> {
   const authentication = authenticationGeneration;
@@ -1043,6 +1048,7 @@ export async function compareCaptures(
   body.append("confirm_same_cluster", String(options.confirmSameCluster));
   if (options.expectation) body.append("routing_expectation", JSON.stringify(options.expectation));
   if (options.policyCheck) body.append("policy_check", JSON.stringify(options.policyCheck));
+  if (options.quorumResilience) body.append("quorum_resilience", JSON.stringify(options.quorumResilience));
   const response = await apiFetch("/api/capture-comparisons", { method: "POST", body, signal }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "comparison_processing_failed");
   const result = await response.json() as CaptureComparison;
