@@ -38,6 +38,7 @@ _CODE_MESSAGES: Mapping[str, str] = {
     ),
     "comparison_expectation_invalid": "The comparison routing expectation is invalid.",
     "comparison_hosts_invalid": "Local AMQP hosts must be nonempty.",
+    "comparison_permission_operation_invalid": "Provide one valid AMQP permission example.",
     "comparison_policy_check_invalid": (
         "Provide an exact queue name and one to four valid policy conditions."
     ),

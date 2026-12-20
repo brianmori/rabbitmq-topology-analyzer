@@ -23,7 +23,13 @@ from rabbitmq_management_sdk.topology import ShovelNode as SdkShovelNode
 from rabbitmq_management_sdk.topology import TopologyNode as SdkTopologyNode
 
 from analyses.schemas import cluster_summary
-from core.capture_text import is_sensitive_capture_text, is_sensitive_permission_text
+from core.capture_text import (
+    capture_display_policy,
+    is_sensitive_capture_text,
+    is_sensitive_permission_text,
+)
+from topology.permission_operation_schemas import PermissionExplanationResponse
+from topology.permission_operations import build_permission_batch, project_permission_explanation
 from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
     BindingDurabilityRow,
@@ -112,9 +118,11 @@ if TYPE_CHECKING:
         VhostTopicPermission,
     )
 
+    from core.capture_text import CaptureHashFingerprints
     from core.state import AnalysisSnapshot
     from topology.schemas import (
         DeclarationCompatibilityQuery,
+        PermissionExplanationRequest,
         PermissionExposureItem,
         PolicyFinding,
         PolicyFindingsQuery,
@@ -377,6 +385,24 @@ def serialize_principal_exposure(
         name=exposure.principal,
         kind=query.kind,
         page=_exposure_page(exposure, query),
+    )
+
+
+def serialize_permission_explanation(
+    topology: ClusterTopology,
+    request: PermissionExplanationRequest,
+    fingerprints: CaptureHashFingerprints,
+) -> PermissionExplanationResponse:
+    """Explain a captured principal's example using only the authorized topology."""
+    auditor = ClusterAuditor.from_topology(topology)
+    if auditor.principal_lookup(request.example.principal) is None:
+        raise CapturedPrincipalNotFoundError
+    (result,) = auditor.explain_permission_operations(build_permission_batch(request.example))
+    return PermissionExplanationResponse(
+        snapshot_revision=request.snapshot_revision,
+        explanation=project_permission_explanation(
+            result, capture_display_policy(fingerprints=fingerprints)
+        ),
     )
 
 

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from jobs.immediate import ImmediateProcessError, run_immediate_process
 from topology.schemas import (
     DeclarationCompatibilityQuery,
+    PermissionExplanationRequest,
     PolicyFindingsQuery,
     PolicyInventoryQuery,
     PolicySelectionsQuery,
@@ -27,6 +28,7 @@ from topology.sdk_bridge import (
     PolicyDeclarationNotFoundError,
     TraceResourceInvalidError,
     serialize_declaration_compatibility,
+    serialize_permission_explanation,
     serialize_policy_findings,
     serialize_policy_inventory,
     serialize_policy_selections,
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import ClusterTopology
 
+    from core.capture_text import CaptureHashFingerprints
     from core.schemas import CamelModel
     from jobs.scheduler import JobScheduler
 
@@ -55,6 +58,7 @@ type PermissionsReadQuery = (
     PrincipalPermissionsRequest
     | PrincipalPermissionDetailRequest
     | PrincipalExposureRequest
+    | PermissionExplanationRequest
     | VhostPermissionsRequest
     | VhostPermissionDetailRequest
 )
@@ -81,6 +85,7 @@ _PROCESS_NAMES = {
     PrincipalPermissionsRequest: "analysis-principal-permissions",
     PrincipalPermissionDetailRequest: "analysis-principal-permission-detail",
     PrincipalExposureRequest: "analysis-principal-exposure",
+    PermissionExplanationRequest: "analysis-permission-explanation",
     VhostPermissionsRequest: "analysis-vhost-permissions",
     VhostPermissionDetailRequest: "analysis-vhost-permission-detail",
 }
@@ -90,10 +95,12 @@ _PROCESS_NAMES = {
 class _TopologyReadRequest:
     topology: ClusterTopology
     query: TopologyReadQuery
+    capture_hash_fingerprints: CaptureHashFingerprints
 
 
-def _project_topology_read(topology: ClusterTopology, query: TopologyReadQuery) -> CamelModel:
+def _project_topology_read(request: _TopologyReadRequest) -> CamelModel:
     """Select the safe SDK projection for the requested read."""
+    topology, query = request.topology, request.query
     result: CamelModel
     match query:
         case TopologyTraceQuery():
@@ -113,11 +120,15 @@ def _project_topology_read(topology: ClusterTopology, query: TopologyReadQuery) 
         case PolicyInventoryQuery():
             result = serialize_policy_inventory(topology, query)
         case _:
-            result = _project_permissions_read(topology, query)
+            result = _project_permissions_read(topology, query, request.capture_hash_fingerprints)
     return result
 
 
-def _project_permissions_read(topology: ClusterTopology, query: PermissionsReadQuery) -> CamelModel:
+def _project_permissions_read(
+    topology: ClusterTopology,
+    query: PermissionsReadQuery,
+    capture_hash_fingerprints: CaptureHashFingerprints,
+) -> CamelModel:
     """Select the allowlisted projection for a Users and permissions read."""
     match query:
         case PrincipalPermissionsRequest():
@@ -126,6 +137,8 @@ def _project_permissions_read(topology: ClusterTopology, query: PermissionsReadQ
             return serialize_principal_exposure(topology, query)
         case PrincipalPermissionDetailRequest():
             return serialize_principal_permission_detail(topology, query)
+        case PermissionExplanationRequest():
+            return serialize_permission_explanation(topology, query, capture_hash_fingerprints)
         case VhostPermissionsRequest():
             return serialize_vhost_permissions(topology, query)
         case VhostPermissionDetailRequest():
@@ -135,7 +148,7 @@ def _project_permissions_read(topology: ClusterTopology, query: PermissionsReadQ
 def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:
     """Run the SDK lookup and encode the safe response in the spawned worker."""
     try:
-        result = _project_topology_read(request.topology, request.query)
+        result = _project_topology_read(request)
         connection.send(("success", result.model_dump_json(by_alias=True).encode()))
     except TraceResourceInvalidError:
         connection.send(("invalid_trace_resource",))
@@ -161,10 +174,11 @@ async def process_topology_read(
     *,
     scheduler: JobScheduler,
     is_disconnected: Callable[[], Awaitable[bool]],
+    capture_hash_fingerprints: CaptureHashFingerprints = frozenset(),
 ) -> bytes:
     """Return one serialized SDK result on the captured topology."""
     message = await run_immediate_process(
-        _TopologyReadRequest(topology, query),
+        _TopologyReadRequest(topology, query, capture_hash_fingerprints),
         scheduler=scheduler,
         is_disconnected=is_disconnected,
         child_target=_read_child,

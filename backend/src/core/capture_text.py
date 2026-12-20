@@ -1,12 +1,14 @@
 """Recognize sensitive capture text before constructing safe DTOs."""
 
 import re
+from hashlib import sha256
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
 type CaptureDisplay = Callable[[str | None], str | None]
+type CaptureHashFingerprints = frozenset[tuple[int, bytes]]
 
 _CREDENTIAL_TEXT = re.compile(
     r"://|^\s*(?:basic|bearer)\s+|\b(?:password|passwd|token|secret)\s*=|"
@@ -28,16 +30,35 @@ def is_sensitive_permission_text(text: str) -> bool:
     return is_sensitive_capture_text(text) or _PASSWORD_HASH_TEXT.search(text) is not None
 
 
-def capture_display_policy(captured_password_hashes: frozenset[str]) -> CaptureDisplay:
+def capture_hash_fingerprints(hashes: Iterable[str]) -> CaptureHashFingerprints:
+    """Retain only fingerprints for display redaction after the raw capture is gone."""
+    return frozenset(
+        (len(value), sha256(value.encode()).digest())
+        for value in hashes
+        if 0 < len(value) <= _MAX_DISPLAY_LENGTH and value.isprintable()
+    )
+
+
+def capture_display_policy(
+    captured_password_hashes: frozenset[str] = frozenset(),
+    *,
+    fingerprints: CaptureHashFingerprints = frozenset(),
+) -> CaptureDisplay:
     """Omit known hashes without scanning every captured user for each display field."""
     hash_lengths = {
         len(value) for value in captured_password_hashes if 0 < len(value) <= _MAX_DISPLAY_LENGTH
     }
+    fingerprint_lengths = {length for length, _ in fingerprints}
 
     def contains_captured_hash(text: str) -> bool:
         return any(
             text[start : start + length] in captured_password_hashes
             for length in hash_lengths
+            if length <= len(text)
+            for start in range(len(text) - length + 1)
+        ) or any(
+            (length, sha256(text[start : start + length].encode()).digest()) in fingerprints
+            for length in fingerprint_lengths
             if length <= len(text)
             for start in range(len(text) - length + 1)
         )

@@ -189,6 +189,68 @@ test("a Basic viewer inspects policy shadowing and catch-all coverage on a share
   }
 });
 
+test("a Basic viewer explains captured AMQP permissions without changing the graph", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    const capture = page.getByRole("combobox", { name: "Capture", exact: true });
+    await capture.selectOption("static:permission-example");
+    await expect(page.getByRole("button", { name: "Inspect queue inbox, vhost /events" })).toBeVisible();
+    await expect(page.locator(".topology-canvas")).toHaveAttribute("data-layout-state", "ready");
+    const viewport = page.locator(".react-flow__viewport");
+    const originalTransform = await viewport.evaluate((element) => element.style.transform);
+    const open = page.getByRole("button", { name: "Users and permissions", exact: true });
+    await open.press("Enter");
+    const report = page.getByRole("dialog", { name: "Users and permissions" });
+    const principal = "svc/permission-check +";
+    await report.getByRole("button", { name: principal, exact: true }).press("Enter");
+    await report.getByText("Explain AMQP permissions", { exact: true }).press("Enter");
+    await expect(report.getByText(/assumes an authenticated RabbitMQ principal/)).toBeVisible();
+    await expect(report.getByText(/uses one effective routing key/)).toBeVisible();
+    await report.getByLabel("Virtual host for permission example").fill("/events");
+    await report.getByRole("textbox", { name: /Exchange name for permission example/ }).fill("events");
+    await report.getByLabel("Effective key context").selectOption("concrete");
+    await report.getByRole("textbox", { name: "Effective key", exact: true }).fill("orders.cancelled");
+
+    const run = report.getByRole("button", { name: "Explain permissions", exact: true });
+    const request = page.waitForRequest((entry) => new URL(entry.url()).pathname === "/api/topology/principals/explain");
+    await run.press("Enter");
+    const sent = await request;
+    expect(new URL(sent.url()).search).toBe("");
+    expect(sent.postDataJSON().example).toEqual({ principal, operation: "basic.publish", vhost: "/events",
+      exchange: "events", routingKey: "orders.cancelled" });
+    const result = report.getByRole("region", { name: "Permission explanation" });
+    await expect(result.getByText("Fail", { exact: true })).toBeVisible();
+    await expect(result.getByText("Applicable", { exact: true })).toBeVisible();
+    const checks = result.getByRole("list", { name: "Permission checks" }).locator(":scope > li");
+    await expect(checks.nth(0)).toContainText("Ordinary write · Match");
+    await expect(checks.nth(1)).toContainText("Topic write · No match");
+    await expect(run).toBeFocused();
+
+    const command = report.getByRole("combobox", { name: "AMQP command" });
+    await command.selectOption("basic.consume");
+    await expect(report.getByRole("textbox", { name: /Exchange name for permission example/ })).toHaveCount(0);
+    await expect(report.getByLabel("Effective key context")).toHaveCount(0);
+    await report.getByLabel("Queue name for permission example").fill("inbox");
+    await run.press("Enter");
+    await expect(result.getByText("Pass", { exact: true })).toBeVisible();
+    await expect(checks).toHaveCount(1);
+    await expect(checks.nth(0)).toContainText("Ordinary read · Match");
+    await command.selectOption("queue.bind");
+    await report.getByRole("textbox", { name: "Binding key", exact: true }).fill("orders.bound");
+    await run.press("Enter");
+    await expect(checks).toHaveCount(3);
+    await expect(checks.nth(2)).toContainText("Topic read · Match");
+    expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(principal);
+    await page.keyboard.press("Escape");
+    await expect(open).toBeFocused();
+    await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a Basic viewer checks queue policy and reads the scope of each verdict", async ({ browser }) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {

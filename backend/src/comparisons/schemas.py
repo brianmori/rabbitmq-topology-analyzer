@@ -20,6 +20,7 @@ from comparisons.quorum_schemas import QuorumDomainRow, QuorumPlacementRow, Quor
 from core.query import StrictQuery
 from core.schemas import CamelModel
 from policy_checks.schemas import PolicyCheckConditions, PolicyConditionEvidence  # noqa: TC001 - Pydantic resolves at runtime.
+from topology.permission_operation_schemas import PermissionExampleComparison  # noqa: TC001 - Pydantic resolves at runtime.
 from topology.schemas import ConfiguredVhostCap, QueueLimitSetting  # noqa: TC001 - Pydantic resolves at runtime.
 
 
@@ -364,6 +365,7 @@ class ComparisonSummary(CamelModel):
     categories: tuple[CategorySummary, ...]
     routing: RoutingComparison | None
     policy_check: PolicyComparison | None = None
+    permission_operation: PermissionExampleComparison | None = None
     permission_evidence: PermissionComparisonEvidence
 
 

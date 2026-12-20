@@ -31,6 +31,11 @@
       "clusters": [{"definitionsPath": "service-accounts.definitions.json"}]
     },
     {
+      "analysisId": "permission-example",
+      "label": "AMQP permission example",
+      "clusters": [{"definitionsPath": "permission-example.definitions.json"}]
+    },
+    {
       "analysisId": "routing-policy",
       "label": "Routing with missing policy evidence",
       "clusters": [{"definitionsPath": "routing-policy.definitions.json"}]

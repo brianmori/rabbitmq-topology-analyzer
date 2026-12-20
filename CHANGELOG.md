@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Explain offline AMQP publish, consume, and queue bind permissions for a
+  captured principal, and compare one example across two private uploads.
 - Compare captured quorum placement and one optional shared broker and domain
   loss scenario, with independent Before and After assignments and paged evidence.
 - Assign failure domains to captured quorum brokers and model simultaneous

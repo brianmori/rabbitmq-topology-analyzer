@@ -1,0 +1,18 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "global_parameters": [{"name": "internal_cluster_id", "value": "permission-example-fixture"}],
+  "vhosts": [{"name": "/events"}],
+  "users": [{"name": "svc/permission-check +", "tags": [], "password_hash": "fixture-only-hash-marker",
+    "hashing_algorithm": "rabbit_password_hashing_sha256"}],
+  "permissions": [{"user": "svc/permission-check +", "vhost": "/events", "configure": "^$",
+    "write": ".*", "read": ".*"}],
+  "topic_permissions": [{"user": "svc/permission-check +", "vhost": "/events", "exchange": "events",
+    "write": "^orders\\.created$", "read": "^orders\\.bound$"}],
+  "exchanges": [{"name": "events", "vhost": "/events", "type": "topic", "internal": false,
+    "durable": true, "auto_delete": false, "arguments": {}}],
+  "queues": [{"name": "inbox", "vhost": "/events", "durable": true, "auto_delete": false,
+    "arguments": {"x-queue-type": "classic", "private-fixture-argument": "hidden-raw-record"}}],
+  "bindings": [],
+  "parameters": [],
+  "policies": []
+}

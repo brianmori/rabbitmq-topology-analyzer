@@ -8,6 +8,28 @@ import type {
   QuorumPlacementRow, QuorumScenarioRow, VhostCapacityRow,
 } from "../types/comparisons";
 import { ComparisonResults } from "./ComparisonResults";
+import { ComparePermissionExplanation } from "./PermissionExplanation";
+import type { PermissionExplanation } from "../types/permissionOperations";
+
+it("distinguishes an undetermined comparison from an unchanged permission outcome", () => {
+  const before: PermissionExplanation = {
+    operation: "basic.publish", status: "fail", applicability: "applicable", resources: [], gaps: [],
+    checks: [{ resource: { name: "events", vhost: "/", kind: "exchange" }, grantKind: "topic", field: "write",
+      subject: "", subjectOmitted: false, pattern: null, patternOmitted: true, status: "no_match", gaps: [] }],
+  };
+  const { rerender } = render(<ComparePermissionExplanation comparison={{
+    changed: null, before, after: { ...before, status: "undetermined", applicability: "inapplicable", checks: [], gaps: ["internal_exchange"] },
+  }} />);
+  expect(screen.getByText(/Permission change undetermined/)).toBeVisible();
+  const first = within(screen.getByRole("region", { name: "Before permission explanation" }));
+  const second = within(screen.getByRole("region", { name: "After permission explanation" }));
+  expect(first.getByText("Fail", { exact: true })).toBeVisible();
+  expect(first.getByText("Withheld", { exact: true })).toBeVisible();
+  expect(first.getByText("(empty string)", { exact: true })).toBeVisible();
+  expect(second.getByText("Inapplicable", { exact: true })).toBeVisible();
+  rerender(<ComparePermissionExplanation comparison={{ changed: false, before, after: before }} />);
+  expect(screen.getByText(/Permission outcome unchanged/)).toBeVisible();
+});
 
 const noGaps = { beforeGaps: [], afterGaps: [] };
 const comparisonId = "test-report";
@@ -21,7 +43,7 @@ const row: PrincipalComparisonRow = {
   managementTags: { ...noGaps, beforeCount: 1, afterCount: 2, addedCount: 1, removedCount: 0 },
 };
 const result: CaptureComparison = {
-  comparisonId, expiresAt, clusterIdentity: "captured", routing: null, policyCheck: null,
+  comparisonId, expiresAt, clusterIdentity: "captured", routing: null, policyCheck: null, permissionOperation: null,
   categories: [{ ...noGaps, category: "principals", count: 21, indeterminate: true }],
   permissionEvidence: { ordinary: noGaps, users: noGaps,
     topic: { beforeGaps: [], afterGaps: ["topic_permissions_not_captured"] } },

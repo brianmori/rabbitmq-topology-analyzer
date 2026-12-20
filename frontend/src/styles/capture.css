@@ -533,6 +533,8 @@
 
 .comparison-key-fields { display: grid; gap: 0.4rem; }
 
+.principal-permission-example { margin-block: 0.65rem 1rem; }
+
 .comparison-fields .comparison-columns { align-items: start; }
 
 .comparison-columns {

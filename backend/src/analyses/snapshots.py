@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
@@ -13,6 +13,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from rabbitmq_management_sdk.topology import ClusterTopology
+
+    from core.capture_text import CaptureHashFingerprints
 
 # SDK 0.9.0 can change the routing key on captured dead-letter edges.
 _SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v3"
@@ -40,6 +42,7 @@ class SnapshotMetadata:
     vhost_count: int
     description: str | None = None
     owner_contact: str | None = None
+    capture_hash_fingerprints: CaptureHashFingerprints = field(default=frozenset(), repr=False)
 
 
 def compute_snapshot_revision(
@@ -141,4 +144,5 @@ def create_analysis_snapshot(
         vhost_count=metadata.vhost_count,
         description=metadata.description,
         owner_contact=metadata.owner_contact,
+        capture_hash_fingerprints=metadata.capture_hash_fingerprints,
     )

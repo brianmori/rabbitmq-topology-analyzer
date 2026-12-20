@@ -174,6 +174,7 @@ def load_static_analyses() -> None:
                 vhost_count=loaded.vhost_count,
                 description=metadata.description if metadata is not None else None,
                 owner_contact=metadata.owner_contact if metadata is not None else None,
+                capture_hash_fingerprints=loaded.capture_hash_fingerprints,
             ),
         )
 
