@@ -68,8 +68,8 @@ class _CaptureMultiPartParser(MultiPartParser):
         raw_name = options.get(b"name")
         if raw_name is not None:
             try:
-                name = raw_name.decode(self._charset)
-            except UnicodeDecodeError, LookupError:
+                name = raw_name.decode("utf-8")
+            except UnicodeDecodeError:
                 name = raw_name.decode("latin-1")
             if name not in self._allowed_fields:
                 raise _InvalidMultipartField(code="extra_forbidden")
@@ -89,8 +89,8 @@ class _CaptureMultiPartParser(MultiPartParser):
 
     def close_files(self) -> None:
         """Close even unfinished spools after disconnects or task cancellation."""
-        # Starlette tracks all spools here, but only cleans parser/OSError paths.
-        # Use synchronous close as it does so cancellation cannot interrupt it.
+        # Also close spools after successful parsing if the handler then exits.
+        # Use synchronous close so cancellation cannot interrupt cleanup.
         for spool in self._files_to_close_on_error:
             spool.close()
 

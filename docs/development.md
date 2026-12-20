@@ -16,8 +16,8 @@ dependency of the backend, not a third process to start.
 
 - just 1.54.0 or newer to run the repository recipes. [Install just](https://just.systems/)
 - Python 3.14 and [uv](https://docs.astral.sh/uv/)
-- Node.js 24 LTS and pnpm 12.18.0
-- [Helm 4.3.1](https://helm.sh/docs/intro/install/) for chart checks
+- Node.js 24 LTS and pnpm 12.30.1
+- [Helm 4.3.3](https://helm.sh/docs/intro/install/) for chart checks
 
 ### Start both servers
 
@@ -81,7 +81,7 @@ the [checks below](#checks) on the final committed candidate before publication.
 
 ## Checks
 
-Install [just](https://just.systems/), Helm 4.3.1, and the pinned Chromium
+Install [just](https://just.systems/), Helm 4.3.3, and the pinned Chromium
 browser described below. Before committing or pushing changes to application
 code or tests, run the same suite as GitHub Actions' **Build and test** job
 from the repository root.
@@ -154,7 +154,7 @@ The optional `build` dependency group locks Hatchling and its dependencies;
 the image installs that group only while building the application wheel and
 omits the `dev` group. No duplicate production project or lock is needed.
 Frontend installation uses its frozen pnpm lock. Node and Python base images
-are pinned by digest. Docker pins uv 0.13.1 by digest, and CI selects uv 0.13.7.
+are pinned by digest. Docker and CI use uv 0.14.0, with a digest pin in Docker.
 
 `just check` starts with uv's native lock check. After intentionally changing
 dependencies, refresh the shared lock explicitly and review the diff:
@@ -198,7 +198,7 @@ UID/GID `10001:10001`, and starts exactly one ASGI worker. The separate
 benchmark Dockerfile retains its
 required frontend/test tooling and generated topology fixture through
 `benchmarks/browser.Dockerfile.dockerignore`. The root `.dockerignore` excludes
-everything as a fallback. Both Docker builds use pnpm `12.18.0` and copy
+everything as a fallback. Both Docker builds use pnpm `12.30.1` and copy
 `frontend/pnpm-workspace.yaml` before installing from the frozen lockfile.
 The benchmark image also copies the production build's pinned Node.js 24
 binary so the browser image's bundled Node version cannot change it.

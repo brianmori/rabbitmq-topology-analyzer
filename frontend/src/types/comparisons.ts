@@ -3,6 +3,7 @@ import type {
   QueueLimitSetting, QuorumDomainAssignment, QuorumQueueRow, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind,
 } from "./topology";
 import type { PermissionOperationComparison } from "./permissionOperations";
+import type { PublicationChangeRow, PublicationComparison, PublicationIssueRow } from "./publication";
 
 export interface ComparisonExpectation {
   originVhost: string;
@@ -27,7 +28,8 @@ export interface ComparisonQuorumRequest {
 
 export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
   | "regular_policies" | "operator_policies" | "bindings" | "policy_selections" | "effective_queue_settings"
-  | "vhost_capacity" | "quorum_placement" | "quorum_domains" | "quorum_scenario" | "principals";
+  | "vhost_capacity" | "quorum_placement" | "quorum_domains" | "quorum_scenario" | "principals"
+  | "publication_queues" | "publication_before_issues" | "publication_after_issues";
 
 export type EffectiveQueueSetting = "message_ttl_ms" | "queue_expiry_ms" | "max_length"
   | "max_length_bytes" | "overflow" | "stream_max_age_ms" | "stream_max_length_bytes" | "dead_letter_exchange";
@@ -71,6 +73,7 @@ export interface CaptureComparison {
   routing: { before: ComparisonRoutingOutcome; after: ComparisonRoutingOutcome } | null;
   policyCheck: { before: ComparisonPolicyOutcome; after: ComparisonPolicyOutcome } | null;
   permissionOperation: PermissionOperationComparison | null;
+  publicationReachability: PublicationComparison | null;
   permissionEvidence: { ordinary: ComparisonSideGaps; topic: ComparisonSideGaps; users: ComparisonSideGaps };
 }
 
@@ -275,6 +278,8 @@ export type ComparisonRow =
   | QuorumPlacementRow
   | QuorumDomainRow
   | QuorumScenarioRow
+  | PublicationChangeRow
+  | PublicationIssueRow
   | PrincipalComparisonRow;
 
 export interface ComparisonPage {

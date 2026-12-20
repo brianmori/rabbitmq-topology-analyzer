@@ -14,7 +14,6 @@ import {
 } from "./api/topology";
 import { CaptureManager } from "./components/CaptureManager";
 import { CompareCaptures } from "./components/CompareCaptures";
-import { PrincipalPermissionsReport } from "./components/PrincipalPermissionsReport";
 import { TopologyExplorer } from "./components/TopologyExplorer";
 import { TopologyExportButton } from "./components/TopologyExportButton";
 import { clearSccRecovery, readStoredSccRecovery } from "./operations/scc";
@@ -966,6 +965,14 @@ function App() {
             onActiveRunChange={setOperationActive}
             onSnapshotUnavailable={handleSnapshotUnavailable}
             isWorkspaceCurrent={isWorkspaceCurrent}
+            principalReport={principalReportSnapshot && principalReportOpen ? {
+              isWorkspaceCurrent,
+              onClose: () => setPrincipalReportOpen(false),
+              onRefreshCapture: () => {
+                setPrincipalReportOpen(false);
+                void handleTopologyRetry();
+              },
+            } : undefined}
           />
         )}
       </div>
@@ -982,18 +989,6 @@ function App() {
       )}
       {access.capabilities.manageUploads && comparisonOpen && (
         <CompareCaptures onClose={() => setComparisonOpen(false)} />
-      )}
-      {principalReportSnapshot && principalReportOpen && (
-        <PrincipalPermissionsReport
-          key={topologyKey}
-          snapshot={principalReportSnapshot}
-          isWorkspaceCurrent={isWorkspaceCurrent}
-          onClose={() => setPrincipalReportOpen(false)}
-          onRefreshCapture={() => {
-            setPrincipalReportOpen(false);
-            void handleTopologyRetry();
-          }}
-        />
       )}
     </>
   );

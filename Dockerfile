@@ -1,7 +1,7 @@
-FROM node:24.18.0-bookworm-slim@sha256:6f7b03f7c2c8e2e784dcf9295400527b9b1270fd37b7e9a7285cf83b6951452d AS frontend-builder
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend-builder
 
 WORKDIR /workspace/frontend
-RUN corepack enable && corepack prepare pnpm@12.18.0 --activate
+RUN corepack enable && corepack prepare pnpm@12.30.1 --activate
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY frontend/index.html frontend/tsconfig.app.json frontend/vite.config.ts ./
@@ -10,9 +10,9 @@ COPY frontend/public/favicon.svg frontend/public/icons.svg public/
 # Compile only the shipped application; repository CI also checks test tooling.
 RUN pnpm exec tsc -p tsconfig.app.json && pnpm exec vite build
 
-FROM ghcr.io/astral-sh/uv:0.13.1@sha256:4a1f3666816dafadd20ceb71eac9a7d56d7ef30279f7d64048519ab901ada336 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS backend-builder
+FROM python:3.14.11-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85 AS backend-builder
 
 COPY --from=uv /uv /bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
@@ -30,7 +30,7 @@ RUN mkdir -p static/definitions \
     && uv pip install --python /opt/venv/bin/python --no-deps /wheels/rabbitmq_topology_analyzer_backend-*.whl \
     && uv pip check --python /opt/venv/bin/python
 
-FROM python:3.14.10-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b
+FROM python:3.14.11-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85
 
 ARG VERSION=0.4.0
 ARG REVISION=unknown

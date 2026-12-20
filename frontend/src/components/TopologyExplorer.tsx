@@ -77,6 +77,7 @@ import { DirectReferences } from "./DirectReferences";
 import { CycleResults } from "./CycleResults";
 import { ExplorerSidebar, GraphLegend } from "./ExplorerSidebar";
 import type { ResourceVisibility } from "./ResourceNavigation";
+import { PrincipalPermissionsReport } from "./PrincipalPermissionsReport";
 import { DeadLetterCoveragePanel } from "./DeadLetterCoveragePanel";
 import { DeclarationCompatibility } from "./DeclarationCompatibility";
 import { PolicyInventory } from "./PolicyInventory";
@@ -198,6 +199,7 @@ interface TopologyExplorerProps {
   onActiveRunChange?: (active: boolean) => void;
   onSnapshotUnavailable?: (reason: "missing" | "changed") => void;
   isWorkspaceCurrent?: () => boolean;
+  principalReport?: { onClose: () => void; onRefreshCapture: () => void; isWorkspaceCurrent: () => boolean };
 }
 
 interface CyclePageResult {
@@ -213,6 +215,7 @@ export function TopologyExplorer({
   onActiveRunChange,
   onSnapshotUnavailable,
   isWorkspaceCurrent,
+  principalReport,
 }: TopologyExplorerProps) {
   const vhosts = useMemo(() => topologyVhosts(topology), [topology]);
   const [selectedVhosts, setSelectedVhosts] = useState<ReadonlySet<string>>(() => new Set(vhosts));
@@ -2097,6 +2100,8 @@ export function TopologyExplorer({
       >
         {currentCycleDetailStatusText}
       </p>
+      {principalReport && <PrincipalPermissionsReport snapshot={topology} {...principalReport}
+        navigation={{ resourceVisibility, onNavigateResource: navigateToGraphResource }} />}
     </>
   );
 }

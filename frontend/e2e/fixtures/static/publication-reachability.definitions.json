@@ -1,0 +1,19 @@
+{
+  "rabbitmq_version": "4.2.3",
+  "global_parameters": [{"name": "internal_cluster_id", "value": "publication-reachability-fixture"}],
+  "vhosts": [{"name": "/events"}],
+  "users": [{"name": "svc/publication +", "tags": [], "password_hash": "fixture-publication-hash",
+    "hashing_algorithm": "rabbit_password_hashing_sha256"}],
+  "permissions": [{"user": "svc/publication +", "vhost": "/events", "configure": "^$", "write": "^events$", "read": "^$"}],
+  "topic_permissions": [],
+  "exchanges": [{"name": "events", "vhost": "/events", "type": "direct", "internal": false,
+    "durable": true, "auto_delete": false, "arguments": {}}],
+  "queues": [
+    {"name": "A", "vhost": "/events", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}},
+    {"name": "B", "vhost": "/events", "durable": true, "auto_delete": false, "arguments": {"x-queue-type": "classic"}}
+  ],
+  "bindings": [{"source": "events", "vhost": "/events", "destination": "A", "destination_type": "queue",
+    "routing_key": "orders", "arguments": {}}],
+  "parameters": [],
+  "policies": []
+}

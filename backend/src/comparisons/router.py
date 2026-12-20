@@ -54,7 +54,7 @@ from jobs.immediate import (
 from jobs.indexed_rows import read_indexed_rows
 from jobs.models import SchedulerShuttingDownError
 from jobs.runtime import get_job_scheduler
-from topology.permission_operation_schemas import PermissionExample
+from topology.permission_operation_schemas import PermissionExample, PublishExample
 
 if TYPE_CHECKING:
     from jobs.scheduler import JobScheduler
@@ -197,6 +197,7 @@ class _ComparisonChecks:
     policy: PolicyCheckInput | None
     quorum: QuorumComparisonInput | None
     permission: PermissionExample | None
+    publication: PublishExample | None
 
 
 async def _comparison_checks(
@@ -204,6 +205,7 @@ async def _comparison_checks(
     policy_check: Annotated[str | None, Form()] = None,
     quorum_resilience: Annotated[str | None, Form()] = None,
     permission_operation: Annotated[str | None, Form()] = None,
+    publication_reachability: Annotated[str | None, Form()] = None,
 ) -> _ComparisonChecks:
     try:
         expectation = (
@@ -235,7 +237,15 @@ async def _comparison_checks(
         )
     except ValidationError:
         raise HTTPException(422, "comparison_permission_operation_invalid") from None
-    return _ComparisonChecks(expectation, policy, quorum, permission)
+    try:
+        publication = (
+            PublishExample.model_validate_json(publication_reachability)
+            if publication_reachability is not None
+            else None
+        )
+    except ValidationError:
+        raise HTTPException(422, "comparison_publication_invalid") from None
+    return _ComparisonChecks(expectation, policy, quorum, permission, publication)
 
 
 @upload_router.post("/capture-comparisons", status_code=201, response_model=ComparisonResponse)
@@ -272,6 +282,7 @@ async def submit_comparison(
                     policy_check=checks.policy,
                     quorum_resilience=checks.quorum,
                     permission_example=checks.permission,
+                    publication_example=checks.publication,
                     output=repository.prepare(report_id),
                 ),
                 request,

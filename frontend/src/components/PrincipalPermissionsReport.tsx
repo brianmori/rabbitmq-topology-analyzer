@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
-  ApiError, fetchPermissionExplanation, fetchPrincipalExposure, fetchPrincipalPermissionDetail, fetchPrincipalPermissions,
+  ApiError, fetchPermissionExplanation, fetchPrincipalExposure, fetchPrincipalPermissionDetail, fetchPrincipalPermissions, fetchPublicationReachability,
   fetchVhostPermissionDetail, fetchVhostPermissions,
 } from "../api/topology";
 import type {
@@ -8,9 +8,11 @@ import type {
   PrincipalPermissionDetail, TopologyResponse,
 } from "../types/topology";
 import type { PermissionExample } from "../types/permissionOperations";
+import type { PublicationRequest } from "../types/publication";
 import { GrantCount, Pattern, PermissionChooser, PermissionPageControls } from "./PermissionsReportParts";
 import { PrincipalExposure } from "./PrincipalExposure";
 import { PrincipalPermissionExample } from "./PrincipalPermissionExample";
+import { PublicationEvidence, type PublicationNavigation } from "./PublicationEvidence";
 import { VhostPermissionsDetail } from "./VhostPermissionsDetail";
 
 interface ReportError {
@@ -83,6 +85,7 @@ function usePermissionsRead<Request, Data>(
     data: current && "data" in current ? current.data : undefined,
     error: current && "error" in current ? current.error : undefined,
     previous: read && "data" in read.result ? read.result.data : undefined,
+    previousRequest: read?.request,
     pending: request !== undefined && current === undefined,
   };
 }
@@ -189,10 +192,11 @@ interface ReportProps {
   isWorkspaceCurrent: () => boolean;
   onClose: () => void;
   onRefreshCapture: () => void;
+  navigation?: PublicationNavigation;
 }
 
 export function PrincipalPermissionsReport({
-  snapshot, isWorkspaceCurrent, onClose, onRefreshCapture,
+  snapshot, isWorkspaceCurrent, onClose, onRefreshCapture, navigation,
 }: ReportProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const principalSearch = useRef<HTMLInputElement>(null);
@@ -201,6 +205,7 @@ export function PrincipalPermissionsReport({
   const vhostPanel = useRef<HTMLElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const focusAfterSwitch = useRef<HTMLElement | null>(null);
+  const restoreOpener = useRef(true);
   const [reads] = useState(createReportReads);
   const [view, setView] = useState<"principal" | "vhost">("principal");
   const [vhostOpener, setVhostOpener] = useState<HTMLButtonElement>();
@@ -209,6 +214,7 @@ export function PrincipalPermissionsReport({
   const [principalSelection, setPrincipalSelection] = useState<PermissionGrantSelection>();
   const [exposureSelection, setExposureSelection] = useState<PrincipalExposureSelection>();
   const [permissionRequest, setPermissionRequest] = useState<PermissionExample>();
+  const [publicationRequest, setPublicationRequest] = useState<PublicationRequest>();
   const [vhostSelection, setVhostSelection] = useState<PermissionGrantSelection>();
 
   useEffect(() => {
@@ -219,7 +225,7 @@ export function PrincipalPermissionsReport({
     return () => {
       reads.abortActive();
       element?.close();
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+      if (restoreOpener.current && opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, [reads]);
 
@@ -237,11 +243,14 @@ export function PrincipalPermissionsReport({
   const explanation = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
     view === "principal" && permissionRequest?.principal === principalSelection?.name ? permissionRequest : undefined,
     fetchPermissionExplanation);
+  const selectedPublication = view === "principal" && publicationRequest?.example.principal === principalSelection?.name
+    ? publicationRequest : undefined;
+  const publication = usePermissionsRead(reads, snapshot, isWorkspaceCurrent, selectedPublication, fetchPublicationReachability);
   const vhostPage = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
     view === "vhost" ? vhostPageRequest : undefined, fetchVhostPermissions);
   const vhost = usePermissionsRead(reads, snapshot, isWorkspaceCurrent,
     view === "vhost" ? vhostSelection : undefined, fetchVhostPermissionDetail);
-  const captureError = [principalPage.error, principal.error, exposure.error, explanation.error, vhostPage.error, vhost.error]
+  const captureError = [principalPage.error, principal.error, exposure.error, explanation.error, publication.error, vhostPage.error, vhost.error]
     .find((error) => error?.captureUnavailable);
   const principalNames = principalPage.data ?? principalPage.previous;
   const principalDetail = principal.data ??
@@ -260,6 +269,7 @@ export function PrincipalPermissionsReport({
     focusAfterSwitch.current = focus;
     if (nextView === "vhost") setVhostOpener(undefined);
     setPermissionRequest(undefined);
+    setPublicationRequest(undefined);
     setView(nextView);
   }
 
@@ -268,6 +278,7 @@ export function PrincipalPermissionsReport({
     setPrincipalSelection({ name, permissionOffset: 0, topicPermissionOffset: 0 });
     setExposureSelection(undefined);
     setPermissionRequest(undefined);
+    setPublicationRequest(undefined);
   }
 
   function selectVhost(name: string) {
@@ -325,6 +336,7 @@ export function PrincipalPermissionsReport({
                 setPrincipalSelection(undefined);
                 setExposureSelection(undefined);
                 setPermissionRequest(undefined);
+                setPublicationRequest(undefined);
                 setPrincipalPageRequest(request);
               }}
               onSelect={selectPrincipal}>
@@ -345,7 +357,21 @@ export function PrincipalPermissionsReport({
                 <PrincipalDetail detail={principalDetail} pending={principal.pending}
                   example={view === "principal" && <PrincipalPermissionExample key={principalDetail.name}
                     principal={principalDetail.name} result={explanation.data} error={explanation.error?.message}
-                    pending={explanation.pending} onExplain={setPermissionRequest} />}
+                    pending={explanation.pending} publicationPending={publication.pending}
+                    onExplain={(example) => { setPublicationRequest(undefined); setPermissionRequest(example); }}
+                    onPublication={(example) => { setPermissionRequest(undefined); setPublicationRequest({ example, kind: "queues", offset: 0 }); }}
+                    publication={selectedPublication && <PublicationEvidence request={selectedPublication}
+                      result={publication.data} pending={publication.pending} error={publication.error?.message}
+                      previous={publication.previousRequest?.example === selectedPublication.example ? publication.previous : undefined}
+                      onPage={setPublicationRequest} navigation={navigation && {
+                        resourceVisibility: navigation.resourceVisibility,
+                        onNavigateResource: (id) => {
+                          restoreOpener.current = false;
+                          dialog.current?.close();
+                          onClose();
+                          navigation.onNavigateResource(id);
+                        },
+                      }} />} />}
                   onOrdinaryPage={(offset) => setPrincipalSelection({ ...principalSelection, permissionOffset: offset })}
                   onTopicPage={(offset) => setPrincipalSelection({ ...principalSelection, topicPermissionOffset: offset })}
                   exposure={<PrincipalExposure summary={principalDetail.exposure} kind={exposureSelection?.kind}

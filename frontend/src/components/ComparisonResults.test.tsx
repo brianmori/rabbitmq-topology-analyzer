@@ -10,6 +10,7 @@ import type {
 import { ComparisonResults } from "./ComparisonResults";
 import { ComparePermissionExplanation } from "./PermissionExplanation";
 import type { PermissionExplanation } from "../types/permissionOperations";
+import type { PublicationSummary } from "../types/publication";
 
 it("distinguishes an undetermined comparison from an unchanged permission outcome", () => {
   const before: PermissionExplanation = {
@@ -43,7 +44,8 @@ const row: PrincipalComparisonRow = {
   managementTags: { ...noGaps, beforeCount: 1, afterCount: 2, addedCount: 1, removedCount: 0 },
 };
 const result: CaptureComparison = {
-  comparisonId, expiresAt, clusterIdentity: "captured", routing: null, policyCheck: null, permissionOperation: null,
+  comparisonId, expiresAt, clusterIdentity: "captured", routing: null, policyCheck: null,
+  permissionOperation: null, publicationReachability: null,
   categories: [{ ...noGaps, category: "principals", count: 21, indeterminate: true }],
   permissionEvidence: { ordinary: noGaps, users: noGaps,
     topic: { beforeGaps: [], afterGaps: ["topic_permissions_not_captured"] } },
@@ -60,6 +62,35 @@ const ordinary: PrincipalComparisonPage = {
     }],
   }],
 };
+
+it("shows a publication loss alongside the surviving structural route and pages the SDK issues", async () => {
+  const before: PublicationSummary = {
+    origin: { vhost: "/", name: "events", kind: "exchange" },
+    permission: { operation: "basic.publish", status: "pass", applicability: "applicable", resources: [], checks: [], gaps: [] },
+    openBranch: false, reachableCount: 1, establishedCount: 1, conditionalCount: 0,
+  };
+  vi.spyOn(api, "fetchComparisonPage").mockImplementation(async (_, category, offset) => ({
+    comparisonId, expiresAt, category, offset, limit: 20, total: 1,
+    items: category === "publication_queues" ? [{
+      type: "publication_change", queue: { vhost: "/", name: "A", kind: "queue" }, change: "lost",
+      before: "reachable", after: "unreachable", beforeStructural: "established", afterStructural: "established",
+    }] : [{ type: "publication_issue", resource: before.origin, reason: "incomplete_binding" }],
+  }));
+  render(<ComparisonResults result={{ ...result, categories: [
+    { ...noGaps, count: 1, category: "publication_queues", indeterminate: false },
+    { ...noGaps, count: 1, category: "publication_after_issues", indeterminate: false },
+  ], publicationReachability: {
+    before, after: { ...before, reachableCount: 0, permission: { ...before.permission, status: "fail" } },
+    gainedCount: 0, lostCount: 1, undeterminedCount: 0,
+  } }} expectation={null} />);
+  expect(await screen.findByText("Reachability lost")).toBeVisible();
+  expect(screen.getByText("Unreachable · Established route")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /A · vhost/ })).not.toBeInTheDocument();
+  await userEvent.setup().selectOptions(screen.getByRole("combobox", { name: "Result category" }), "publication_after_issues");
+  expect(await screen.findByText(/lacks binding details/)).toBeVisible();
+  expect(screen.queryByText("Reachability lost")).not.toBeInTheDocument();
+  expect(screen.getByText("0 gained · 1 lost · 0 undetermined")).toBeVisible();
+});
 
 it("preserves quorum evidence states and ignores a stale placement page after changing categories", async () => {
   const queue = { name: "orders", vhost: "/ops" };

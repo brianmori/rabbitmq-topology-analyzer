@@ -697,6 +697,140 @@ test("compares queue policy with no selected capture and combines it with a rout
   await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
 });
 
+test("compares publication reachability after binding, grant, and evidence changes", async ({ page }) => {
+  const fixture = JSON.parse(await readFile(resolve(import.meta.dirname, "fixtures/static/publication-reachability.definitions.json"), "utf8"));
+  const expanded = structuredClone(fixture);
+  expanded.bindings.push({ ...fixture.bindings[0], destination: "B" });
+  const wide = structuredClone(expanded);
+  for (let index = 0; index < 19; index++) {
+    const name = `extra-${String(index).padStart(2, "0")}`;
+    wide.queues.push({ ...fixture.queues[0], name });
+    wide.bindings.push({ ...fixture.bindings[0], destination: name });
+  }
+  const denied = structuredClone(expanded);
+  denied.permissions[0].write = "^other$";
+  const omitted = { ...fixture, bindings: undefined };
+  const file = (value: object) => ({ name: "definitions.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(value)) });
+
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture", exact: true });
+  await capture.selectOption("static:routing-fanout");
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const viewportBefore = await viewport.evaluate((element) => element.style.transform);
+  const open = page.getByRole("button", { name: "Compare captures", exact: true });
+  await open.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  const beforeFile = dialog.getByLabel("Before definitions export");
+  const afterFile = dialog.getByLabel("After definitions export");
+  await beforeFile.setInputFiles(file(fixture));
+  await afterFile.setInputFiles(file(fixture));
+  await dialog.getByRole("checkbox", { name: "Compare an AMQP permission example" }).check();
+  await dialog.getByRole("textbox", { name: "RabbitMQ principal" }).fill("svc/publication +");
+  await dialog.getByLabel("Virtual host for permission example").fill("/events");
+  await dialog.getByRole("textbox", { name: /Exchange name for permission example/ }).fill("events");
+  const example = dialog.getByRole("group", { name: "AMQP permission example", exact: true });
+  await example.getByLabel("Effective key context").selectOption("concrete");
+  const key = example.getByRole("textbox", { name: "Effective key", exact: true });
+  await key.fill("orders");
+  const include = example.getByRole("checkbox", { name: "Compare publication reachability" });
+  await include.press("Space");
+  const run = dialog.getByRole("button", { name: "Run comparison" });
+  const edit = dialog.getByRole("button", { name: "Edit inputs" });
+  const result = dialog.getByRole("region", { name: "Comparison results" });
+  const summary = result.getByRole("region", { name: "Publication reachability comparison" });
+  const category = result.getByLabel("Result category");
+  const queue = (name: string) => result.getByRole("listitem").filter({ hasText: `${name} · vhost /events` });
+
+  await run.press("Enter");
+  await expect(summary.getByText("0 gained · 0 lost · 0 undetermined")).toBeVisible();
+  await expect(queue("A").getByText("Reachable · Established route", { exact: true })).toHaveCount(2);
+  await edit.press("Enter");
+  await expect(include).toBeChecked();
+  await expect(key).toHaveValue("orders");
+  await afterFile.setInputFiles(file(wide));
+  await run.press("Enter");
+  await expect(queue("B").getByText("Reachability gained", { exact: true })).toBeVisible();
+  await expect(summary.getByText("20 gained · 0 lost · 0 undetermined")).toBeVisible();
+  const next = result.getByRole("button", { name: "Next", exact: true });
+  await next.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(result.getByRole("status")).toHaveText("Row 21 of 21");
+  await expect(queue("extra-18").getByText("Reachability gained", { exact: true })).toBeVisible();
+
+  await edit.press("Enter");
+  await beforeFile.setInputFiles(file(wide));
+  await afterFile.setInputFiles(file(fixture));
+  await run.press("Enter");
+  await expect(queue("B").getByText("Reachability lost", { exact: true })).toBeVisible();
+  await expect(summary.getByText("0 gained · 20 lost · 0 undetermined")).toBeVisible();
+
+  await edit.press("Enter");
+  await beforeFile.setInputFiles(file(omitted));
+  await afterFile.setInputFiles(file(expanded));
+  await run.press("Enter");
+  await expect(queue("B").getByText("Change undetermined", { exact: true })).toBeVisible();
+  await expect(summary.getByText("0 gained · 0 lost · 2 undetermined")).toBeVisible();
+  await category.selectOption("publication_before_issues");
+  await expect(result.getByText("The bindings section was not captured.", { exact: true })).toBeVisible();
+  await category.selectOption("publication_after_issues");
+  await expect(result.getByRole("status")).toHaveText("No routing issues reported.");
+
+  await edit.press("Enter");
+  await beforeFile.setInputFiles(file(expanded));
+  await afterFile.setInputFiles(file(denied));
+  await run.press("Enter");
+  await expect(queue("B").getByText("Unreachable · Established route", { exact: true })).toBeVisible();
+  await expect(summary.getByRole("region", { name: "After publication evidence" }).getByText("Fail", { exact: true })).toBeVisible();
+  await expect(queue("B").getByRole("button")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(capture).toHaveValue("static:routing-fanout");
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(viewportBefore);
+});
+
+test("reads publication routing gaps and an observed-only origin through FastAPI", async ({ page }) => {
+  const fixture = JSON.parse(await readFile(resolve(import.meta.dirname, "fixtures/static/publication-reachability.definitions.json"), "utf8"));
+  const file = (value: object) => ({ name: "capture.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(value)) });
+  await page.route("**/api/analyses", (route) => route.fulfill({ json: { static: [], session: [] } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
+  await page.getByRole("button", { name: "Compare captures", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  await dialog.getByLabel("Before definitions export").setInputFiles(file(fixture));
+  const after = dialog.getByLabel("After definitions export");
+  await after.setInputFiles(file({ ...fixture, permissions: undefined }));
+  await dialog.getByRole("group", { name: "After", exact: true }).getByText("Optional observations and hosts").press("Enter");
+  await dialog.getByLabel("After queue observations").setInputFiles(file([]));
+  const exchanges = dialog.getByLabel("After exchange observations");
+  await exchanges.setInputFiles(file([{ ...fixture.exchanges[0], type: "fanout", policy: null }]));
+  await dialog.getByRole("checkbox", { name: "Compare an AMQP permission example" }).check();
+  await dialog.getByRole("textbox", { name: "RabbitMQ principal" }).fill("svc/publication +");
+  await dialog.getByLabel("Virtual host for permission example").fill("/events");
+  const exchange = dialog.getByRole("textbox", { name: /Exchange name for permission example/ });
+  await exchange.fill("events");
+  await dialog.getByLabel("Effective key context").selectOption("concrete");
+  await dialog.getByRole("textbox", { name: "Effective key", exact: true }).fill("orders");
+  await dialog.getByRole("checkbox", { name: "Compare publication reachability" }).check();
+  const run = dialog.getByRole("button", { name: "Run comparison" });
+  await run.press("Enter");
+  const result = dialog.getByRole("region", { name: "Comparison results" });
+  const afterSummary = result.getByRole("region", { name: "After publication evidence" });
+  await expect(afterSummary.getByText("Ordinary permissions were not captured.").first()).toBeVisible();
+  await result.getByLabel("Result category").selectOption("publication_after_issues");
+  await expect(result.getByText("The capture contains conflicting exchange types.", { exact: true })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Edit inputs" }).press("Enter");
+  await after.setInputFiles(file({ ...fixture, bindings: [], exchanges: [],
+    permissions: [{ ...fixture.permissions[0], write: ".*" }] }));
+  await exchanges.setInputFiles(file([{ ...fixture.exchanges[0], name: "observed-only", policy: null }]));
+  await exchange.fill("observed-only");
+  await run.press("Enter");
+  await expect(afterSummary.getByText("Publication exchange observed-only · vhost /events", { exact: true })).toBeVisible();
+  await expect(afterSummary.getByText("Applicable", { exact: true })).toBeVisible();
+  await expect(afterSummary.getByRole("button", { name: /observed-only/ })).toHaveCount(0);
+});
+
 test("compares one AMQP permission example with explicit and missing topic evidence", async ({ page }) => {
   const text = await readFile(resolve(import.meta.dirname, "fixtures/static/permission-example.definitions.json"), "utf8");
   const before = JSON.parse(text);

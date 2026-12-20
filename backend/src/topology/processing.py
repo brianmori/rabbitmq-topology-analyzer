@@ -13,6 +13,7 @@ from topology.schemas import (
     PrincipalExposureRequest,
     PrincipalPermissionDetailRequest,
     PrincipalPermissionsRequest,
+    PublicationReachabilityRequest,
     QueueLimitsQuery,
     TopologyDirectReferencesQuery,
     TopologyFindingsQuery,
@@ -35,6 +36,7 @@ from topology.sdk_bridge import (
     serialize_principal_exposure,
     serialize_principal_permission_detail,
     serialize_principal_permissions,
+    serialize_publication_reachability,
     serialize_queue_limits,
     serialize_topology_direct_references,
     serialize_topology_findings,
@@ -59,6 +61,7 @@ type PermissionsReadQuery = (
     | PrincipalPermissionDetailRequest
     | PrincipalExposureRequest
     | PermissionExplanationRequest
+    | PublicationReachabilityRequest
     | VhostPermissionsRequest
     | VhostPermissionDetailRequest
 )
@@ -86,6 +89,7 @@ _PROCESS_NAMES = {
     PrincipalPermissionDetailRequest: "analysis-principal-permission-detail",
     PrincipalExposureRequest: "analysis-principal-exposure",
     PermissionExplanationRequest: "analysis-permission-explanation",
+    PublicationReachabilityRequest: "analysis-publication-reachability",
     VhostPermissionsRequest: "analysis-vhost-permissions",
     VhostPermissionDetailRequest: "analysis-vhost-permission-detail",
 }
@@ -130,19 +134,23 @@ def _project_permissions_read(
     capture_hash_fingerprints: CaptureHashFingerprints,
 ) -> CamelModel:
     """Select the allowlisted projection for a Users and permissions read."""
+    result: CamelModel
     match query:
         case PrincipalPermissionsRequest():
-            return serialize_principal_permissions(topology, query)
+            result = serialize_principal_permissions(topology, query)
         case PrincipalExposureRequest():
-            return serialize_principal_exposure(topology, query)
+            result = serialize_principal_exposure(topology, query)
         case PrincipalPermissionDetailRequest():
-            return serialize_principal_permission_detail(topology, query)
+            result = serialize_principal_permission_detail(topology, query)
         case PermissionExplanationRequest():
-            return serialize_permission_explanation(topology, query, capture_hash_fingerprints)
+            result = serialize_permission_explanation(topology, query, capture_hash_fingerprints)
+        case PublicationReachabilityRequest():
+            result = serialize_publication_reachability(topology, query, capture_hash_fingerprints)
         case VhostPermissionsRequest():
-            return serialize_vhost_permissions(topology, query)
+            result = serialize_vhost_permissions(topology, query)
         case VhostPermissionDetailRequest():
-            return serialize_vhost_permission_detail(topology, query)
+            result = serialize_vhost_permission_detail(topology, query)
+    return result
 
 
 def _read_child(request: _TopologyReadRequest, connection: Connection) -> None:

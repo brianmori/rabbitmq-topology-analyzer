@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Check which initial queues a captured principal can reach with one publish
+  example. Compare reachable queues and inspect routing evidence in private reports.
 - Explain offline AMQP publish, consume, and queue bind permissions for a
   captured principal, and compare one example across two private uploads.
 - Compare captured quorum placement and one optional shared broker and domain
@@ -39,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   coverage retains known exchanges and destinations when routing keys
   conflict. Queue limits can use observed quorum TTL and expiry when
   definitions omit queue arguments.
+
+### Security
+
+- Update the Python runtime image to 3.14.11, the Node.js build image to
+  24.24.0, Authlib to 1.9.12, and CI's Helm to 4.3.3.
 
 ## [0.4.0] - 2026-12-07
 

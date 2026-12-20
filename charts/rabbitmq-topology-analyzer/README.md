@@ -3,7 +3,7 @@
 This chart installs the combined frontend/API image as one Deployment and one
 ClusterIP Service. Ingress and a read-only static-capture PVC are optional.
 It creates no Secrets, identity provider, RabbitMQ server, or persistent
-application state. Helm 4.3.1 is the version verified in this repository.
+application state. Helm 4.3.3 is the version used for chart checks in this repository.
 
 ## Install
 

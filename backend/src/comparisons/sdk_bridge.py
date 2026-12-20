@@ -21,6 +21,7 @@ from rabbitmq_management_sdk.topology import (
 )
 
 from comparisons.permission_rows import project_permission_rows
+from comparisons.publication_rows import project_publication_report
 from comparisons.quorum_rows import quorum_domain_row, quorum_placement_row, quorum_scenario_row
 from comparisons.schemas import (
     BindingRow,
@@ -79,7 +80,7 @@ if TYPE_CHECKING:
     from core.capture_text import CaptureDisplay
     from definitions.staging import StagedCapture
     from jobs.results import ResultWriteSpec
-    from topology.permission_operation_schemas import PermissionExample
+    from topology.permission_operation_schemas import PermissionExample, PublishExample
     from topology.schemas import QueueLimitSetting
 
 
@@ -142,6 +143,7 @@ class ComparisonRequest:
     policy_check: PolicyCheckInput | None
     quorum_resilience: QuorumComparisonInput | None
     permission_example: PermissionExample | None
+    publication_example: PublishExample | None
     output: ResultWriteSpec
 
 
@@ -412,6 +414,7 @@ def _encode(
     capacity = comparison.vhost_capacity
     display = capture_display_policy(captured_password_hashes)
     permissions = project_permission_rows(comparison, display=display)
+    publication = project_publication_report(comparison.publication_reachability, display)
     groups = (
         _declaration_group(ComparisonCategory.VHOSTS, comparison.vhosts),
         _declaration_group(ComparisonCategory.QUEUES, comparison.queues),
@@ -456,6 +459,7 @@ def _encode(
             _vhost_capacity_rows(capacity, display),
         ),
         *_quorum_groups(comparison.quorum_resilience, display),
+        *(publication.groups if publication is not None else ()),
     )
     routing = None
     if comparison.routing_contracts:
@@ -491,6 +495,7 @@ def _encode(
         routing=routing,
         policy_check=policy_check,
         permission_operation=permission_operation,
+        publication_reachability=publication.summary if publication is not None else None,
         permission_evidence=permissions.evidence,
         principal_detail_count=permissions.detail_count,
     )
@@ -528,6 +533,11 @@ def compare_capture_child(request: ComparisonRequest, connection: Connection) ->
                 permission_operations=(
                     build_permission_batch(request.permission_example)
                     if request.permission_example is not None
+                    else None
+                ),
+                publication_reachability=(
+                    build_permission_batch(request.publication_example)
+                    if request.publication_example is not None
                     else None
                 ),
             )

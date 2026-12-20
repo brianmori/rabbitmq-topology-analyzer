@@ -36,6 +36,11 @@
       "clusters": [{"definitionsPath": "permission-example.definitions.json"}]
     },
     {
+      "analysisId": "publication-reachability",
+      "label": "Publication reachability",
+      "clusters": [{"definitionsPath": "publication-reachability.definitions.json"}]
+    },
+    {
       "analysisId": "routing-policy",
       "label": "Routing with missing policy evidence",
       "clusters": [{"definitionsPath": "routing-policy.definitions.json"}]

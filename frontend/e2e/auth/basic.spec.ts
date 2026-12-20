@@ -189,6 +189,68 @@ test("a Basic viewer inspects policy shadowing and catch-all coverage on a share
   }
 });
 
+test("a Basic viewer checks publication reachability and reveals an exact hidden destination", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await page.getByRole("combobox", { name: "Capture", exact: true }).selectOption("static:publication-reachability");
+    const queueA = page.getByRole("button", { name: "Inspect queue A, vhost /events", exact: true });
+    await expect(queueA).toBeVisible();
+    const queues = page.getByRole("group", { name: "Resource visibility" }).getByRole("checkbox", { name: "Queues" });
+    await queues.uncheck();
+    await expect(queueA).toHaveCount(0);
+    await expect(page.locator(".topology-canvas")).toHaveAttribute("data-layout-state", "ready");
+    const viewport = page.locator(".react-flow__viewport");
+    const originalTransform = await viewport.evaluate((element) => element.style.transform);
+
+    const open = page.getByRole("button", { name: "Users and permissions", exact: true });
+    await open.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Users and permissions" });
+    await dialog.getByRole("button", { name: "svc/publication +", exact: true }).press("Enter");
+    await dialog.getByText("Explain AMQP permissions", { exact: true }).press("Enter");
+    await dialog.getByLabel("Virtual host for permission example").fill("/events");
+    const exchange = dialog.getByRole("textbox", { name: /Exchange name for permission example/ });
+    await exchange.fill("events");
+    const action = dialog.getByRole("button", { name: "Check publication reachability" });
+    const result = dialog.getByRole("region", { name: "Publication reachability" });
+    await action.press("Enter");
+    await expect(result.getByText("Undetermined · Conditional route")).toBeVisible();
+    await result.getByRole("combobox", { name: "Publication evidence" }).selectOption("issues");
+    await expect(result.getByText(/routing key was unspecified/)).toBeVisible();
+    await dialog.getByLabel("Effective key context").selectOption("concrete");
+    const key = dialog.getByRole("textbox", { name: "Effective key", exact: true });
+    await expect(key).toHaveValue("");
+    await action.press("Enter");
+    await expect(result.getByText("Unreachable · No structural destination reported", { exact: true })).toHaveCount(2);
+    await exchange.clear();
+    await key.fill("A");
+    await action.press("Enter");
+    await expect(result.getByText(/Publication exchange.*unnamed default exchange/)).toBeVisible();
+    await expect(result.getByText("Unreachable · Established route", { exact: true })).toBeVisible();
+    await exchange.fill("events");
+    await key.fill("orders");
+    const request = page.waitForRequest((entry) => new URL(entry.url()).pathname === "/api/topology/principals/publication-reachability");
+    await action.press("Enter");
+    const sent = await request;
+    expect(new URL(sent.url()).search).toBe("");
+    expect(sent.postDataJSON().example).toEqual({ principal: "svc/publication +", vhost: "/events",
+      operation: "basic.publish", exchange: "events", routingKey: "orders" });
+    await expect(result.getByText("Reachable · Established route", { exact: true })).toBeVisible();
+    await expect(result.getByText("Unreachable · No structural destination reported", { exact: true })).toBeVisible();
+    await expect(result.getByText(/cannot prove delivery or consumer access/)).toBeVisible();
+    await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
+    expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain("svc/publication +");
+
+    await result.getByRole("button", { name: "Reveal A · vhost /events", exact: true }).press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(queueA).toBeVisible();
+    await expect(page.getByRole("region", { name: "Resource details" }).getByText("A", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 test("a Basic viewer explains captured AMQP permissions without changing the graph", async ({ browser }) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {

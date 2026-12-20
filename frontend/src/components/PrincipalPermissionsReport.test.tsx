@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import * as api from "../api/topology";
 import { topologyFixture } from "../test/api-fixtures";
 import type { PermissionExplanationResponse } from "../types/permissionOperations";
+import type { PublicationResponse } from "../types/publication";
 import type {
   PermissionExposureItem, PrincipalExposureEvidence, PrincipalPermissionDetail,
 } from "../types/topology";
@@ -35,6 +36,39 @@ const topicField: PermissionExposureItem = {
     read: { text: ".*", isWildcard: true },
   },
 };
+
+it("keeps publication paging local to the submitted example and discards a late page after edits", async () => {
+  const queue = { name: "A", vhost: "/", kind: "queue" } as const;
+  const response: PublicationResponse = {
+    snapshotRevision,
+    publication: {
+      origin: { vhost: "/", name: "", kind: "exchange" },
+      permission: { operation: "basic.publish", status: "pass", applicability: "applicable", resources: [], checks: [], gaps: [] },
+      openBranch: true, reachableCount: 0, establishedCount: 0, conditionalCount: 1,
+    },
+    page: { kind: "queues", offset: 0, limit: 20, total: 21, items: [
+      { type: "publication_queue", queue, status: "undetermined", structural: "conditional", nodeId: null },
+    ] },
+  };
+  let finish!: (value: PublicationResponse) => void;
+  const read = vi.spyOn(api, "fetchPublicationReachability").mockResolvedValueOnce(response)
+    .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  const { user, report } = openReport();
+  await user.click(await report.findByRole("button", { name: "svc/first" }));
+  await user.click(await report.findByText("Explain AMQP permissions"));
+  await user.click(report.getByRole("button", { name: "Check publication reachability" }));
+  const publication = within(await report.findByRole("region", { name: "Publication reachability" }));
+  expect(await publication.findByText("Undetermined · Conditional route")).toBeVisible();
+  expect(publication.getByText(/More destinations may be possible/)).toBeVisible();
+  await user.click(publication.getByRole("button", { name: "Next" }));
+  const [submitted, next] = read.mock.calls;
+  expect(next?.[1].example).toBe(submitted?.[1].example);
+  expect(next?.[1].offset).toBeGreaterThan(0);
+  await user.selectOptions(report.getByRole("combobox", { name: "AMQP command" }), "queue.bind");
+  expect(report.queryByRole("button", { name: "Check publication reachability" })).not.toBeInTheDocument();
+  await act(async () => finish({ ...response, page: { ...response.page, offset: 20 } }));
+  expect(report.queryByRole("region", { name: "Publication reachability" })).not.toBeInTheDocument();
+});
 
 function openReport() {
   const list = vi.spyOn(api, "fetchPrincipalPermissions").mockResolvedValue({

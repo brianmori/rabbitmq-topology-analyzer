@@ -115,6 +115,7 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
   const [includeQuorum, setIncludeQuorum] = useState(false);
   const [includePermission, setIncludePermission] = useState(false);
   const [permissionDraft, setPermissionDraft] = useState(initialPermissionExample);
+  const [includePublication, setIncludePublication] = useState(false);
   const policyDraft = usePolicyCheckDraft();
   const [expectationKind, setExpectationKind] = useState<RoutingExpectation>("reaches_all");
   const [confirmSameCluster, setConfirmSameCluster] = useState(false);
@@ -188,13 +189,15 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
     } : null;
     const quorumResilience = includeQuorum ? readComparisonQuorum(form) : null;
     const example = includePermission ? permissionExample(String(form.get("permission-principal")), permissionDraft) : null;
+    const publication = includePublication && example?.operation === "basic.publish" ? example : null;
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
     setResult(null);
     try {
       const report = await compareCaptures(before, after, {
-        confirmSameCluster, expectation, policyCheck, quorumResilience, permissionExample: example,
+        confirmSameCluster, expectation, policyCheck, quorumResilience,
+        permissionExample: publication ? null : example, publicationExample: publication,
       }, controller.signal);
       if (!controller.signal.aborted) {
         setEditingInputs(false);
@@ -321,6 +324,10 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
           <legend>AMQP permission example</legend>
           <label>RabbitMQ principal<input name="permission-principal" required maxLength={4096} /></label>
           <PermissionExampleFields draft={permissionDraft} onChange={setPermissionDraft} />
+          {permissionDraft.operation === "basic.publish" && <label className="comparison-check">
+            <input type="checkbox" checked={includePublication} onChange={(event) => setIncludePublication(event.target.checked)} />
+            Compare publication reachability
+          </label>}
         </fieldset>
       </fieldset>
       <div className="comparison-actions">
