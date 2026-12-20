@@ -1,5 +1,18 @@
 import { useState, type ReactNode, type RefObject } from "react";
-import type { PermissionNamesSelection, PermissionPage, PermissionPattern } from "../types/topology";
+import type { ConfiguredVhostCap, PermissionNamesSelection, PermissionPage, PermissionPattern } from "../types/topology";
+
+const capStatus: Record<ConfiguredVhostCap["status"], string> = {
+  capped: "Capped",
+  blocked: "Blocked",
+  unlimited: "Unlimited",
+  cleared: "Cleared",
+  unset: "Unset",
+  unavailable: "Unavailable",
+};
+
+export function ConfiguredVhostCapValue({ cap: { status, value } }: { cap: ConfiguredVhostCap }) {
+  return value === null ? capStatus[status] : `${capStatus[status]} (${value})`;
+}
 
 export function GrantCount({ count }: { count: number | null }) {
   if (count === null) return "Not captured";

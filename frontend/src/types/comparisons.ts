@@ -1,4 +1,6 @@
-import type { QueueLimitSetting, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind } from "./topology";
+import type {
+  ConfiguredVhostCap, QueueLimitSetting, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind,
+} from "./topology";
 
 export interface ComparisonExpectation {
   originVhost: string;
@@ -10,7 +12,7 @@ export interface ComparisonExpectation {
 
 export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
   | "regular_policies" | "operator_policies" | "bindings" | "policy_selections" | "effective_queue_settings"
-  | "principals";
+  | "vhost_capacity" | "principals";
 
 export type EffectiveQueueSetting = "message_ttl_ms" | "queue_expiry_ms" | "max_length"
   | "max_length_bytes" | "overflow" | "stream_max_age_ms" | "stream_max_length_bytes" | "dead_letter_exchange";
@@ -133,6 +135,25 @@ export interface PrincipalComparisonPage {
   items: ReadonlyArray<PrincipalDetailRow>;
 }
 
+export type VhostCapacityField = "max_queues" | "max_connections" | "captured_queue_count";
+
+export interface VhostCapacitySide {
+  maxQueues: ConfiguredVhostCap;
+  maxConnections: ConfiguredVhostCap;
+  capturedQueueCount: string | null;
+  queueLimitMinusCapturedCount: string | null;
+}
+
+export interface VhostCapacityRow {
+  type: "vhost_capacity";
+  vhost: string | null;
+  before: VhostCapacitySide | null;
+  after: VhostCapacitySide | null;
+  changedFields: ReadonlyArray<VhostCapacityField>;
+  indeterminateFields: ReadonlyArray<VhostCapacityField>;
+  declarationChange: "added" | "removed" | null;
+}
+
 export type ComparisonRow =
   | {
     type: "declaration";
@@ -165,6 +186,7 @@ export type ComparisonRow =
     before: QueueLimitSetting;
     after: QueueLimitSetting;
   }
+  | VhostCapacityRow
   | PrincipalComparisonRow;
 
 export interface ComparisonPage {

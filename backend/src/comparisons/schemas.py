@@ -18,7 +18,7 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolve
 
 from core.query import StrictQuery
 from core.schemas import CamelModel
-from topology.schemas import QueueLimitSetting  # noqa: TC001 - Pydantic resolves at runtime.
+from topology.schemas import ConfiguredVhostCap, QueueLimitSetting  # noqa: TC001 - Pydantic resolves at runtime.
 
 
 class ComparisonCategory(StrEnum):
@@ -33,6 +33,7 @@ class ComparisonCategory(StrEnum):
     BINDINGS = "bindings"
     POLICY_SELECTIONS = "policy_selections"
     EFFECTIVE_QUEUE_SETTINGS = "effective_queue_settings"
+    VHOST_CAPACITY = "vhost_capacity"
     PRINCIPALS = "principals"
 
 
@@ -126,6 +127,30 @@ class QueueSettingRow(CamelModel):
     after: QueueLimitSetting[str]
 
 
+type VhostCapacityField = Literal["max_queues", "max_connections", "captured_queue_count"]
+
+
+class VhostCapacitySide(CamelModel):
+    """Captured caps, count, and SDK difference as lossless decimal text."""
+
+    max_queues: ConfiguredVhostCap
+    max_connections: ConfiguredVhostCap
+    captured_queue_count: str | None
+    queue_limit_minus_captured_count: str | None
+
+
+class VhostCapacityRow(CamelModel):
+    """One virtual host's independent changes and evidence gaps."""
+
+    type: Literal["vhost_capacity"] = "vhost_capacity"
+    vhost: str | None
+    before: VhostCapacitySide | None
+    after: VhostCapacitySide | None
+    changed_fields: tuple[VhostCapacityField, ...]
+    indeterminate_fields: tuple[VhostCapacityField, ...]
+    declaration_change: Literal["added", "removed"] | None
+
+
 class SideGaps(CamelModel):
     """Independent SDK evidence gaps for the two captures."""
 
@@ -174,7 +199,12 @@ class PrincipalComparisonRow(CamelModel):
 
 
 type ComparisonRow = (
-    DeclarationRow | BindingRow | PolicySelectionRow | QueueSettingRow | PrincipalComparisonRow
+    DeclarationRow
+    | BindingRow
+    | PolicySelectionRow
+    | QueueSettingRow
+    | VhostCapacityRow
+    | PrincipalComparisonRow
 )
 
 

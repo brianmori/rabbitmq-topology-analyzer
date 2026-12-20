@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
 import * as api from "../api/topology";
-import type { CaptureComparison, PrincipalComparisonPage, PrincipalComparisonRow } from "../types/comparisons";
+import type { CaptureComparison, PrincipalComparisonPage, PrincipalComparisonRow, VhostCapacityRow } from "../types/comparisons";
 import { ComparisonResults } from "./ComparisonResults";
 
 const noGaps = { beforeGaps: [], afterGaps: [] };
@@ -111,4 +111,32 @@ it("keeps other principals' grant conflicts in the comparison summary", async ()
   await user.selectOptions(detail.getByRole("combobox", { name: "Principal evidence" }), "ordinary");
   expect(await detail.findByText("No grant differences found.")).toBeVisible();
   expect(detail.queryByText(conflict)).not.toBeInTheDocument();
+});
+
+it("shows exact virtual host capacity values and presents edits alongside a gap", async () => {
+  const capacity: VhostCapacityRow = {
+    type: "vhost_capacity", vhost: "/billing", declarationChange: null,
+    before: { maxQueues: { status: "capped", value: "5" }, maxConnections: { status: "unlimited", value: "-1" },
+      capturedQueueCount: "2", queueLimitMinusCapturedCount: "3" },
+    after: { maxQueues: { status: "blocked", value: "0" }, maxConnections: { status: "capped", value: "9007199254740993" },
+      capturedQueueCount: null, queueLimitMinusCapturedCount: null },
+    changedFields: ["max_queues", "max_connections"], indeterminateFields: ["captured_queue_count"],
+  };
+  const read = vi.spyOn(api, "fetchComparisonPage").mockResolvedValue({
+    comparisonId, expiresAt, category: "vhost_capacity", offset: 0, limit: 20, total: 1, items: [capacity],
+  });
+  render(<ComparisonResults result={{ ...result, categories: [{ ...noGaps, category: "vhost_capacity",
+    count: 1, indeterminate: true, afterGaps: ["queues_not_captured"] }] }} expectation={null} />);
+  const user = userEvent.setup();
+  expect(await screen.findByText(/missing the queues section/)).toBeVisible();
+  await user.click(await screen.findByText("Virtual host /billing"));
+  const table = within(screen.getByRole("table", { name: "Virtual host /billing capacity" }));
+  expect(table.getByRole("cell", { name: "Capped (9007199254740993)" })).toBeVisible();
+  expect(table.getByRole("cell", { name: "Blocked (0)" })).toBeVisible();
+  expect(table.getByRole("cell", { name: "Unlimited (-1)" })).toBeVisible();
+  expect(table.getByRole("cell", { name: "+3" })).toBeVisible();
+  expect(table.getByRole("cell", { name: "Not captured" })).toBeVisible();
+  expect(screen.getByText("Confirmed changes · Maximum queues, Maximum connections")).toBeVisible();
+  expect(screen.getByText("Comparison unavailable · Captured queue count")).toBeVisible();
+  expect(read).toHaveBeenCalledWith(comparisonId, "vhost_capacity", 0, expect.any(AbortSignal));
 });

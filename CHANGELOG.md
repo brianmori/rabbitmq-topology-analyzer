@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compare virtual host queue and connection caps, captured queue counts, and
+  signed queue-cap differences in the private Compare captures report.
 - Compare captured ordinary grants, topic grants, and management tags in
   the private Compare captures report. Page principal changes and their
   evidence, including literal wildcard transitions, conflicting declarations,

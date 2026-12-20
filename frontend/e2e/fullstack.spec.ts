@@ -523,6 +523,81 @@ test("compares private principal grants, wildcard edits and cluster tags against
   await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
 });
 
+test("compares virtual host capacity with exact values, keyboard paging, and missing evidence", async ({ page }) => {
+  const fixture = JSON.parse(await readFile(resolve(import.meta.dirname, "fixtures/static/queue-limits.definitions.json"), "utf8"));
+  const otherVhosts = Array.from({ length: 20 }, (_, index) => `/z-${String(index).padStart(2, "0")}`);
+  const cap = (vhost: string, queues: number | string) => ({
+    vhost, component: "vhost-limits", name: "limits", value: { "max-queues": queues, "max-connections": -1 },
+  });
+  const before = {
+    ...fixture,
+    vhosts: ["/payments", ...otherVhosts].map((name) => ({ name })),
+    queues: fixture.queues.filter(({ vhost }: { vhost: string }) => vhost === "/payments"),
+    parameters: [cap("/payments", 5), ...otherVhosts.map((vhost) => cap(vhost, 0))],
+  };
+  const after = {
+    ...before,
+    parameters: [cap("/payments", 1), ...otherVhosts.map((vhost) => cap(vhost, "EXACT_CAP"))],
+  };
+  const file = (name: string, definitions: object) => ({
+    name, mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(definitions).replaceAll('"EXACT_CAP"', "9007199254740995")),
+  });
+
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture", exact: true });
+  await capture.selectOption("static:routing-fanout");
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const originalTransform = await viewport.evaluate((element) => element.style.transform);
+  const open = page.getByRole("button", { name: "Compare captures", exact: true });
+  await open.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  const result = dialog.getByRole("region", { name: "Comparison results" });
+  const category = result.getByLabel("Result category");
+  await dialog.getByLabel("Before definitions export").setInputFiles(file("before.json", before));
+  await dialog.getByLabel("After definitions export").setInputFiles(file("after.json", after));
+  await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
+  await category.selectOption("vhost_capacity");
+  await expect(result.getByText(/counts describe captured declarations, including streams/)).toBeVisible();
+  await expect(result.getByRole("status")).toHaveText("Rows 1–20 of 21");
+
+  const paymentsRow = result.getByRole("listitem").filter({ hasText: "Virtual host /payments" });
+  const payments = paymentsRow.locator("summary");
+  await payments.press("Enter");
+  await expect(payments).toBeFocused();
+  const evidence = result.getByRole("table", { name: "Virtual host /payments capacity" });
+  await expect(evidence.getByRole("cell", { name: "2", exact: true })).toHaveCount(2);
+  await expect(evidence.getByRole("cell", { name: "+3" })).toBeVisible();
+  await expect(evidence.getByRole("cell", { name: "−1" })).toBeVisible();
+  await expect(evidence.getByRole("cell", { name: "Unlimited (-1)" })).toHaveCount(2);
+
+  const next = result.getByRole("button", { name: "Next", exact: true });
+  await next.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(result.getByRole("status")).toHaveText("Row 21 of 21");
+  await result.locator("summary").filter({ hasText: "Virtual host /z-19" }).press("Enter");
+  const exact = result.getByRole("table", { name: "Virtual host /z-19 capacity" });
+  await expect(exact.getByRole("cell", { name: "Capped (9007199254740995)" })).toBeVisible();
+  await expect(exact.getByRole("cell", { name: "+9007199254740995" })).toBeVisible();
+  await expect(exact.getByRole("cell", { name: "Blocked (0)" })).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Edit inputs" }).press("Enter");
+  await dialog.getByLabel("After definitions export").setInputFiles(file("omitted.json", { ...after, queues: undefined }));
+  await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
+  await category.selectOption("vhost_capacity");
+  await expect(result.getByText(/After: The definitions export is missing the queues section/)).toBeVisible();
+  await payments.press("Enter");
+  await expect(evidence.getByRole("cell", { name: "Not captured" })).toBeVisible();
+  await expect(evidence.getByRole("cell", { name: "Capped (1)" })).toBeVisible();
+  await expect(paymentsRow.getByText("Confirmed changes · Maximum queues")).toBeVisible();
+  await expect(paymentsRow.getByText("Comparison unavailable · Captured queue count")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(capture).toHaveValue("static:routing-fanout");
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
+});
+
 test("pages effective queue settings with Before and After evidence", async ({ page }) => {
   const fixture = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"), "utf8");
   const before = JSON.parse(fixture);

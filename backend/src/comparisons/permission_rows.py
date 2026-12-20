@@ -1,6 +1,5 @@
 """Project the SDK's private permission comparison into bounded report rows."""
 
-import re
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import chain
@@ -22,10 +21,9 @@ from comparisons.schemas import (
     StoredPrincipalRow,
     TagMembershipRow,
 )
-from core.capture_text import is_sensitive_permission_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Iterator, Sequence
 
     from rabbitmq_management_sdk.topology import (
         CaptureComparison,
@@ -40,46 +38,12 @@ if TYPE_CHECKING:
     )
 
     from comparisons.schemas import GrantChangeKind, GrantSideStatus
+    from core.capture_text import CaptureDisplay
 
 
 type _Grant = VhostPermission | VhostTopicPermission
 type _GrantChange = PermissionChange[VhostPermission] | PermissionChange[VhostTopicPermission]
 type _ClassifiedGrant = tuple[GrantChangeKind, _GrantChange]
-type _DisplayText = Callable[[str | None], str | None]
-
-_REDACTED = re.compile(r"\[redacted(?: [1-9][0-9]*)?\]", re.IGNORECASE)
-_MAX_DISPLAY_LENGTH = 512
-
-
-def _display_policy(captured_password_hashes: frozenset[str]) -> _DisplayText:
-    """Omit known hashes without scanning every captured user for each display field."""
-    hash_lengths = {
-        len(value) for value in captured_password_hashes if 0 < len(value) <= _MAX_DISPLAY_LENGTH
-    }
-
-    def contains_captured_hash(text: str) -> bool:
-        return any(
-            text[start : start + length] in captured_password_hashes
-            for length in hash_lengths
-            if length <= len(text)
-            for start in range(len(text) - length + 1)
-        )
-
-    def display(text: str | None) -> str | None:
-        if text is None or text == "":
-            return text
-        if len(text) > _MAX_DISPLAY_LENGTH or not text.isprintable() or _REDACTED.fullmatch(text):
-            return None
-        normalized = text.replace(r"\/", "/").replace(r"\+", "+").replace(r"\=", "=")
-        if (
-            is_sensitive_permission_text(normalized.removeprefix("^"))
-            or contains_captured_hash(text)
-            or (normalized != text and contains_captured_hash(normalized))
-        ):
-            return None
-        return text
-
-    return display
 
 
 def _gaps(evidence: ComparisonEvidence) -> SideGaps:
@@ -119,7 +83,7 @@ def _side_status(grants: Sequence[_Grant] | None) -> GrantSideStatus:
     return "conflicting" if len(grants) > 1 else "captured"
 
 
-def _field(change: PermissionFieldChange, display: _DisplayText) -> GrantFieldChange:
+def _field(change: PermissionFieldChange, display: CaptureDisplay) -> GrantFieldChange:
     before, after = display(change.before), display(change.after)
     return GrantFieldChange(
         field=change.field,
@@ -132,7 +96,7 @@ def _field(change: PermissionFieldChange, display: _DisplayText) -> GrantFieldCh
     )
 
 
-def _candidate_patterns(grant: _Grant, display: _DisplayText) -> tuple[CandidatePattern, ...]:
+def _candidate_patterns(grant: _Grant, display: CaptureDisplay) -> tuple[CandidatePattern, ...]:
     common = (
         CandidatePattern(
             field="write", text=display(grant.write_pattern), is_wildcard=grant.write_is_wildcard
@@ -153,7 +117,7 @@ def _candidate_patterns(grant: _Grant, display: _DisplayText) -> tuple[Candidate
     return common
 
 
-def _candidates(row: _GrantChange, display: _DisplayText) -> Iterator[StoredPrincipalDetailRow]:
+def _candidates(row: _GrantChange, display: CaptureDisplay) -> Iterator[StoredPrincipalDetailRow]:
     sides: tuple[tuple[Literal["before", "after"], Sequence[_Grant] | None], ...] = (
         ("before", row.before),
         ("after", row.after),
@@ -175,7 +139,7 @@ def _candidates(row: _GrantChange, display: _DisplayText) -> Iterator[StoredPrin
 def _grant_rows(
     changes: Sequence[_ClassifiedGrant],
     fields: dict[PermissionId, list[PermissionFieldChange]],
-    display: _DisplayText,
+    display: CaptureDisplay,
 ) -> Iterator[StoredPrincipalDetailRow]:
     for classification, row in changes:
         yield StoredPrincipalDetailRow(
@@ -203,7 +167,7 @@ def _grant_row_count(changes: Sequence[_ClassifiedGrant]) -> int:
 
 
 def _tag_rows(
-    change: ManagementTagChange | None, display: _DisplayText
+    change: ManagementTagChange | None, display: CaptureDisplay
 ) -> tuple[ManagementTagSummary | None, int, Iterator[StoredPrincipalDetailRow]]:
     if change is None:
         return None, 0, iter(())
@@ -245,11 +209,10 @@ class PermissionRows:
 
 
 def project_permission_rows(
-    comparison: CaptureComparison, *, captured_password_hashes: frozenset[str]
+    comparison: CaptureComparison, *, display: CaptureDisplay
 ) -> PermissionRows:
     """Use SDK identities and evidence without comparing pattern text in the application."""
     exposure = comparison.permission_exposure
-    display = _display_policy(captured_password_hashes)
     ordinary_by_principal = _group_grants(comparison.permissions)
     topic_by_principal = _group_grants(comparison.topic_permissions)
     principals = []

@@ -76,6 +76,143 @@ def _headers() -> dict[str, str]:
     return {"X-Session-Token": str(uuid4())}
 
 
+def _vhost_caps(vhost: str, queues: int, connections: int) -> dict:
+    return {
+        "component": "vhost-limits",
+        "name": "limits",
+        "vhost": vhost,
+        "value": {"max-queues": queues, "max-connections": connections},
+    }
+
+
+def test_vhost_capacity_pages_sdk_rows_with_exact_caps_and_private_access(
+    test_app: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before, after = (_definitions("queue-limits") for _ in range(2))
+    adjacent = [f"/z-{index:02}" for index in range(21)]
+    private_name = "amqps://synthetic:capacity-secret@example.invalid"
+    before["vhosts"].extend({"name": name} for name in ["/removed", *adjacent, private_name])
+    after["vhosts"].extend({"name": name} for name in ["/added", *adjacent, private_name])
+    before["parameters"] = [
+        _vhost_caps("/payments", 5, -7),
+        _vhost_caps("/ops", 0, 100),
+        *(_vhost_caps(name, 0, 10) for name in [*adjacent, private_name]),
+    ]
+    after["parameters"] = [
+        _vhost_caps("/payments", 1, 0),
+        _vhost_caps("/ops", -1, 100),
+        *(_vhost_caps(name, 9_007_199_254_740_995, -1) for name in [*adjacent, private_name]),
+    ]
+    owner = _headers()
+    creation = test_app.post(_API, headers=owner, files=_files(before, after))
+    assert creation.status_code == 201, creation.text
+    report = creation.json()
+    capacity = next(
+        category for category in report["categories"] if category["category"] == "vhost_capacity"
+    )
+    assert capacity == {
+        "category": "vhost_capacity",
+        "count": 26,
+        "indeterminate": True,
+        "beforeGaps": [],
+        "afterGaps": [],
+    }
+    assert private_name not in creation.text
+
+    path = f"{_API}/{report['comparisonId']}/changes"
+    query = {"category": "vhost_capacity"}
+    first = test_app.get(path, headers=owner, params=query)
+    last = test_app.get(path, headers=owner, params={**query, "offset": 20})
+    assert first.status_code == last.status_code == 200
+    assert first.headers["Cache-Control"] == last.headers["Cache-Control"] == "no-store"
+    assert first.json()["total"] == last.json()["total"] == 26
+    rows = [*first.json()["items"], *last.json()["items"]]
+    assert [row["vhost"] for row in rows] == [
+        "/added",
+        "/ops",
+        "/payments",
+        "/removed",
+        *adjacent,
+        None,
+    ]
+    assert rows[0]["declarationChange"] == "added" and rows[0]["before"] is None
+    assert rows[3]["declarationChange"] == "removed" and rows[3]["after"] is None
+    assert rows[1]["before"]["maxQueues"] == {"status": "blocked", "value": "0"}
+    assert rows[1]["before"]["queueLimitMinusCapturedCount"] == "-3"
+    assert rows[1]["after"]["maxQueues"] == {"status": "unlimited", "value": "-1"}
+    assert rows[1]["after"]["queueLimitMinusCapturedCount"] is None
+    assert rows[2] == {
+        "type": "vhost_capacity",
+        "vhost": "/payments",
+        "declarationChange": None,
+        "before": {
+            "maxQueues": {"status": "capped", "value": "5"},
+            "maxConnections": {"status": "unlimited", "value": "-7"},
+            "capturedQueueCount": "2",
+            "queueLimitMinusCapturedCount": "3",
+        },
+        "after": {
+            "maxQueues": {"status": "capped", "value": "1"},
+            "maxConnections": {"status": "blocked", "value": "0"},
+            "capturedQueueCount": "2",
+            "queueLimitMinusCapturedCount": "-1",
+        },
+        "changedFields": ["max_queues", "max_connections"],
+        "indeterminateFields": [],
+    }
+    exact = rows[-2]["after"]
+    assert (
+        exact["maxQueues"]["value"] == exact["queueLimitMinusCapturedCount"] == "9007199254740995"
+    )
+    assert exact["capturedQueueCount"] == "0"
+    assert "capacity-secret" not in last.text and "opaque-fixture-value" not in first.text
+    assert test_app.get(path, headers=_headers(), params=query).status_code == 404
+
+    async def viewer() -> Principal:
+        return Principal("anonymous", frozenset({AppRole.VIEWER}), AuthMode.NONE)
+
+    monkeypatch.setitem(app.dependency_overrides, get_principal, viewer)
+    assert test_app.get(path, headers=owner, params=query).status_code == 403
+
+
+@pytest.mark.parametrize("capture_empty_queues", [False, True])
+def test_vhost_capacity_keeps_cap_edits_with_missing_or_empty_queue_evidence(
+    test_app: TestClient, capture_empty_queues: bool
+) -> None:
+    before, after = (_definitions("queue-limits") for _ in range(2))
+    before["parameters"] = [_vhost_caps("/payments", 5, 10)]
+    after["parameters"] = [_vhost_caps("/payments", 1, 10)]
+    if capture_empty_queues:
+        after["queues"] = []
+    else:
+        del after["queues"]
+
+    owner = _headers()
+    created = test_app.post(_API, headers=owner, files=_files(before, after))
+    assert created.status_code == 201
+    report = created.json()
+    summary = next(item for item in report["categories"] if item["category"] == "vhost_capacity")
+    assert summary["beforeGaps"] == []
+    assert summary["afterGaps"] == ([] if capture_empty_queues else ["queues_not_captured"])
+    assert summary["indeterminate"] is not capture_empty_queues
+    page = test_app.get(
+        f"{_API}/{report['comparisonId']}/changes",
+        headers=owner,
+        params={"category": "vhost_capacity"},
+    )
+    assert page.status_code == 200
+    row = next(item for item in page.json()["items"] if item["vhost"] == "/payments")
+    assert row["before"]["capturedQueueCount"] == "2"
+    assert row["before"]["queueLimitMinusCapturedCount"] == "3"
+    assert row["after"]["maxQueues"] == {"status": "capped", "value": "1"}
+    assert row["after"]["capturedQueueCount"] == ("0" if capture_empty_queues else None)
+    assert row["after"]["queueLimitMinusCapturedCount"] == ("1" if capture_empty_queues else None)
+    assert row["changedFields"] == (
+        ["max_queues", "captured_queue_count"] if capture_empty_queues else ["max_queues"]
+    )
+    assert row["indeterminateFields"] == ([] if capture_empty_queues else ["captured_queue_count"])
+
+
 def test_real_binding_removal_changes_routing_verdict_and_report_is_private(
     test_app: TestClient, staged_dirs: list[Path]
 ) -> None:
