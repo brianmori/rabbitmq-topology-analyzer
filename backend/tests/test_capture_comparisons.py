@@ -88,6 +88,310 @@ def _with_policy_observations(before: dict, after: dict) -> dict:
     return files
 
 
+_A, _B, _C, _D = (f"rabbit@broker-{letter}" for letter in "abcd")
+
+
+def _quorum_observations() -> list[dict]:
+    return json.loads((_FIXTURES / "quorum-resilience.queues.json").read_text())
+
+
+def _quorum_files(
+    before: dict, after: dict, before_queues: list[dict], after_queues: list[dict]
+) -> dict:
+    files = _files(before, after)
+    exchanges = (_FIXTURES / "quorum-resilience.exchanges.json").read_bytes()
+    for side, queues in (("before", before_queues), ("after", after_queues)):
+        files[f"{side}_queues_file"] = _part(queues)
+        files[f"{side}_exchanges_file"] = ("exchanges.json", exchanges, "application/json")
+    return files
+
+
+def _assignments(*pairs: tuple[str, str]) -> list[dict[str, str]]:
+    return [{"broker": broker, "domain": domain} for broker, domain in pairs]
+
+
+def test_quorum_comparison_pages_same_named_queues_and_shared_zone_loss(
+    test_app: TestClient, monkeypatch: pytest.MonkeyPatch, staged_dirs: list[Path]
+) -> None:
+    capture = _definitions("quorum-resilience")
+    before, after = _quorum_observations(), _quorum_observations()
+    after[0].update(members=[_A, _B, _D], online=[_A, _B, _D])
+    files = _quorum_files(capture, capture, before, after)
+    owner = _headers()
+    data = {
+        "quorum_resilience": json.dumps(
+            {
+                "beforeFailureDomains": _assignments(
+                    (_A, "zone 1"), (_B, "zone 2"), (_C, "zone 3")
+                ),
+                "afterFailureDomains": _assignments((_A, "zone 1"), (_B, "zone 2"), (_D, "zone 1")),
+                "failedDomains": ["zone 1"],
+            }
+        )
+    }
+    response = test_app.post(_API, headers=owner, files=files, data=data)
+    assert response.status_code == 201, response.text
+    summary = response.json()
+    assert [
+        (row["category"], row["count"])
+        for row in summary["categories"]
+        if row["category"].startswith("quorum_")
+    ] == [("quorum_placement", 2), ("quorum_domains", 2), ("quorum_scenario", 2)]
+    assert "zone 1" not in response.text and _A not in response.text
+    assert staged_dirs and not any(path.exists() for path in staged_dirs)
+    path = f"{_API}/{summary['comparisonId']}/changes"
+
+    def item(category: str, offset: int) -> dict:
+        page = test_app.get(
+            path, headers=owner, params={"category": category, "offset": offset, "limit": 1}
+        )
+        assert page.status_code == 200, page.text
+        assert page.headers["Cache-Control"] == "no-store"
+        assert "nodeId" not in page.text and "opaque-placement-fixture" not in page.text
+        assert page.json()["total"] == 2
+        (row,) = page.json()["items"]
+        return row
+
+    incomplete = item("quorum_placement", 0)
+    placement = item("quorum_placement", 1)
+    assert incomplete["queue"] == {"vhost": "/ops", "name": "orders"}
+    assert incomplete["before"]["members"] is None and incomplete["before"]["onlineMembers"] == [_D]
+    assert placement["queue"] == {"vhost": "/payments", "name": "orders"}
+    assert placement["membersJoined"] == [_D] and placement["membersLeft"] == [_C]
+    assert placement["before"] == {
+        "members": [_A, _B, _C],
+        "onlineMembers": [_A, _B, _C],
+        "leader": _A,
+        "leaderOmitted": False,
+        "requiredMajority": 2,
+        "observedFailureMargin": 1,
+    }
+    assert placement["after"]["onlineMembers"] == [_A, _B, _D]
+    assert placement["fields"] == {
+        "changed": ["members", "online_members"],
+        "gained": [],
+        "lost": [],
+        "unavailable": [],
+    }
+    assert item("quorum_domains", 0) == {
+        "type": "quorum_domain",
+        "broker": _C,
+        "before": "zone 3",
+        "after": None,
+        "beforeOmitted": False,
+        "afterOmitted": False,
+    }
+    assert item("quorum_domains", 1)["after"] == "zone 1"
+    incomplete = item("quorum_scenario", 0)
+    impact = item("quorum_scenario", 1)
+    assert incomplete["queue"]["vhost"] == "/ops" and impact["queue"]["vhost"] == "/payments"
+    for side in ("before", "after"):
+        assert all(
+            incomplete[side][field] is None
+            for field in (
+                "memberMajorityAfterFailure",
+                "observedOnlineMajorityAfterFailure",
+                "observedFailureMarginAfterFailure",
+            )
+        )
+    assert not incomplete["memberMajorityLost"] and not incomplete["observedOnlineMajorityLost"]
+    assert impact["memberMajorityLost"] and impact["observedOnlineMajorityLost"]
+    for side, failed, margin, majority in (
+        ("before", [_A], 0, True),
+        ("after", [_A, _D], -1, False),
+    ):
+        evidence = impact[side]
+        assert evidence["observedFailureMarginAfterFailure"] == margin
+        assert evidence["memberMajorityAfterFailure"] is majority
+        assert evidence["observedOnlineMajorityAfterFailure"] is majority
+        assert evidence["leaderFailed"] and evidence["failedMembers"] == failed
+        assert evidence["unmappedMembers"] == []
+
+    query = {"category": "quorum_scenario"}
+    other = test_app.get(path, headers=_headers(), params=query)
+    assert other.status_code == 404 and "orders" not in other.text
+
+    async def viewer() -> Principal:
+        return Principal("anonymous", frozenset({AppRole.VIEWER}), AuthMode.NONE)
+
+    monkeypatch.setitem(app.dependency_overrides, get_principal, viewer)
+    assert test_app.get(path, headers=owner, params=query).status_code == 403
+    assert test_app.post(_API, headers=owner, files=files, data=data).status_code == 403
+
+
+@pytest.mark.parametrize("request_kind", ["omitted", "equal", "mapping_only", "partial_mapping"])
+def test_quorum_comparison_optional_placement_and_mappings(
+    test_app: TestClient, request_kind: str
+) -> None:
+    capture = _definitions("quorum-resilience")
+    observations = _quorum_observations()[:1]
+    capture["queues"] = capture["queues"][:1]
+    files = _quorum_files(capture, capture, observations, observations)
+    settings: dict = {}
+    if request_kind in {"mapping_only", "partial_mapping"}:
+        settings = {
+            "beforeFailureDomains": _assignments((_A, "zone 1")),
+            "afterFailureDomains": _assignments((_A, "Zone 1")),
+        }
+    if request_kind == "partial_mapping":
+        settings["failedDomains"] = ["zone 1"]
+    data = {} if request_kind == "omitted" else {"quorum_resilience": json.dumps(settings)}
+    owner = _headers()
+    response = test_app.post(_API, headers=owner, files=files, data=data)
+    assert response.status_code == 201, response.text
+    report = response.json()
+    categories = {
+        row["category"]: row["count"]
+        for row in report["categories"]
+        if row["category"].startswith("quorum_")
+    }
+    expected = {
+        "omitted": {},
+        "equal": {"quorum_placement": 0, "quorum_domains": 0},
+        "mapping_only": {"quorum_placement": 0, "quorum_domains": 1},
+        "partial_mapping": {"quorum_placement": 0, "quorum_domains": 1, "quorum_scenario": 1},
+    }
+    assert categories == expected[request_kind]
+    path = f"{_API}/{report['comparisonId']}/changes"
+    scenario = test_app.get(path, headers=owner, params={"category": "quorum_scenario"})
+    assert scenario.status_code == 200
+    if request_kind == "partial_mapping":
+        (row,) = scenario.json()["items"]
+        assert row["before"]["unmappedMembers"] == [_B, _C]
+        assert row["before"]["failedMembers"] == [_A] and row["after"]["failedMembers"] == []
+        assert row["before"]["memberMajorityAfterFailure"] is None
+        assert row["after"]["observedOnlineMajorityAfterFailure"] is None
+        assert not row["memberMajorityLost"] and not row["observedOnlineMajorityLost"]
+    else:
+        assert scenario.json()["items"] == [] and scenario.json()["total"] == 0
+    if request_kind == "mapping_only":
+        domains = test_app.get(path, headers=owner, params={"category": "quorum_domains"})
+        (row,) = domains.json()["items"]
+        assert row["broker"] == _A and row["before"] == "zone 1" and row["after"] == "Zone 1"
+
+
+def test_quorum_comparison_preserves_declarations_and_evidence_availability(
+    test_app: TestClient,
+) -> None:
+    before, after = (_definitions("quorum-resilience") for _ in range(2))
+    before_queues, after_queues = _quorum_observations(), _quorum_observations()
+    before["queues"][0]["name"] = before_queues[0]["name"] = "removed"
+    after["queues"][0]["name"] = after_queues[0]["name"] = "added"
+    after["queues"][2]["arguments"]["x-queue-type"] = "quorum"
+    after_queues[2].update(type="quorum", arguments={"x-queue-type": "quorum"})
+    after_queues[1].update(leader=_D)
+    del after_queues[1]["online"]
+    owner = _headers()
+    response = test_app.post(
+        _API,
+        headers=owner,
+        files=_quorum_files(before, after, before_queues, after_queues),
+        data={"quorum_resilience": json.dumps({"failedNodes": [_A]})},
+    )
+    assert response.status_code == 201, response.text
+    path = f"{_API}/{response.json()['comparisonId']}/changes"
+    for category in ("quorum_placement", "quorum_scenario"):
+        page = test_app.get(path, headers=owner, params={"category": category})
+        rows = {(row["queue"]["vhost"], row["queue"]["name"]): row for row in page.json()["items"]}
+        removed = rows["/payments", "removed"]
+        changed_type = rows["/ops", "classic-orders"]
+        added = rows["/payments", "added"]
+        assert removed["after"] is None and removed["before"] is not None
+        assert changed_type["before"] is None and changed_type["after"] is not None
+        assert added["before"] is None and added["after"] is not None
+        if category == "quorum_placement":
+            assert removed["declaration"] == {
+                "kind": "removed",
+                "beforeType": "quorum",
+                "afterType": None,
+            }
+            assert changed_type["declaration"] == {
+                "kind": "type_changed",
+                "beforeType": "classic",
+                "afterType": "quorum",
+            }
+            assert added["declaration"] == {
+                "kind": "added",
+                "beforeType": None,
+                "afterType": "quorum",
+            }
+            fields = rows["/ops", "orders"]["fields"]
+            assert fields["gained"] == ["leader"] and fields["lost"] == ["online_members"]
+            assert "members" in fields["unavailable"] and fields["changed"] == []
+
+
+def test_quorum_comparison_omits_sensitive_placement_text_from_retained_report(
+    test_app: TestClient,
+) -> None:
+    capture = _definitions("quorum-resilience")
+    private_hash = "fixture-private-hash"
+    private_uri = "amqps://private:secret@broker.example"
+    capture["users"] = [
+        {
+            "name": "test",
+            "password_hash": private_hash,
+            "hashing_algorithm": "rabbit_password_hashing_sha256",
+            "tags": [],
+        }
+    ]
+    before, after = _quorum_observations(), _quorum_observations()
+    after[0].update(members=[private_uri, _B, _C], online=[private_uri, _B, _C], leader=private_uri)
+    owner = _headers()
+    response = test_app.post(
+        _API,
+        headers=owner,
+        files=_quorum_files(capture, capture, before, after),
+        data={
+            "quorum_resilience": json.dumps(
+                {"afterFailureDomains": _assignments((_B, private_hash))}
+            )
+        },
+    )
+    assert response.status_code == 201, response.text
+    report_id = response.json()["comparisonId"]
+    path = f"{_API}/{report_id}/changes"
+    placement = test_app.get(path, headers=owner, params={"category": "quorum_placement"})
+    updated = placement.json()["items"][1]
+    assert updated["after"]["leader"] is None and updated["after"]["leaderOmitted"]
+    assert updated["membersJoined"] == [None] and "leader" in updated["fields"]["changed"]
+    domain = test_app.get(path, headers=owner, params={"category": "quorum_domains"})
+    (change,) = domain.json()["items"]
+    assert change["after"] is None and change["afterOmitted"]
+    repository = get_job_scheduler().result_repository
+    with repository.open_report(report_id, OwnerContext("anonymous", owner["X-Session-Token"])) as (
+        file,
+        _,
+    ):
+        retained = file.read()
+    for private in (private_hash, private_uri, "opaque-placement-fixture"):
+        assert private.encode() not in retained
+        assert all(private not in message.text for message in (response, placement, domain))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"scenarios": [{"private": "invalid-secret"}]},
+        {"beforeFailureDomains": _assignments((_A, "invalid-secret"), (_A, "zone 1"))},
+        {"failedNodes": ["amqps://invalid-secret@broker.example"]},
+        {"failedDomains": [" "], "afterFailureDomains": {"private": "invalid-secret"}},
+    ],
+)
+def test_quorum_comparison_rejects_invalid_input_safely_before_staging(
+    test_app: TestClient, staged_dirs: list[Path], payload: dict
+) -> None:
+    capture = _definitions("quorum-resilience")
+    response = test_app.post(
+        _API,
+        headers=_headers(),
+        files=_files(capture, capture),
+        data={"quorum_resilience": json.dumps(payload)},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "comparison_quorum_invalid"
+    assert "invalid-secret" not in response.text and not staged_dirs
+
+
 @pytest.mark.parametrize("include_routing", [False, True])
 def test_comparison_checks_one_queue_policy_on_both_sides(
     test_app: TestClient, monkeypatch: pytest.MonkeyPatch, include_routing: bool

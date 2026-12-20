@@ -21,6 +21,7 @@ from fastapi import Path as PathParameter
 from pydantic import ValidationError
 
 from analyses.validation import normalize_in_cluster_amqp_hosts
+from comparisons.quorum_schemas import QuorumComparisonInput
 from comparisons.schemas import (
     ComparisonCategory,
     ComparisonPage,
@@ -188,19 +189,18 @@ async def _process(
         raise HTTPException(500, "comparison_processing_failed") from None
 
 
-@upload_router.post("/capture-comparisons", status_code=201, response_model=ComparisonResponse)
-async def submit_comparison(
-    request: Request,
-    response: Response,
-    owner: Annotated[OwnerContext, Depends(require_owner_context)],
-    before: Annotated[_CaptureParts, Depends(_before_parts)],
-    after: Annotated[_CaptureParts, Depends(_after_parts)],
-    _query: NoQuery,
-    confirm_same_cluster: Annotated[Literal["true", "false"], Form()] = "false",
+@dataclass(frozen=True, slots=True)
+class _ComparisonChecks:
+    expectation: ExpectationInput | None
+    policy: PolicyCheckInput | None
+    quorum: QuorumComparisonInput | None
+
+
+async def _comparison_checks(
     routing_expectation: Annotated[str | None, Form()] = None,
     policy_check: Annotated[str | None, Form()] = None,
-) -> ComparisonResponse:
-    """Compare one Before and After upload while both evidence sets are staged."""
+    quorum_resilience: Annotated[str | None, Form()] = None,
+) -> _ComparisonChecks:
     try:
         expectation = (
             ExpectationInput.model_validate_json(routing_expectation)
@@ -215,7 +215,29 @@ async def submit_comparison(
         )
     except ValidationError:
         raise HTTPException(422, "comparison_policy_check_invalid") from None
+    try:
+        quorum = (
+            QuorumComparisonInput.model_validate_json(quorum_resilience)
+            if quorum_resilience is not None
+            else None
+        )
+    except ValidationError:
+        raise HTTPException(422, "comparison_quorum_invalid") from None
+    return _ComparisonChecks(expectation, policy, quorum)
 
+
+@upload_router.post("/capture-comparisons", status_code=201, response_model=ComparisonResponse)
+async def submit_comparison(
+    request: Request,
+    response: Response,
+    owner: Annotated[OwnerContext, Depends(require_owner_context)],
+    before: Annotated[_CaptureParts, Depends(_before_parts)],
+    after: Annotated[_CaptureParts, Depends(_after_parts)],
+    checks: Annotated[_ComparisonChecks, Depends(_comparison_checks)],
+    _query: NoQuery,
+    confirm_same_cluster: Annotated[Literal["true", "false"], Form()] = "false",
+) -> ComparisonResponse:
+    """Compare one Before and After upload while both evidence sets are staged."""
     scheduler = get_job_scheduler()
     repository = scheduler.result_repository
     report_id = str(uuid4())
@@ -234,8 +256,9 @@ async def submit_comparison(
                     before_hosts=before.hosts,
                     after_hosts=after.hosts,
                     confirm_same_cluster=confirm_same_cluster == "true",
-                    expectation=expectation,
-                    policy_check=policy,
+                    expectation=checks.expectation,
+                    policy_check=checks.policy,
+                    quorum_resilience=checks.quorum,
                     output=repository.prepare(report_id),
                 ),
                 request,
@@ -258,9 +281,13 @@ router.include_router(upload_router)
 def _category_range(
     summary: StoredComparisonSummary, category: ComparisonCategory
 ) -> tuple[int, int, int]:
-    counts = {item.category: item.count for item in summary.categories}
-    position = tuple(counts).index(category)
-    return sum(tuple(counts.values())[:position]), counts[category], sum(counts.values())
+    total = sum(item.count for item in summary.categories)
+    start = 0
+    for item in summary.categories:
+        if item.category == category:
+            return start, item.count, total
+        start += item.count
+    return start, 0, total
 
 
 @router.get("/capture-comparisons/{comparison_id}/changes", response_model=ComparisonPage)

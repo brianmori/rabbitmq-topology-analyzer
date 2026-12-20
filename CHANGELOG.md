@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compare captured quorum placement and one optional shared broker and domain
+  loss scenario, with independent Before and After assignments and paged evidence.
 - Assign failure domains to captured quorum brokers and model simultaneous
   domain and broker loss with signed majority margins and unmapped evidence.
 - Check one queue's selected policies, byte ceiling, and configured dead-letter

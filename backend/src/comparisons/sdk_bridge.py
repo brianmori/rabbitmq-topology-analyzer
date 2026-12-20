@@ -11,9 +11,17 @@ from rabbitmq_management_sdk import (
     TopologyValidationError,
     compare_captures,
 )
-from rabbitmq_management_sdk.topology import NodeId, NodeKind, RoutingCondition, RoutingContract
+from rabbitmq_management_sdk.topology import (
+    NodeId,
+    NodeKind,
+    QuorumFailureScenario,
+    QuorumResilienceComparisonRequest,
+    RoutingCondition,
+    RoutingContract,
+)
 
 from comparisons.permission_rows import project_permission_rows
+from comparisons.quorum_rows import quorum_domain_row, quorum_placement_row, quorum_scenario_row
 from comparisons.schemas import (
     BindingRow,
     CategorySummary,
@@ -58,12 +66,14 @@ if TYPE_CHECKING:
         PolicySelection,
         PolicySelectionComparison,
         QueueSettingsComparison,
+        QuorumResilienceComparison,
         VhostCapacity,
         VhostCapacityComparison,
     )
     from rabbitmq_management_sdk.topology.comparison import RoutingContractOutcome
 
-    from comparisons.schemas import ExpectationInput, PolicyCheckInput
+    from comparisons.quorum_schemas import QuorumComparisonInput
+    from comparisons.schemas import ComparisonRow, ExpectationInput, PolicyCheckInput
     from core.capture_text import CaptureDisplay
     from definitions.staging import StagedCapture
     from jobs.results import ResultWriteSpec
@@ -127,6 +137,7 @@ class ComparisonRequest:
     confirm_same_cluster: bool
     expectation: ExpectationInput | None
     policy_check: PolicyCheckInput | None
+    quorum_resilience: QuorumComparisonInput | None
     output: ResultWriteSpec
 
 
@@ -164,6 +175,31 @@ def _contracts(selection: ExpectationInput | None) -> tuple[RoutingContract, ...
 
 def _resource(node: NodeId) -> ResourceIdentity:
     return ResourceIdentity(vhost=node.vhost, name=node.name, kind=node.kind)
+
+
+def _quorum_request(
+    selection: QuorumComparisonInput | None,
+) -> QuorumResilienceComparisonRequest | None:
+    if selection is None:
+        return None
+    scenarios = (
+        (
+            QuorumFailureScenario(
+                failed_nodes=selection.failed_nodes, failed_domains=selection.failed_domains
+            ),
+        )
+        if selection.failed_nodes or selection.failed_domains
+        else ()
+    )
+    return QuorumResilienceComparisonRequest(
+        scenarios=scenarios,
+        before_failure_domains={
+            entry.broker: entry.domain for entry in selection.before_failure_domains
+        },
+        after_failure_domains={
+            entry.broker: entry.domain for entry in selection.after_failure_domains
+        },
+    )
 
 
 def _declaration_rows[T: (str, NodeId, PolicyId)](
@@ -327,6 +363,42 @@ def _declaration_group[T: (str, NodeId, PolicyId)](
     )
 
 
+def _quorum_groups(
+    quorum: QuorumResilienceComparison | None, display: CaptureDisplay
+) -> Iterator[tuple[CategorySummary, Iterator[ComparisonRow]]]:
+    if quorum is None:
+        return
+    evidence = quorum.evidence
+    yield (
+        _category_summary(
+            ComparisonCategory.QUORUM_PLACEMENT,
+            len(quorum.queues),
+            evidence,
+            evidence.indeterminate or any(row.fields.indeterminate for row in quorum.queues),
+        ),
+        (quorum_placement_row(row, display) for row in quorum.queues),
+    )
+    yield (
+        _category_summary(
+            ComparisonCategory.QUORUM_DOMAINS,
+            len(quorum.failure_domains),
+            evidence,
+            evidence.indeterminate,
+        ),
+        (quorum_domain_row(row, display) for row in quorum.failure_domains),
+    )
+    for scenario in quorum.scenarios:
+        yield (
+            _category_summary(
+                ComparisonCategory.QUORUM_SCENARIO,
+                len(scenario.queues),
+                evidence,
+                evidence.indeterminate or any(row.fields.indeterminate for row in scenario.queues),
+            ),
+            (quorum_scenario_row(row, display) for row in scenario.queues),
+        )
+
+
 def _encode(
     comparison: CaptureComparison, *, confirmed: bool, captured_password_hashes: frozenset[str]
 ) -> bytes:
@@ -379,6 +451,7 @@ def _encode(
             ),
             _vhost_capacity_rows(capacity, display),
         ),
+        *_quorum_groups(comparison.quorum_resilience, display),
     )
     routing = None
     if comparison.routing_contracts:
@@ -438,6 +511,7 @@ def compare_capture_child(request: ComparisonRequest, connection: Connection) ->
                 cluster_id=cluster_mapping,
                 routing_contracts=_contracts(request.expectation),
                 policy_contracts=policy_contracts,
+                quorum_resilience=_quorum_request(request.quorum_resilience),
             )
         except TopologyAnalysisError as exc:
             code = _IDENTITY_ERRORS.get(str(exc))

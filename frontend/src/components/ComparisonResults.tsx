@@ -14,6 +14,7 @@ import { ComparisonGaps, ComparisonPager } from "./ComparisonEvidence";
 import { PermissionSectionGaps, PrincipalComparisonDetails, PrincipalComparisonSummary } from "./PrincipalComparison";
 import { VhostCapacityComparison } from "./VhostCapacityComparison";
 import { PolicyCheckComparison } from "./PolicyCheckComparison";
+import { QuorumComparison } from "./QuorumComparison";
 
 const categoryLabels: Record<ComparisonCategory, string> = {
   vhosts: "Virtual hosts",
@@ -26,6 +27,9 @@ const categoryLabels: Record<ComparisonCategory, string> = {
   policy_selections: "Observed policy selections",
   effective_queue_settings: "Effective queue settings",
   vhost_capacity: "Virtual host capacity",
+  quorum_placement: "Quorum placement",
+  quorum_domains: "Quorum failure-domain assignments",
+  quorum_scenario: "Quorum failure scenario",
   principals: "Grants and management tags",
 };
 const queueSettings: Record<EffectiveQueueSetting, { label: string; unit: string }> = {
@@ -86,6 +90,10 @@ function ChangeRow({ row, onOpenPrincipal }: {
       return <PrincipalComparisonSummary row={row} onOpen={onOpenPrincipal} />;
     case "vhost_capacity":
       return <VhostCapacityComparison row={row} />;
+    case "quorum_placement":
+    case "quorum_domain":
+    case "quorum_scenario":
+      return <QuorumComparison row={row} />;
     case "binding":
       return <>
         <strong>{row.change === "added" ? "Added binding" : "Removed binding"}:</strong>{" "}
@@ -138,7 +146,8 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
   policyCheck?: ComparisonPolicyCheck | null;
 }) {
   const [category, setCategory] = useState<ComparisonCategory>(() =>
-    result.categories.find((item) => item.category === "bindings" && item.count > 0)?.category
+    result.categories.find((item) => item.category === "quorum_placement")?.category
+    ?? result.categories.find((item) => item.category === "bindings" && item.count > 0)?.category
     ?? result.categories.find((item) => item.count > 0)?.category ?? "bindings");
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
@@ -205,6 +214,7 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
     {principal && <PrincipalComparisonDetails key={principal.principalIndex} result={result}
       principal={principal} onBack={() => setPrincipal(undefined)} />}
     <div hidden={!!principal}>
+    {category === "quorum_scenario" && <p>Both captures use the same hypothetical losses and their own domain assignments.</p>}
     {category === "vhost_capacity" && <p>Queue counts describe captured declarations, including streams.
       Live connection usage and available broker capacity require live evidence.</p>}
     {category === "principals" ? <PermissionSectionGaps evidence={result.permissionEvidence} />

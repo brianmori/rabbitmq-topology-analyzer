@@ -3,8 +3,9 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, compareCaptures, type CaptureFiles } from "../api/topology";
 import { usePolicyCheckDraft } from "../operations/policyCheckDraft";
 import { ROUTING_EXPECTATIONS } from "../operations/routing";
-import type { CaptureComparison, ComparisonExpectation, ComparisonPolicyCheck } from "../types/comparisons";
+import type { CaptureComparison, ComparisonExpectation, ComparisonPolicyCheck, ComparisonQuorumRequest } from "../types/comparisons";
 import type { RoutingExpectation } from "../types/topology";
+import { ComparisonQuorumFields } from "./ComparisonQuorumFields";
 import { ComparisonResults } from "./ComparisonResults";
 import { PolicyCheckFields } from "./PolicyCheckFields";
 import { RoutingKeyField } from "./RoutingKeyField";
@@ -33,7 +34,7 @@ function CaptureFields({ side, onDefinitionsChange }: { side: CaptureSide; onDef
       <summary ref={observationsTitle}>Optional observations and hosts</summary>
       <div className="comparison-evidence__fields">
         <p className="field-hint" id={`${side}-observations-hint`}>
-          Add both observation exports to compare selected policies and help resolve effective queue settings.
+          Add both observation exports to compare selected policies, effective queue settings, and quorum placement.
         </p>
         <label>
           Queue observations
@@ -79,6 +80,24 @@ function captureFiles(form: FormData, side: CaptureSide): CaptureFiles {
   return { definitionsFile, queuesFile, exchangesFile, inClusterAmqpHosts };
 }
 
+function readComparisonQuorum(form: FormData): ComparisonQuorumRequest {
+  function assignments(side: "Before" | "After") {
+    const domains = form.getAll(`quorum-${side}-domain`);
+    return form.getAll(`quorum-${side}-broker`).map((broker, index) => ({
+      broker: String(broker), domain: String(domains[index]),
+    }));
+  }
+  function names(field: string) {
+    return String(form.get(field) ?? "").split(/\r?\n/).filter((line) => line !== "");
+  }
+  return {
+    beforeFailureDomains: assignments("Before"),
+    afterFailureDomains: assignments("After"),
+    failedNodes: names("quorum-failed-nodes"),
+    failedDomains: names("quorum-failed-domains"),
+  };
+}
+
 export function CompareCaptures({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -91,6 +110,7 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
   const [queueRows, setQueueRows] = useState<ReadonlyArray<number>>([]);
   const [includeExpectation, setIncludeExpectation] = useState(false);
   const [includePolicyCheck, setIncludePolicyCheck] = useState(false);
+  const [includeQuorum, setIncludeQuorum] = useState(false);
   const policyDraft = usePolicyCheckDraft();
   const [expectationKind, setExpectationKind] = useState<RoutingExpectation>("reaches_all");
   const [confirmSameCluster, setConfirmSameCluster] = useState(false);
@@ -162,12 +182,15 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
       queueName: String(form.get("policy-queue")),
       conditions: policyDraft.conditions,
     } : null;
+    const quorumResilience = includeQuorum ? readComparisonQuorum(form) : null;
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
     setResult(null);
     try {
-      const report = await compareCaptures(before, after, { confirmSameCluster, expectation, policyCheck }, controller.signal);
+      const report = await compareCaptures(before, after, {
+        confirmSameCluster, expectation, policyCheck, quorumResilience,
+      }, controller.signal);
       if (!controller.signal.aborted) {
         setEditingInputs(false);
         setResult({ report, expectation, policyCheck });
@@ -279,6 +302,11 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
           </div>
           <PolicyCheckFields draft={policyDraft.draft} setDraft={policyDraft.setDraft} />
         </fieldset>
+        <label className="comparison-check">
+          <input type="checkbox" checked={includeQuorum} onChange={(event) => setIncludeQuorum(event.target.checked)} />
+          Compare quorum resilience
+        </label>
+        <ComparisonQuorumFields enabled={includeQuorum} />
       </fieldset>
       <div className="comparison-actions">
         <button ref={run} type="submit" className="primary-button" disabled={pending}>Run comparison</button>

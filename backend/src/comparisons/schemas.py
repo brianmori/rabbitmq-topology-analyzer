@@ -16,6 +16,7 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolve
     RoutingVerdict,
 )
 
+from comparisons.quorum_schemas import QuorumDomainRow, QuorumPlacementRow, QuorumScenarioRow
 from core.query import StrictQuery
 from core.schemas import CamelModel
 from policy_checks.schemas import PolicyCheckConditions, PolicyConditionEvidence  # noqa: TC001 - Pydantic resolves at runtime.
@@ -35,6 +36,9 @@ class ComparisonCategory(StrEnum):
     POLICY_SELECTIONS = "policy_selections"
     EFFECTIVE_QUEUE_SETTINGS = "effective_queue_settings"
     VHOST_CAPACITY = "vhost_capacity"
+    QUORUM_PLACEMENT = "quorum_placement"
+    QUORUM_DOMAINS = "quorum_domains"
+    QUORUM_SCENARIO = "quorum_scenario"
     PRINCIPALS = "principals"
 
 
@@ -214,6 +218,9 @@ type ComparisonRow = (
     | PolicySelectionRow
     | QueueSettingRow
     | VhostCapacityRow
+    | QuorumPlacementRow
+    | QuorumDomainRow
+    | QuorumScenarioRow
     | PrincipalComparisonRow
 )
 

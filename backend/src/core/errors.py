@@ -42,6 +42,9 @@ _CODE_MESSAGES: Mapping[str, str] = {
         "Provide an exact queue name and one to four valid policy conditions."
     ),
     "comparison_processing_failed": "The capture comparison could not be completed.",
+    "comparison_quorum_invalid": (
+        "Use valid broker and domain names and assign each broker at most once on each side."
+    ),
     "comparison_request_cancelled": "The capture comparison was cancelled.",
     "cycle_run_not_succeeded": "Cycle results are available only after a successful run.",
     "dead_letter_coverage_not_succeeded": "Dead-letter coverage requires a successful run.",

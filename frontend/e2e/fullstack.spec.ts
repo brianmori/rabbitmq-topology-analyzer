@@ -697,6 +697,106 @@ test("compares queue policy with no selected capture and combines it with a rout
   await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
 });
 
+test("compares quorum placement and shared failure evidence without changing the workbench", async ({ page }) => {
+  const fixtures = resolve(import.meta.dirname, "fixtures/static");
+  const [definitionsText, queueText, exchanges] = await Promise.all([
+    readFile(resolve(fixtures, "quorum-resilience.definitions.json"), "utf8"),
+    readFile(resolve(fixtures, "quorum-resilience.queues.json"), "utf8"),
+    readFile(resolve(fixtures, "quorum-resilience.exchanges.json")),
+  ]);
+  const definitions = JSON.parse(definitionsText);
+  const before = JSON.parse(queueText);
+  for (let index = 0; index < 19; index++) {
+    const name = `unknown-${index}`;
+    definitions.queues.push({ ...definitions.queues[1], name });
+    before.push({ ...before[1], name });
+  }
+  const after = structuredClone(before);
+  const [a, b, c, d] = ["a", "b", "c", "d"].map((letter) => `rabbit@broker-${letter}`);
+  after[0].members = after[0].online = [a, b, d];
+  const file = (name: string, buffer: Buffer) => ({ name, mimeType: "application/json", buffer });
+
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture", exact: true });
+  await capture.selectOption("static:routing-fanout");
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const originalTransform = await viewport.evaluate((element) => element.style.transform);
+
+  const open = page.getByRole("button", { name: "Compare captures", exact: true });
+  await open.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  for (const [side, observations] of [["Before", before], ["After", after]] as const) {
+    await dialog.getByLabel(`${side} definitions export`).setInputFiles(file("definitions.json", Buffer.from(JSON.stringify(definitions))));
+    await dialog.getByRole("group", { name: side, exact: true }).getByText("Optional observations and hosts").press("Enter");
+    await dialog.getByLabel(`${side} queue observations`).setInputFiles(file("queues.json", Buffer.from(JSON.stringify(observations))));
+    await dialog.getByLabel(`${side} exchange observations`).setInputFiles(file("exchanges.json", exchanges));
+  }
+  const include = dialog.getByRole("checkbox", { name: "Compare quorum resilience" });
+  await include.press("Space");
+  for (const [side, assignments] of [["Before", [[a, "zone 1"], [b, "zone 2"], [c, "zone 3"]]],
+    ["After", [[a, "zone 1"], [b, "zone 2"], [d, "zone 1"]]]] as const) {
+    for (const [index, [broker, domain]] of assignments.entries()) {
+      await dialog.getByRole("button", { name: `Add ${side} assignment` }).press("Enter");
+      const assignment = dialog.getByRole("group", { name: `${side} assignment ${index + 1}`, exact: true });
+      await expect(assignment.getByLabel("Broker node")).toBeFocused();
+      await assignment.getByLabel("Broker node").fill(broker);
+      await assignment.getByLabel("Failure domain").fill(domain);
+    }
+  }
+  const failedDomains = dialog.getByLabel("Failed domains", { exact: true });
+  await failedDomains.fill("zone 1");
+  const run = dialog.getByRole("button", { name: "Run comparison" });
+  await run.press("Enter");
+  const result = dialog.getByRole("region", { name: "Comparison results" });
+  const category = result.getByLabel("Result category");
+  await expect(category).toHaveValue("quorum_placement");
+  await expect(result.getByRole("status")).toHaveText("Rows 1–20 of 21");
+  await expect(result.getByText("Queue orders in vhost /ops")).toBeVisible();
+  const next = result.getByRole("button", { name: "Next", exact: true });
+  await next.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(result.getByRole("status")).toHaveText("Row 21 of 21");
+  await expect(result.getByText("Queue orders in vhost /payments")).toBeVisible();
+  await expect(result.getByText(`Members joined: ${d}`)).toBeVisible();
+  await expect(result.getByText(`Members left: ${c}`)).toBeVisible();
+
+  await category.selectOption("quorum_domains");
+  const change = result.getByRole("listitem").filter({ hasText: `Broker ${d}` });
+  await expect(change.getByText("Unmapped", { exact: true })).toBeVisible();
+  await expect(change.getByText("zone 1", { exact: true })).toBeVisible();
+
+  await category.selectOption("quorum_scenario");
+  await expect(result.getByRole("status")).toHaveText("Rows 1–20 of 21");
+  const incomplete = result.getByRole("listitem").filter({ hasText: "Queue orders in vhost /ops" });
+  await expect(incomplete.getByRole("group", { name: "After failure evidence" }).getByText("Unknown", { exact: true }).first()).toBeVisible();
+  await expect(incomplete.getByText("Known loss", { exact: false })).toHaveCount(0);
+  await next.press("Enter");
+  await expect(result.getByRole("status")).toHaveText("Row 21 of 21");
+  const beforeEvidence = result.getByRole("group", { name: "Before failure evidence" });
+  const afterEvidence = result.getByRole("group", { name: "After failure evidence" });
+  await expect(beforeEvidence.getByText("Retained", { exact: true })).toHaveCount(2);
+  await expect(beforeEvidence.getByText("0", { exact: true })).toBeVisible();
+  await expect(afterEvidence.getByText("Below majority", { exact: true })).toHaveCount(2);
+  await expect(afterEvidence.getByText("-1", { exact: true })).toBeVisible();
+  await expect(result.getByText("Known loss of reported online majority")).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Edit inputs" }).press("Enter");
+  await expect(include).toBeChecked();
+  await expect(failedDomains).toHaveValue("zone 1");
+  await expect(dialog.getByRole("group", { name: "After assignment 3" }).getByLabel("Broker node")).toHaveValue(d);
+  await failedDomains.clear();
+  await run.press("Enter");
+  await expect(category).toHaveValue("quorum_placement");
+  await expect(category.locator('option[value="quorum_scenario"]')).toHaveCount(0);
+  await category.selectOption("quorum_domains");
+  await expect(change.getByText("zone 1", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(capture).toHaveValue("static:routing-fanout");
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
+});
+
 test("pages effective queue settings with Before and After evidence", async ({ page }) => {
   const fixture = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"), "utf8");
   const before = JSON.parse(fixture);

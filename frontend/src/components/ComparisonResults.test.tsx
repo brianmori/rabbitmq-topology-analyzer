@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
 import * as api from "../api/topology";
-import type { CaptureComparison, PrincipalComparisonPage, PrincipalComparisonRow, VhostCapacityRow } from "../types/comparisons";
+import type {
+  CaptureComparison, ComparisonPage, PrincipalComparisonPage, PrincipalComparisonRow,
+  QuorumPlacementRow, QuorumScenarioRow, VhostCapacityRow,
+} from "../types/comparisons";
 import { ComparisonResults } from "./ComparisonResults";
 
 const noGaps = { beforeGaps: [], afterGaps: [] };
@@ -35,6 +38,51 @@ const ordinary: PrincipalComparisonPage = {
     }],
   }],
 };
+
+it("preserves quorum evidence states and ignores a stale placement page after changing categories", async () => {
+  const queue = { name: "orders", vhost: "/ops" };
+  const placement: QuorumPlacementRow = {
+    type: "quorum_placement", queue, before: null,
+    after: { members: [null], onlineMembers: [], leader: null, leaderOmitted: true, requiredMajority: 1, observedFailureMargin: -1 },
+    membersJoined: null, membersLeft: null, declaration: { kind: "type_changed", beforeType: "classic", afterType: "quorum" },
+    fields: { changed: [], gained: [], lost: [], unavailable: [] },
+  };
+  const side = { affected: true, leaderFailed: null, failedMembers: [], unmappedMembers: ["rabbit@B"],
+    memberMajorityAfterFailure: null, observedOnlineMajorityAfterFailure: null, observedFailureMarginAfterFailure: null };
+  const scenario: QuorumScenarioRow = {
+    type: "quorum_scenario", queue, before: side, after: { ...side, leaderFailed: false },
+    memberMajorityLost: false, observedOnlineMajorityLost: false,
+    fields: { changed: [], gained: ["leader_failed"], lost: ["failed_members"], unavailable: ["observed_failure_margin_after_failure"] },
+  };
+  const basePage = { comparisonId, expiresAt, offset: 0, limit: 20, total: 1 };
+  const placementPage: ComparisonPage = { ...basePage, category: "quorum_placement", items: [placement] };
+  let resolvePlacement!: (page: ComparisonPage) => void;
+  const pending = new Promise<ComparisonPage>((resolve) => { resolvePlacement = resolve; });
+  const readPage = vi.spyOn(api, "fetchComparisonPage")
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce({ ...basePage, category: "quorum_scenario", items: [scenario] })
+    .mockResolvedValueOnce(placementPage);
+  render(<ComparisonResults expectation={null} result={{ ...result, categories: [
+    { ...noGaps, category: "quorum_placement", count: 1, indeterminate: false },
+    { ...noGaps, category: "quorum_scenario", count: 1, indeterminate: true },
+  ] }} />);
+  const user = userEvent.setup();
+  const select = screen.getByRole("combobox", { name: "Result category" });
+  expect(select).toHaveValue("quorum_placement");
+  await user.selectOptions(select, "quorum_scenario");
+  expect(readPage.mock.calls[0]?.[3].aborted).toBe(true);
+  expect(await screen.findByText("Evidence gained: Leader failed")).toBeVisible();
+  expect(screen.getByText("Evidence lost: Failed members")).toBeVisible();
+  expect(screen.getByText("Evidence unavailable on both sides: Reported online margin after loss")).toBeVisible();
+  expect(screen.getAllByText("rabbit@B")).toHaveLength(2);
+  expect(screen.queryByText(/Known loss of/)).not.toBeInTheDocument();
+  await act(async () => { resolvePlacement(placementPage); });
+  expect(screen.queryByText(/Queue type changed/)).not.toBeInTheDocument();
+  await user.selectOptions(select, "quorum_placement");
+  expect(await screen.findByText("Queue type changed (classic → quorum)")).toBeVisible();
+  expect(screen.getByText("No quorum placement on this side.")).toBeVisible();
+  expect(screen.getAllByText("Name withheld")).toHaveLength(2);
+});
 
 function renderReport(comparison = result, principal = row) {
   const readSummary = vi.spyOn(api, "fetchComparisonPage").mockImplementation(async (_, category, offset) => ({
