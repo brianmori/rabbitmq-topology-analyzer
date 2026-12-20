@@ -363,7 +363,6 @@ export function TopologyExplorer({
     return readPolicyCheckRecovery(topology);
   });
   const [policyQueueId, setPolicyQueueId] = useState<string | null>(policyCheckRecovery?.queueNodeId ?? null);
-  const [failedBrokerNodes, setFailedBrokerNodes] = useState<ReadonlyArray<string>>(quorumRecovery?.failedNodes ?? []);
   const [routingSelection, setRoutingSelection] = useState<RoutingSelection>(() =>
     routingRecovery && "selection" in routingRecovery ? routingRecovery.selection : EMPTY_ROUTING_SELECTION,
   );
@@ -533,7 +532,7 @@ export function TopologyExplorer({
   useReportOnOpen(canOpenOperationReport && drawerTab === DEAD_LETTER_TAB && !routing.deadLetter.statusText,
     startDeadLetterCoverage);
   useReportOnOpen(canOpenOperationReport && drawerTab === QUORUM_TAB && !quorum.statusText,
-    () => quorum.start([]));
+    () => quorum.start());
 
   const settleUnavailableCycleResult = useCallback(
     (run: CycleRunResponse, error: ApiError) => {
@@ -2013,8 +2012,6 @@ export function TopologyExplorer({
                     <QuorumResiliencePanel
                       run={quorum}
                       computeRunActive={computeRunActive}
-                      failedNodes={failedBrokerNodes}
-                      onFailedNodesChange={setFailedBrokerNodes}
                       resourceVisibility={resourceVisibility}
                       onNavigateResource={navigateToGraphResource}
                       isWorkspaceCurrent={isWorkspaceCurrent}

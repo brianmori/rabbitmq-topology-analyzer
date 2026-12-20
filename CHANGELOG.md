@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Assign failure domains to captured quorum brokers and model simultaneous
+  domain and broker loss with signed majority margins and unmapped evidence.
 - Check one queue's selected policies, byte ceiling, and configured dead-letter
   exchange on both captures, with independent verdicts and evidence.
 - Compare virtual host queue and connection caps, captured queue counts, and

@@ -47,6 +47,7 @@ import type {
   QueueLimitsFilters,
   QueueLimitsPage,
   QuorumPage,
+  QuorumParameters,
   QuorumRunResponse,
   RoutingBatchRunResponse,
   RoutingCoverageFilters,
@@ -878,10 +879,10 @@ export async function fetchDeadLetterCoveragePage(
   return response.json() as Promise<DeadLetterCoveragePage>;
 }
 
-/** Starts or replays a captured quorum report or hypothetical broker loss. */
+/** Starts or replays captured quorum placement or a simultaneous loss scenario. */
 export async function startQuorumRun(
   snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
-  failedNodes: ReadonlyArray<string>,
+  { failedNodes, failedDomains, failureDomains }: QuorumParameters,
   idempotencyKey: string,
   signal: AbortSignal,
 ): Promise<QuorumRunResponse> {
@@ -890,7 +891,7 @@ export async function startQuorumRun(
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-    body: JSON.stringify({ source, analysisId, snapshotRevision, failedNodes }),
+    body: JSON.stringify({ source, analysisId, snapshotRevision, failedNodes, failedDomains, failureDomains }),
   }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "quorum_start_failed");
   return response.json() as Promise<QuorumRunResponse>;

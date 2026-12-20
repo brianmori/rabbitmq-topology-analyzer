@@ -11,14 +11,26 @@ from jobs.models import OperationKind  # noqa: TC001 - Pydantic resolves this at
 from jobs.schemas import RunResponse
 
 type BrokerNode = Annotated[str, StringConstraints(min_length=1)]
+type DomainName = Annotated[str, StringConstraints(min_length=1, max_length=120)]
+
+
+class QuorumDomainAssignment(CamelModel):
+    """One exact captured broker and its user-supplied failure domain."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    broker: BrokerNode
+    domain: DomainName
 
 
 class QuorumParameters(CamelModel):
-    """An empty selection requests just the captured baseline."""
+    """Assignments and simultaneous losses for one authorized capture."""
 
     model_config = ConfigDict(extra="forbid")
 
     failed_nodes: tuple[BrokerNode, ...] = ()
+    failed_domains: tuple[DomainName, ...] = ()
+    failure_domains: tuple[QuorumDomainAssignment, ...] = ()
 
 
 class QuorumStartRequest(QuorumParameters):
@@ -29,12 +41,11 @@ class QuorumStartRequest(QuorumParameters):
     snapshot_revision: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
 
 
-class QuorumResult(CamelModel):
-    """Summary with broker choices and the submitted scenario selection."""
+class QuorumResult(QuorumParameters):
+    """Summary with broker choices and the evaluated assignments and losses."""
 
     queue_count: int = Field(ge=0)
     broker_nodes: tuple[str, ...]
-    failed_nodes: tuple[str, ...]
 
 
 class QuorumRunResponse(RunResponse):
@@ -60,9 +71,11 @@ class QuorumImpact(CamelModel):
     """The SDK's hypothetical result, using the original group majority."""
 
     leader_failed: bool | None
-    failed_members: tuple[str, ...] | None
+    failed_members: tuple[str | None, ...] | None
+    unmapped_members: tuple[str | None, ...] | None
     member_majority_after_failure: bool | None
     observed_online_majority_after_failure: bool | None
+    observed_failure_margin_after_failure: int | None
 
 
 class QuorumQueueRow(CamelModel):
@@ -71,9 +84,9 @@ class QuorumQueueRow(CamelModel):
     node_id: str
     name: str
     vhost: str
-    members: tuple[str, ...] | None
+    members: tuple[str | None, ...] | None
     leader: str | None
-    online_members: tuple[str, ...] | None
+    online_members: tuple[str | None, ...] | None
     required_majority: int | None
     observed_online_majority: bool | None
     observed_failure_margin: int | None

@@ -812,8 +812,7 @@ test("reviews quorum placement and applies broker loss from the checkboxes", asy
     .toHaveText("rabbit@broker-a, rabbit@broker-b, rabbit@broker-c");
   await expect(evidence(known, "Captured leader")).toHaveText("rabbit@broker-a");
   await expect(evidence(known, "Required majority")).toHaveText("2");
-  await expect(evidence(known, "Reported online members that can be lost while keeping majority"))
-    .toHaveText("1");
+  await expect(evidence(known, "Reported online majority margin at capture")).toHaveText("+1");
   await expect(known.getByText("Reported online majority at capture", { exact: true })).toBeVisible();
   await expect(known.getByText("Meets required majority", { exact: true })).toBeVisible();
   await expect(incomplete.getByText("Unknown", { exact: true }).first()).toBeVisible();
@@ -856,6 +855,98 @@ test("reviews quorum placement and applies broker loss from the checkboxes", asy
     .toHaveText("Unknown");
   await expect(panel.getByText("Showing the previous evaluation.", { exact: true })).toHaveCount(0);
   expect(scenarios).toEqual([[], ["rabbit@broker-a"], ["rabbit@broker-a", "rabbit@broker-b"], []]);
+});
+
+test("models simultaneous quorum domain and broker loss and recovers the exact active scenario", async ({ page }) => {
+  const brokerA = "rabbit@broker-a";
+  const brokerB = "rabbit@broker-b";
+  const brokerC = "rabbit@broker-c";
+  const assignments = [{ broker: brokerA, domain: "zone 1" }, { broker: brokerB, domain: "zone 1" }, { broker: brokerC, domain: "zone 2" }];
+  const starts: Array<{ failedNodes: string[]; failedDomains: string[]; failureDomains: typeof assignments }> = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/quorum-runs") {
+      starts.push(request.postDataJSON());
+    }
+  });
+  let holdPolls = false;
+  await page.route("**/api/quorum-runs/*?*", (route) => holdPolls ? route.abort() : route.continue());
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture" });
+  await capture.selectOption("static:quorum-resilience");
+  await layoutReady(page);
+  await openResultsTab(page, "Quorum resilience");
+  const panel = page.getByRole("tabpanel", { name: "Quorum resilience" });
+  await expect(panel.getByText("Quorum queues 1–2 of 2")).toBeVisible();
+  const viewport = page.locator(".react-flow__viewport");
+  const originalTransform = await viewport.evaluate((element) => element.style.transform);
+
+  const editor = panel.getByText("Assign failure domains", { exact: true });
+  await editor.press("Enter");
+  for (const { broker, domain } of assignments) {
+    await panel.getByRole("textbox", { name: `Failure domain for ${broker}`, exact: true }).fill(domain);
+  }
+  expect(starts).toHaveLength(1);
+  const apply = panel.getByRole("button", { name: "Apply failure domains" });
+  await apply.press("Enter");
+  await expect(panel.getByText("Evaluated failure-domain assignments")).toBeVisible();
+  await expect(apply).toBeFocused();
+
+  const lossDomains = panel.getByRole("group", { name: "Failure domains to lose hypothetically" });
+  const zone1 = lossDomains.getByRole("checkbox", { name: "zone 1", exact: true });
+  await zone1.press("Space");
+  await expect(panel.getByRole("heading", { name: "Hypothetical loss of domains zone 1", exact: true })).toBeVisible();
+  await expect(zone1).toBeFocused();
+  const rows = panel.getByRole("list", { name: "Quorum queue evidence" }).locator(":scope > li");
+  const payments = rows.filter({ hasText: "vhost /payments" });
+  const ops = rows.filter({ hasText: "vhost /ops" });
+  const evidence = (row: Locator, field: string) => row.getByText(field, { exact: true }).locator("..").locator("dd");
+  await payments.locator("summary").press("Enter");
+  await expect(evidence(payments, "Required majority")).toHaveText("2");
+  await expect(evidence(payments, "Replica members lost in scenario")).toHaveText(`${brokerA}, ${brokerB}`);
+  await expect(evidence(payments, "Captured leader lost in scenario")).toHaveText("Yes");
+  await expect(evidence(payments, "Unmapped replica members")).toHaveText("None");
+  await expect(evidence(payments, "Reported online majority margin after loss")).toHaveText("−1");
+  await expect(payments.getByText("Below required majority", { exact: true })).toHaveCount(2);
+  await expect(evidence(ops, "Remaining replica majority")).toHaveText("Unknown");
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
+
+  const brokerPicker = panel.getByRole("group", { name: "Captured broker nodes to lose hypothetically" });
+  const loseA = brokerPicker.getByRole("checkbox", { name: brokerA, exact: true });
+  holdPolls = true;
+  const startCount = starts.length;
+  // Flip the domain off and back on and select a broker inside that domain in one batch of edits.
+  await panel.evaluate((element) => {
+    const inputFor = (label: string) => Array.from(element.querySelectorAll("label"))
+      .find((item) => item.textContent?.trim() === label)?.querySelector<HTMLInputElement>("input[type=checkbox]");
+    const zone = inputFor("zone 1");
+    zone?.click();
+    inputFor("rabbit@broker-a")?.click();
+    zone?.click();
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const stored = sessionStorage.getItem("rabbitmq-topology-active-quorum-run");
+    return stored ? JSON.parse(stored) : null;
+  })).toMatchObject({ runId: expect.any(String), failedNodes: [brokerA], failedDomains: ["zone 1"], failureDomains: assignments });
+  expect(starts).toHaveLength(startCount + 1);
+  holdPolls = false;
+  await page.reload();
+  await expect(panel.getByRole("heading", { name: `Hypothetical loss of ${brokerA} and domains zone 1` })).toBeVisible();
+  expect(starts).toHaveLength(startCount + 1);
+  await expect(zone1).toBeChecked();
+  await expect(loseA).toBeChecked();
+  await editor.press("Enter");
+  await expect(panel.getByRole("textbox", { name: `Failure domain for ${brokerC}`, exact: true })).toHaveValue("zone 2");
+  await payments.locator("summary").press("Enter");
+  await expect(evidence(payments, "Replica members lost in scenario")).toHaveText(`${brokerA}, ${brokerB}`);
+  await expect(evidence(payments, "Reported online majority margin after loss")).toHaveText("−1");
+
+  const clear = panel.getByRole("button", { name: "Clear loss selection" });
+  await clear.press("Enter");
+  await expect(panel.getByRole("heading", { name: /^Hypothetical loss of/ })).toHaveCount(0);
+  await expect(clear).toBeFocused();
+  expect(starts.at(-1)).toMatchObject({ failedNodes: [], failedDomains: [], failureDomains: assignments });
+  await expect(zone1).not.toBeChecked();
+  await expect(loseA).not.toBeChecked();
 });
 
 test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targets", async ({ page }) => {

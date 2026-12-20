@@ -1,7 +1,9 @@
 import { useLayoutEffect, useState } from "react";
 import { ApiError, fetchQuorumPage } from "../api/topology";
+import { sameQuorumParameters } from "../operations/quorum";
 import type { useQuorumRun } from "../operations/useQuorumRun";
-import type { QuorumPage, QuorumQueueRow } from "../types/topology";
+import type { QuorumPage, QuorumParameters, QuorumQueueRow } from "../types/topology";
+import { QuorumFailureDomains } from "./QuorumFailureDomains";
 import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
 
 interface QueueNavigation {
@@ -20,14 +22,21 @@ function majorityLabel(value: boolean | null) {
   return value ? "Meets required majority" : "Below required majority";
 }
 
-function brokerList(nodes: ReadonlyArray<string> | null) {
+function brokerList(nodes: ReadonlyArray<string | null> | null, empty = "None reported") {
   if (nodes === null) return "Not captured";
-  return nodes.length === 0 ? "None reported" : nodes.join(", ");
+  return nodes.length === 0 ? empty : nodes.map((name) => name ?? "Name omitted").join(", ");
 }
 
-function QuorumQueue({ row, resourceVisibility, onNavigateResource }: QueueNavigation & { row: QuorumQueueRow }) {
+function signedMargin(margin: number | null) {
+  if (margin === null) return "Unknown";
+  if (margin < 0) return `−${-margin}`;
+  return margin > 0 ? `+${margin}` : "0";
+}
+
+function QuorumQueue({ row, showUnmapped, resourceVisibility, onNavigateResource }: QueueNavigation & {
+  row: QuorumQueueRow; showUnmapped: boolean;
+}) {
   const label = `${row.name} · vhost ${row.vhost}`;
-  const margin = row.observedFailureMargin;
   const { impact } = row;
   const onlineMajority = impact ? impact.observedOnlineMajorityAfterFailure : row.observedOnlineMajority;
   return (
@@ -51,13 +60,14 @@ function QuorumQueue({ row, resourceVisibility, onNavigateResource }: QueueNavig
           <div><dt>Reported online members</dt><dd>{brokerList(row.onlineMembers)}</dd></div>
           {impact && <div><dt>Reported online majority at capture</dt><dd>{majorityLabel(row.observedOnlineMajority)}</dd></div>}
           <div><dt>Required majority</dt><dd>{row.requiredMajority ?? "Unknown"}</dd></div>
-          <div><dt>Reported online members that can be lost while keeping majority</dt>
-            <dd>{margin === null ? "Unknown" : margin < 0 ? "Already below majority" : margin}</dd>
-          </div>
+          <div><dt>Reported online majority margin at capture</dt><dd>{signedMargin(row.observedFailureMargin)}</dd></div>
           {impact && <>
             <div><dt>Replica members lost in scenario</dt><dd>{brokerList(impact.failedMembers)}</dd></div>
             <div><dt>Captured leader lost in scenario</dt>
               <dd>{impact.leaderFailed === null ? "Unknown" : impact.leaderFailed ? "Yes" : "No"}</dd></div>
+            {showUnmapped && <div><dt>Unmapped replica members</dt><dd>{brokerList(impact.unmappedMembers, "None")}</dd></div>}
+            <div><dt>Reported online majority margin after loss</dt>
+              <dd>{signedMargin(impact.observedFailureMarginAfterFailure)}</dd></div>
           </>}
         </dl>
       </details>
@@ -76,6 +86,8 @@ function QuorumResults({ run, onRestart, computeRunActive, isWorkspaceCurrent, r
   } | null>(null);
   const current = response?.offset === offset && response.attempt === attempt ? response.value : null;
   const page = current && "page" in current ? current.page : null;
+  const { failedNodes, failedDomains, failureDomains } = run.result;
+  const losses = [failedNodes.join(", "), failedDomains.length ? `domains ${failedDomains.join(", ")}` : ""].filter(Boolean);
 
   useLayoutEffect(() => {
     const controller = new AbortController();
@@ -100,12 +112,16 @@ function QuorumResults({ run, onRestart, computeRunActive, isWorkspaceCurrent, r
 
   return (
     <section className="routing-evidence" aria-label="Quorum queue results">
-      {run.result.failedNodes.length > 0 && <div>
-        <h4>Hypothetical loss of {run.result.failedNodes.join(", ")}</h4>
+      {losses.length > 0 && <div>
+        <h4>Hypothetical loss of {losses.join(" and ")}</h4>
         <p className="field-hint">
           The report compares the replicas that remain and those still reported online with the queue’s original required majority.
         </p>
       </div>}
+      {failureDomains.length > 0 && <details>
+        <summary>Evaluated failure-domain assignments</summary>
+        <ul>{failureDomains.map(({ broker, domain }) => <li key={broker}>{broker} · {domain}</li>)}</ul>
+      </details>}
       {!current && <p role="status">Loading quorum queue results…</p>}
       {current && "error" in current && <div className="routing-actions">
         <p role="alert">{current.error}</p>
@@ -118,7 +134,8 @@ function QuorumResults({ run, onRestart, computeRunActive, isWorkspaceCurrent, r
         <p role="status">{page.total === 0 ? "No captured quorum queues."
           : `Quorum queues ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`}</p>
         {page.items.length > 0 && <ul className="routing-coverage-list" aria-label="Quorum queue evidence">
-          {page.items.map((row) => <QuorumQueue key={row.nodeId} row={row} {...navigation} />)}
+          {page.items.map((row) => <QuorumQueue key={row.nodeId} row={row}
+            showUnmapped={failedDomains.length > 0} {...navigation} />)}
         </ul>}
       </>}
       {run.result.queueCount > (page?.limit ?? 20) && <div className="cycle-pagination" aria-label="Quorum result pages">
@@ -134,25 +151,39 @@ function QuorumResults({ run, onRestart, computeRunActive, isWorkspaceCurrent, r
 interface QuorumResiliencePanelProps extends Omit<ResultProps, "run"> {
   run: ReturnType<typeof useQuorumRun>;
   computeRunActive: boolean;
-  failedNodes: ReadonlyArray<string>;
-  onFailedNodesChange: (nodes: ReadonlyArray<string>) => void;
 }
 
-export function QuorumResiliencePanel({ run, computeRunActive, failedNodes, onFailedNodesChange,
+function toggleName(names: ReadonlyArray<string>, name: string, checked: boolean) {
+  return checked ? [...new Set([...names, name])] : names.filter((item) => item !== name);
+}
+
+export function QuorumResiliencePanel({ run, computeRunActive,
   ...resultsProps }: QuorumResiliencePanelProps) {
   const brokers = run.completed?.result.brokerNodes ?? [];
-  const evaluatedNodes = run.completed?.result.failedNodes ?? [];
-  const selectionChanged = failedNodes.length !== evaluatedNodes.length ||
-    failedNodes.some((node) => !evaluatedNodes.includes(node));
+  const { failureDomains, failedNodes, failedDomains } = run.parameters;
+  const domains = [...new Set(failureDomains.map(({ domain }) => domain))].sort();
+  const selectionChanged = run.completed !== null && !sameQuorumParameters(run.parameters, run.completed.result);
   const pickerBusy = computeRunActive && !run.scheduling;
+  const canClear = !pickerBusy && (failedNodes.length > 0 || failedDomains.length > 0);
+
+  function toggleLoss(key: "failedNodes" | "failedDomains", name: string, checked: boolean) {
+    if (pickerBusy) return;
+    run.editScenario((current) => ({ ...current, [key]: toggleName(current[key], name, checked) }));
+  }
+
+  function applyDomains(assignments: QuorumParameters["failureDomains"]) {
+    const assigned = new Set(assignments.map(({ domain }) => domain));
+    run.editScenario((current) => ({ ...current, failureDomains: assignments,
+      failedDomains: current.failedDomains.filter((domain) => assigned.has(domain)) }));
+  }
   return (
     <section className="routing-panel" aria-labelledby="quorum-resilience-heading">
       <h3 id="quorum-resilience-heading">Quorum resilience</h3>
-      <p className="field-hint">Review replica placement and majority from the selected capture. Broker loss scenarios use that captured evidence. Live availability can differ.</p>
+      <p className="field-hint">Review captured replica placement and model simultaneous broker or domain loss. Live availability can differ.</p>
       <div className="routing-actions">
         {run.statusText && !run.active && (!run.completed || selectionChanged) && (
           <button type="button" className="secondary-button" disabled={computeRunActive}
-            onClick={() => run.start(failedNodes)}>Retry quorum evaluation</button>
+            onClick={() => run.start()}>Retry quorum evaluation</button>
         )}
         {run.canCancel && <button type="button" className="secondary-button" onClick={run.cancel}>Cancel quorum resilience</button>}
         {run.canRetry && <button type="button" className="secondary-button" onClick={run.retry}>Retry quorum request</button>}
@@ -160,28 +191,38 @@ export function QuorumResiliencePanel({ run, computeRunActive, failedNodes, onFa
       <p className="operation-status">
         {run.statusText || (computeRunActive ? "Waiting for the current analysis to finish…" : "Loading captured quorum placement…")}
       </p>
-      {brokers.length > 0 && <fieldset className="routing-queue-picker">
-        <legend>Captured broker nodes to lose hypothetically</legend>
-        <div className="routing-queue-options">
-          {brokers.map((broker) => <label key={broker}>
-            <input type="checkbox" aria-disabled={pickerBusy} checked={failedNodes.includes(broker)} onChange={(event) => {
-              if (pickerBusy) return;
-              const next = event.target.checked
-                ? [...failedNodes, broker]
-                : failedNodes.filter((name) => name !== broker);
-              onFailedNodesChange(next);
-              run.scheduleBrokerSelection(next);
-            }} />
-            {broker}
-          </label>)}
-        </div>
+      {brokers.length > 0 && <div className="quorum-controls">
+        <QuorumFailureDomains brokers={brokers} assignments={failureDomains} busy={pickerBusy} onApply={applyDomains} />
+        <fieldset className="routing-queue-picker">
+          <legend>Captured broker nodes to lose hypothetically</legend>
+          <div className="routing-queue-options">
+            {brokers.map((broker) => <label key={broker}>
+              <input type="checkbox" aria-disabled={pickerBusy} checked={failedNodes.includes(broker)}
+                onChange={(event) => toggleLoss("failedNodes", broker, event.target.checked)} />
+              {broker}
+            </label>)}
+          </div>
+        </fieldset>
+        {domains.length > 0 && <fieldset className="routing-queue-picker">
+          <legend>Failure domains to lose hypothetically</legend>
+          <div className="routing-queue-options">
+            {domains.map((domain) => <label key={domain}>
+              <input type="checkbox" aria-disabled={pickerBusy} checked={failedDomains.includes(domain)}
+                onChange={(event) => toggleLoss("failedDomains", domain, event.target.checked)} />
+              {domain}
+            </label>)}
+          </div>
+        </fieldset>}
+        <button type="button" className="secondary-button" aria-disabled={!canClear} onClick={() => {
+          if (canClear) run.editScenario((current) => ({ ...current, failedNodes: [], failedDomains: [] }));
+        }}>Clear loss selection</button>
         {selectionChanged && <p className="field-hint">Showing the previous evaluation.</p>}
-      </fieldset>}
+      </div>}
       {run.completed && brokers.length === 0 && run.completed.result.queueCount > 0 && (
-        <p>No broker node names were captured for these quorum queues.</p>
+        <p>No selectable broker names are available for these quorum queues.</p>
       )}
       {run.completed && <QuorumResults key={run.completed.runId} run={run.completed}
-        onRestart={() => run.start(failedNodes)} computeRunActive={computeRunActive} {...resultsProps} />}
+        onRestart={() => run.start()} computeRunActive={computeRunActive} {...resultsProps} />}
     </section>
   );
 }

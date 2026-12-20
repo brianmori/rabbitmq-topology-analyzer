@@ -695,10 +695,20 @@ export interface DeadLetterCoveragePage {
   items: ReadonlyArray<DeadLetterCoverageRow>;
 }
 
-export interface QuorumResult {
+export interface QuorumDomainAssignment {
+  broker: string;
+  domain: string;
+}
+
+export interface QuorumParameters {
+  failedNodes: ReadonlyArray<string>;
+  failedDomains: ReadonlyArray<string>;
+  failureDomains: ReadonlyArray<QuorumDomainAssignment>;
+}
+
+export interface QuorumResult extends QuorumParameters {
   queueCount: number;
   brokerNodes: ReadonlyArray<string>;
-  failedNodes: ReadonlyArray<string>;
 }
 
 export interface QuorumRunResponse extends RunBase {
@@ -710,17 +720,19 @@ export interface QuorumQueueRow {
   nodeId: string;
   name: string;
   vhost: string;
-  members: ReadonlyArray<string> | null;
+  members: ReadonlyArray<string | null> | null;
   leader: string | null;
-  onlineMembers: ReadonlyArray<string> | null;
+  onlineMembers: ReadonlyArray<string | null> | null;
   requiredMajority: number | null;
   observedOnlineMajority: boolean | null;
   observedFailureMargin: number | null;
   impact: {
     leaderFailed: boolean | null;
-    failedMembers: ReadonlyArray<string> | null;
+    failedMembers: ReadonlyArray<string | null> | null;
+    unmappedMembers: ReadonlyArray<string | null> | null;
     memberMajorityAfterFailure: boolean | null;
     observedOnlineMajorityAfterFailure: boolean | null;
+    observedFailureMarginAfterFailure: number | null;
   } | null;
 }
 
