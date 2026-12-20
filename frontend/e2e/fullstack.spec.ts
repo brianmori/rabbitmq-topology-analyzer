@@ -598,6 +598,105 @@ test("compares virtual host capacity with exact values, keyboard paging, and mis
   await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
 });
 
+test("compares queue policy with no selected capture and combines it with a routing expectation", async ({ page }) => {
+  const fixtures = resolve(import.meta.dirname, "fixtures/static");
+  const [definitions, queues, exchanges] = await Promise.all([
+    readFile(resolve(fixtures, "policy-inventory.definitions.json"), "utf8"),
+    readFile(resolve(fixtures, "policy-inventory.queues.json")),
+    readFile(resolve(fixtures, "policy-inventory.exchanges.json")),
+  ]);
+  const captureWithLimit = (limit: number) => {
+    const capture = JSON.parse(definitions);
+    capture.policies[1].definition["max-length-bytes"] = limit;
+    capture.queues[0].arguments["x-dead-letter-exchange"] = "";
+    capture.bindings.push({ source: "events", vhost: "/east", destination: "events",
+      destination_type: "queue", routing_key: "events", arguments: {} });
+    return Buffer.from(JSON.stringify(capture));
+  };
+
+  // Only the catalogue is empty for this journey. The browser submits and pages real FastAPI comparison results.
+  await page.route("**/api/analyses", (route) => route.fulfill({ json: { static: [], session: [] } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
+  const open = page.getByRole("button", { name: "Compare captures", exact: true });
+  await open.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  const file = (name: string, buffer: Buffer) => ({ name, mimeType: "application/json", buffer });
+  for (const [side, limit] of [["Before", 2048], ["After", 8192]] as const) {
+    await dialog.getByLabel(`${side} definitions export`).setInputFiles(file(`${side}.json`, captureWithLimit(limit)));
+    await dialog.getByRole("group", { name: side, exact: true })
+      .getByText("Optional observations and hosts", { exact: true }).press("Enter");
+    await dialog.getByLabel(`${side} queue observations`).setInputFiles(file("queues.json", queues));
+    await dialog.getByLabel(`${side} exchange observations`).setInputFiles(file("exchanges.json", exchanges));
+  }
+
+  const includePolicy = dialog.getByRole("checkbox", { name: "Check policy", exact: true });
+  await includePolicy.press("Space");
+  const vhost = dialog.getByRole("textbox", { name: "Virtual host for policy check" });
+  const queue = dialog.getByRole("textbox", { name: "Queue to check" });
+  await vhost.fill("/east");
+  await queue.fill("events");
+  const run = dialog.getByRole("button", { name: "Run comparison" });
+  await run.press("Enter");
+  await expect(dialog.getByRole("alert")).toHaveText("Select and complete at least one policy condition.");
+  const selectRegular = dialog.getByRole("checkbox", { name: "Require regular policy" });
+  await expect(selectRegular).toBeFocused();
+  await selectRegular.press("Space");
+  const policyName = dialog.getByRole("textbox", { name: "Regular policy name" });
+  await policyName.fill("shared");
+  await dialog.getByRole("checkbox", { name: "Check effective byte limit" }).check();
+  const maximum = dialog.getByRole("textbox", { name: "Maximum bytes" });
+  await maximum.fill("4096");
+  const includeExchange = dialog.getByRole("checkbox", { name: "Check configured dead-letter exchange" });
+  await includeExchange.check();
+  await run.press("Enter");
+
+  const policy = dialog.getByRole("region", { name: "Policy check", exact: true });
+  const before = policy.getByRole("region", { name: "Before policy check" });
+  const after = policy.getByRole("region", { name: "After policy check" });
+  await expect(before.getByRole("heading")).toHaveText(/overall verdict · satisfied/);
+  await expect(after.getByRole("heading")).toHaveText(/overall verdict · violated/);
+  await expect(before.getByText("Regular policy (shared) · 2048")).toBeVisible();
+  await expect(after.getByText("Regular policy (shared) · 8192")).toBeVisible();
+  await expect(after.getByText(/Configured dead-letter exchange is .*default exchange/)).toBeVisible();
+  await expect(policy.getByText(/Target presence and message delivery are separate/)).toBeVisible();
+  const routing = dialog.getByRole("region", { name: "Routing expectation" });
+  await expect(routing).toHaveCount(0);
+
+  const edit = dialog.getByRole("button", { name: "Edit inputs" });
+  await edit.press("Enter");
+  await expect(includePolicy).toBeChecked();
+  await expect(vhost).toHaveValue("/east");
+  await expect(queue).toHaveValue("events");
+  await expect(policyName).toHaveValue("shared");
+  await expect(maximum).toHaveValue("4096");
+  await expect(includeExchange).toBeChecked();
+  await expect(dialog.getByRole("textbox", { name: "Dead-letter exchange name" })).toHaveValue("");
+  await maximum.fill("9007199254740993");
+  await dialog.getByRole("checkbox", { name: "Check a routing expectation" }).check();
+  await dialog.getByLabel("Origin virtual host").fill("/east");
+  await dialog.getByLabel("Origin exchange").fill("events");
+  await dialog.getByLabel("Routing key context").selectOption("concrete");
+  await dialog.getByRole("textbox", { name: "Routing key", exact: true }).fill("events");
+  await dialog.getByRole("button", { name: "Add queue" }).press("Enter");
+  await dialog.getByLabel("Queue virtual host", { exact: true }).fill("/east");
+  await dialog.getByLabel("Queue name", { exact: true }).fill("events");
+  await run.press("Enter");
+  await expect(routing.getByText("Before: satisfied", { exact: true })).toBeVisible();
+  await expect(routing.getByText("After: satisfied", { exact: true })).toBeVisible();
+  await expect(after.getByRole("heading")).toHaveText(/overall verdict · satisfied/);
+  await expect(after.getByText("Effective byte limit at most 9007199254740993 bytes")).toBeVisible();
+
+  await edit.press("Enter");
+  await includePolicy.uncheck();
+  await run.press("Enter");
+  await expect(routing.getByText("After: satisfied", { exact: true })).toBeVisible();
+  await expect(policy).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
+});
+
 test("pages effective queue settings with Before and After evidence", async ({ page }) => {
   const fixture = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"), "utf8");
   const before = JSON.parse(fixture);

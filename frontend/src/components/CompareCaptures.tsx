@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { ApiError, compareCaptures, type CaptureFiles } from "../api/topology";
+import { usePolicyCheckDraft } from "../operations/policyCheckDraft";
 import { ROUTING_EXPECTATIONS } from "../operations/routing";
-import type { CaptureComparison, ComparisonExpectation } from "../types/comparisons";
+import type { CaptureComparison, ComparisonExpectation, ComparisonPolicyCheck } from "../types/comparisons";
 import type { RoutingExpectation } from "../types/topology";
 import { ComparisonResults } from "./ComparisonResults";
+import { PolicyCheckFields } from "./PolicyCheckFields";
 import { RoutingKeyField } from "./RoutingKeyField";
 
 type CaptureSide = "before" | "after";
@@ -84,15 +86,22 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
   const focusQueue = useRef<number | null>(null);
   const addQueue = useRef<HTMLButtonElement>(null);
   const confirmation = useRef<HTMLInputElement>(null);
+  const policyFields = useRef<HTMLFieldSetElement>(null);
   const run = useRef<HTMLButtonElement>(null);
   const [queueRows, setQueueRows] = useState<ReadonlyArray<number>>([]);
   const [includeExpectation, setIncludeExpectation] = useState(false);
+  const [includePolicyCheck, setIncludePolicyCheck] = useState(false);
+  const policyDraft = usePolicyCheckDraft();
   const [expectationKind, setExpectationKind] = useState<RoutingExpectation>("reaches_all");
   const [confirmSameCluster, setConfirmSameCluster] = useState(false);
   const [routingKey, setRoutingKey] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ message: string; needsConfirmation?: boolean } | null>(null);
-  const [result, setResult] = useState<{ report: CaptureComparison; expectation: ComparisonExpectation | null } | null>(null);
+  const [result, setResult] = useState<{
+    report: CaptureComparison;
+    expectation: ComparisonExpectation | null;
+    policyCheck: ComparisonPolicyCheck | null;
+  } | null>(null);
   const [editingInputs, setEditingInputs] = useState(false);
   const showForm = !result || editingInputs;
   const requiresQueue = expectationKind === "reaches_all" || expectationKind === "reaches_any";
@@ -134,6 +143,11 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
       addQueue.current?.focus();
       return;
     }
+    if (includePolicyCheck && !policyDraft.valid) {
+      setError({ message: "Select and complete at least one policy condition." });
+      policyFields.current?.querySelector<HTMLInputElement>('input[type="checkbox"]')?.focus();
+      return;
+    }
     const expectation: ComparisonExpectation | null = includeExpectation ? {
       originVhost: String(form.get("origin-vhost")),
       originExchange: String(form.get("origin-exchange")),
@@ -143,15 +157,20 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
         vhost: String(form.get(`queue-vhost-${row}`)), name: String(form.get(`queue-name-${row}`)),
       })),
     } : null;
+    const policyCheck: ComparisonPolicyCheck | null = includePolicyCheck ? {
+      vhost: String(form.get("policy-vhost")),
+      queueName: String(form.get("policy-queue")),
+      conditions: policyDraft.conditions,
+    } : null;
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
     setResult(null);
     try {
-      const report = await compareCaptures(before, after, confirmSameCluster, expectation, controller.signal);
+      const report = await compareCaptures(before, after, { confirmSameCluster, expectation, policyCheck }, controller.signal);
       if (!controller.signal.aborted) {
         setEditingInputs(false);
-        setResult({ report, expectation });
+        setResult({ report, expectation, policyCheck });
       }
     } catch (failure) {
       if (!controller.signal.aborted) {
@@ -248,6 +267,18 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
             setQueueRows([...queueRows, row]);
           }}>Add queue</button>
         </fieldset>
+        <label className="comparison-check">
+          <input type="checkbox" checked={includePolicyCheck} onChange={(event) => setIncludePolicyCheck(event.target.checked)} />
+          Check policy
+        </label>
+        <fieldset ref={policyFields} className="comparison-fields" disabled={!includePolicyCheck} hidden={!includePolicyCheck}>
+          <legend>Queue policy check</legend>
+          <div className="comparison-columns">
+            <label>Virtual host for policy check<input name="policy-vhost" defaultValue="/" /></label>
+            <label>Queue to check<input name="policy-queue" required /></label>
+          </div>
+          <PolicyCheckFields draft={policyDraft.draft} setDraft={policyDraft.setDraft} />
+        </fieldset>
       </fieldset>
       <div className="comparison-actions">
         <button ref={run} type="submit" className="primary-button" disabled={pending}>Run comparison</button>
@@ -256,6 +287,7 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
       {pending && <p role="status" className="capture-dialog__status">Uploading and comparing captures…</p>}
       {error && !error.needsConfirmation && <p role="alert" className="capture-dialog__error">{error.message}</p>}
     </form>
-    {result && <ComparisonResults key={result.report.comparisonId} result={result.report} expectation={result.expectation} />}
+    {result && <ComparisonResults key={result.report.comparisonId} result={result.report}
+      expectation={result.expectation} policyCheck={result.policyCheck} />}
   </dialog>;
 }

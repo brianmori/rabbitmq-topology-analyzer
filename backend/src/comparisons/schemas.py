@@ -18,6 +18,7 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic resolve
 
 from core.query import StrictQuery
 from core.schemas import CamelModel
+from policy_checks.schemas import PolicyCheckConditions, PolicyConditionEvidence  # noqa: TC001 - Pydantic resolves at runtime.
 from topology.schemas import ConfiguredVhostCap, QueueLimitSetting  # noqa: TC001 - Pydantic resolves at runtime.
 
 
@@ -67,6 +68,15 @@ class ExpectationInput(CamelModel):
     routing_key: str | None
     expectation: RoutingConditionKind
     queues: tuple[QueueIdentity, ...]
+
+
+class PolicyCheckInput(CamelModel):
+    """One exact queue identity and its ordered policy conditions."""
+
+    model_config = ConfigDict(extra="forbid")
+    vhost: str
+    queue_name: str = Field(min_length=1)
+    conditions: PolicyCheckConditions
 
 
 class ResourceIdentity(CamelModel):
@@ -325,12 +335,28 @@ class RoutingComparison(CamelModel):
     after: RoutingOutcome
 
 
+class PolicyOutcome(CamelModel):
+    """One side's verdict, ordered captured evidence, and SDK gaps."""
+
+    verdict: RoutingVerdict
+    gaps: tuple[ComparisonGap, ...]
+    conditions: tuple[PolicyConditionEvidence, ...]
+
+
+class PolicyComparison(CamelModel):
+    """Outcomes of the same policy check on both staged captures."""
+
+    before: PolicyOutcome
+    after: PolicyOutcome
+
+
 class ComparisonSummary(CamelModel):
     """Fixed-size summary persisted at the start of the indexed report."""
 
     cluster_identity: Literal["captured", "confirmed"]
     categories: tuple[CategorySummary, ...]
     routing: RoutingComparison | None
+    policy_check: PolicyComparison | None = None
     permission_evidence: PermissionComparisonEvidence
 
 

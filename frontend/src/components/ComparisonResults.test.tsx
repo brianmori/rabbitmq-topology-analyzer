@@ -18,7 +18,7 @@ const row: PrincipalComparisonRow = {
   managementTags: { ...noGaps, beforeCount: 1, afterCount: 2, addedCount: 1, removedCount: 0 },
 };
 const result: CaptureComparison = {
-  comparisonId, expiresAt, clusterIdentity: "captured", routing: null,
+  comparisonId, expiresAt, clusterIdentity: "captured", routing: null, policyCheck: null,
   categories: [{ ...noGaps, category: "principals", count: 21, indeterminate: true }],
   permissionEvidence: { ordinary: noGaps, users: noGaps,
     topic: { beforeGaps: [], afterGaps: ["topic_permissions_not_captured"] } },
@@ -139,4 +139,36 @@ it("shows exact virtual host capacity values and presents edits alongside a gap"
   expect(screen.getByText("Confirmed changes · Maximum queues, Maximum connections")).toBeVisible();
   expect(screen.getByText("Comparison unavailable · Captured queue count")).toBeVisible();
   expect(read).toHaveBeenCalledWith(comparisonId, "vhost_capacity", 0, expect.any(AbortSignal));
+});
+
+it("shows the policy comparison's ordered evidence and separates unavailable settings from unset and inapplicable", () => {
+  vi.spyOn(api, "fetchComparisonPage").mockImplementation(() => new Promise(() => {}));
+  render(<ComparisonResults expectation={null} policyCheck={{ vhost: "/east", queueName: "events", conditions: [
+    { kind: "dead_letter_exchange_is", exchangeName: "" },
+    { kind: "byte_limit_at_most", maxBytes: "9007199254740993" },
+    { kind: "selects_policy", policyKind: "operator", policyName: "shared" },
+  ] }} result={{ ...result, policyCheck: {
+    before: { verdict: "violated", gaps: [], conditions: [
+      { verdict: "violated", selection: null, setting: { status: "not_applicable", value: null, evidence: [], uncertainties: [] } },
+      { verdict: "satisfied", selection: null, setting: { status: "known", value: "9007199254740993", uncertainties: [],
+        evidence: [{ source: "operator_policy", policyName: "shared", value: "9007199254740993", valueOmitted: false }] } },
+      { verdict: "undetermined", setting: null, selection: { status: "not_captured", policyName: null } },
+    ] },
+    after: { verdict: "violated", gaps: ["queues_not_captured"], conditions: [
+      { verdict: "violated", selection: null, setting: { status: "unset", value: null, evidence: [], uncertainties: [] } },
+      { verdict: "undetermined", selection: null, setting: null },
+      { verdict: "satisfied", selection: { status: "selected", policyName: null }, setting: null },
+    ] },
+  } }} />);
+  const before = within(screen.getByRole("region", { name: "Before policy check" }));
+  const after = within(screen.getByRole("region", { name: "After policy check" }));
+  expect(before.getAllByRole("listitem")[0]).toHaveTextContent(/Configured dead-letter exchange is .*default exchange.* · violated/);
+  expect(before.getByText("Configured exchange · Inapplicable")).toBeVisible();
+  expect(before.getByText("Operator policy (shared) · 9007199254740993")).toBeVisible();
+  expect(before.getByText("Policy selection evidence unavailable in this capture.")).toBeVisible();
+  expect(after.getByText(/missing the queues section/)).toBeVisible();
+  expect(after.getByText("Configured exchange · Unset")).toBeVisible();
+  expect(after.getByText("Evidence unavailable.")).toBeVisible();
+  expect(after.getByText("Broker selected a policy. Name omitted.")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Routing expectation" })).not.toBeInTheDocument();
 });

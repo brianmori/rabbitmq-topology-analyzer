@@ -48,6 +48,9 @@ class DeadLetterExchangeIs(_Condition):
 type PolicyCheckCondition = Annotated[
     SelectsPolicy | ByteLimitAtMost | DeadLetterExchangeIs, Field(discriminator="kind")
 ]
+type PolicyCheckConditions = Annotated[
+    tuple[PolicyCheckCondition, ...], Field(min_length=1, max_length=4)
+]
 
 
 class PolicyCheckParameters(CamelModel):
@@ -56,7 +59,7 @@ class PolicyCheckParameters(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
     queue_node_id: str
-    conditions: tuple[PolicyCheckCondition, ...] = Field(min_length=1, max_length=4)
+    conditions: PolicyCheckConditions
 
 
 class PolicyCheckStartRequest(PolicyCheckParameters):
@@ -74,13 +77,18 @@ class PolicySelectorEvidence(CamelModel):
     policy_name: str | None
 
 
-class PolicyConditionOutcome(CamelModel):
-    """The SDK verdict and safe evidence for one submitted condition."""
+class PolicyConditionEvidence(CamelModel):
+    """The SDK verdict and safe captured evidence for one condition."""
 
-    condition: PolicyCheckCondition
     verdict: RoutingVerdict
     selection: PolicySelectorEvidence | None = None
     setting: QueueLimitSetting[str] | None = None
+
+
+class PolicyConditionOutcome(PolicyConditionEvidence):
+    """A condition outcome associated with a single workbench snapshot."""
+
+    condition: PolicyCheckCondition
     target_in_graph: bool | None = None
 
 

@@ -27,6 +27,7 @@ from comparisons.schemas import (
     ComparisonPageQuery,
     ComparisonResponse,
     ExpectationInput,
+    PolicyCheckInput,
     PrincipalComparisonPage,
     PrincipalDetailKind,
     PrincipalDetailQuery,
@@ -197,6 +198,7 @@ async def submit_comparison(
     _query: NoQuery,
     confirm_same_cluster: Annotated[Literal["true", "false"], Form()] = "false",
     routing_expectation: Annotated[str | None, Form()] = None,
+    policy_check: Annotated[str | None, Form()] = None,
 ) -> ComparisonResponse:
     """Compare one Before and After upload while both evidence sets are staged."""
     try:
@@ -207,6 +209,12 @@ async def submit_comparison(
         )
     except ValidationError:
         raise HTTPException(422, "comparison_expectation_invalid") from None
+    try:
+        policy = (
+            PolicyCheckInput.model_validate_json(policy_check) if policy_check is not None else None
+        )
+    except ValidationError:
+        raise HTTPException(422, "comparison_policy_check_invalid") from None
 
     scheduler = get_job_scheduler()
     repository = scheduler.result_repository
@@ -227,6 +235,7 @@ async def submit_comparison(
                     after_hosts=after.hosts,
                     confirm_same_cluster=confirm_same_cluster == "true",
                     expectation=expectation,
+                    policy_check=policy,
                     output=repository.prepare(report_id),
                 ),
                 request,

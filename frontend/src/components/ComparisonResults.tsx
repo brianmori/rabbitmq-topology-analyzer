@@ -5,6 +5,7 @@ import { comparisonPageError, comparisonPageStatus, gapLabels, type ComparisonPa
 import { ROUTING_EXPECTATIONS, ROUTING_OPEN_BRANCH_MESSAGE, ROUTING_UNCERTAINTY_LABELS, routingKeyLabel } from "../operations/routing";
 import type {
   CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage,
+  ComparisonPolicyCheck,
   ComparisonRoutingOutcome, ComparisonRow, EffectiveQueueSetting, PrincipalComparisonRow, SelectionObservation,
 } from "../types/comparisons";
 import type { QueueLimitSetting, QueueLimitStatus } from "../types/topology";
@@ -12,6 +13,7 @@ import { QueueSettingEvidence } from "./QueueSettingEvidence";
 import { ComparisonGaps, ComparisonPager } from "./ComparisonEvidence";
 import { PermissionSectionGaps, PrincipalComparisonDetails, PrincipalComparisonSummary } from "./PrincipalComparison";
 import { VhostCapacityComparison } from "./VhostCapacityComparison";
+import { PolicyCheckComparison } from "./PolicyCheckComparison";
 
 const categoryLabels: Record<ComparisonCategory, string> = {
   vhosts: "Virtual hosts",
@@ -130,9 +132,10 @@ function Verdict({ side, outcome }: { side: string; outcome: ComparisonRoutingOu
   </div>;
 }
 
-export function ComparisonResults({ result, expectation }: {
+export function ComparisonResults({ result, expectation, policyCheck }: {
   result: CaptureComparison;
   expectation: ComparisonExpectation | null;
+  policyCheck?: ComparisonPolicyCheck | null;
 }) {
   const [category, setCategory] = useState<ComparisonCategory>(() =>
     result.categories.find((item) => item.category === "bindings" && item.count > 0)?.category
@@ -184,6 +187,7 @@ export function ComparisonResults({ result, expectation }: {
         <Verdict side="After" outcome={result.routing.after} />
       </div>
     </section>}
+    {result.policyCheck && policyCheck && <PolicyCheckComparison check={policyCheck} result={result.policyCheck} />}
     <label className="comparison-category">
       Result category
       <select value={category} onChange={(event) => {

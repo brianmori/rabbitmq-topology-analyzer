@@ -190,9 +190,12 @@ def _wait_for_terminal(
 
 
 def _expire_topology(owner: OwnerContext, analysis_id: str) -> None:
-    state._session_store[(owner, analysis_id)].last_accessed_at = datetime.now(UTC) - timedelta(
-        seconds=2,
-    )
+    # Backdate only the intended entry so worker startup cannot trigger expiry.
+    with state._store_lock:
+        entry = state._session_store[(owner, analysis_id)]
+        entry.last_accessed_at = (
+            datetime.now(UTC) - state._configuration.session_topology_ttl - timedelta(seconds=1)
+        )
 
 
 @pytest.mark.parametrize(
@@ -202,10 +205,7 @@ def _expire_topology(owner: OwnerContext, analysis_id: str) -> None:
 def test_periodic_topology_expiry_removes_terminal_run_file_quota_and_idempotency(
     operation: OperationKind,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RABBITMQ_SESSION_TOPOLOGY_TTL_SECONDS", "1")
-    configure_analysis_store()
     owner = OwnerContext("analyst", str(uuid4()))
     snapshot = _snapshot()
     publish_session_analysis(owner, snapshot)
@@ -250,8 +250,6 @@ def test_expired_topology_is_invalidated_before_terminal_result_ttl_refresh(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RABBITMQ_SESSION_TOPOLOGY_TTL_SECONDS", "1")
-    configure_analysis_store()
     owner = OwnerContext("analyst", str(uuid4()))
     snapshot = _snapshot()
     publish_session_analysis(owner, snapshot)
@@ -336,10 +334,7 @@ def test_run_access_uses_retained_revision_before_router_checks_request_revision
 
 def test_delayed_expiry_event_does_not_remove_same_revision_republish_run(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RABBITMQ_SESSION_TOPOLOGY_TTL_SECONDS", "1")
-    configure_analysis_store()
     owner = OwnerContext("analyst", str(uuid4()))
     snapshot = _snapshot()
     publish_session_analysis(owner, snapshot)
@@ -378,11 +373,7 @@ def test_delayed_expiry_event_does_not_remove_same_revision_republish_run(
         scheduler.shutdown()
 
 
-def test_expiry_callback_runs_outside_store_lock_and_preserves_domain_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("RABBITMQ_SESSION_TOPOLOGY_TTL_SECONDS", "1")
-    configure_analysis_store()
+def test_expiry_callback_runs_outside_store_lock_and_preserves_domain_error() -> None:
     owner = OwnerContext("analyst", str(uuid4()))
     snapshot = _snapshot()
     publish_session_analysis(owner, snapshot)
@@ -420,8 +411,6 @@ def test_topology_expiry_retries_results_and_preserves_other_cleanup(  # noqa: P
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("RABBITMQ_SESSION_TOPOLOGY_TTL_SECONDS", "1")
-    configure_analysis_store()
     owner = OwnerContext("analyst", str(uuid4()))
     blocked_snapshot = _snapshot("blocked")
     other_snapshot = _snapshot("other")
