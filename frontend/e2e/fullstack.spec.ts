@@ -413,6 +413,116 @@ test("compares offline captures and pages changes without switching the workbenc
   await expect(capture).toHaveValue("static:routing-fanout");
 });
 
+test("compares private principal grants, wildcard edits and cluster tags against both topic section states", async ({ page }) => {
+  const before = JSON.parse(await readFile(resolve(import.meta.dirname, "fixtures/static/service-accounts.definitions.json"), "utf8"));
+  const account = before.users[0].name as string;
+  const capturedHash = Buffer.from(Uint8Array.from({ length: 36 }, (_, index) => index)).toString("base64");
+  before.users[0].password_hash = capturedHash;
+  before.global_parameters = [{ name: "internal_cluster_id", value: "service-comparison" }];
+  before.permissions[0].write = "^events$";
+  before.permissions.push({ ...before.permissions[0] });
+  for (const write of [".*", "^.*$"]) {
+    before.permissions.push({ ...before.permissions[0], vhost: "/billing-idle", write });
+  }
+  const after = structuredClone(before);
+  after.permissions.splice(1, 1);
+  after.permissions[0].write = ".*";
+  after.permissions[0].configure = `^prefix-${capturedHash}$`;
+  after.users[0].tags.push("management");
+  for (let index = 0; index < 20; index++) {
+    const name = `account-${String(index).padStart(2, "0")}`;
+    const user = { ...before.users[0], name, tags: [] };
+    before.users.push(user);
+    after.users.push(index === 0 ? { ...user, tags: ["monitoring"] } : user);
+    if (index > 0) after.permissions.push({ ...after.permissions[0], user: name });
+  }
+  delete after.topic_permissions;
+  const file = (name: string, capture: object) => ({
+    name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(capture)),
+  });
+
+  await page.goto("/");
+  const capture = page.getByRole("combobox", { name: "Capture", exact: true });
+  await capture.selectOption("static:routing-fanout");
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const originalTransform = await viewport.evaluate((element) => element.style.transform);
+  const open = page.getByRole("button", { name: "Compare captures", exact: true });
+  await open.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  const results = dialog.getByRole("region", { name: "Comparison results" });
+  const category = results.getByLabel("Result category");
+  await dialog.getByLabel("Before definitions export").setInputFiles(file("before.json", before));
+  await dialog.getByLabel("After definitions export").setInputFiles(file("omitted.json", after));
+  await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
+  await category.selectOption("principals");
+  await expect(results.getByRole("status")).toHaveText("Rows 1–20 of 21");
+  await expect(results.getByText(/After: The definitions export is missing the topic permissions section/)).toBeVisible();
+  const conflictNotice = /The export gives conflicting declarations for the same identity/;
+  await expect(results.getByText(conflictNotice)).toBeVisible();
+  await results.getByRole("button", { name: "Inspect changes for account-00" }).press("Enter");
+  const tagOnly = dialog.getByRole("region", { name: "account-00", exact: true });
+  await tagOnly.getByLabel("Principal evidence").selectOption("ordinary");
+  await expect(tagOnly.getByRole("status")).toHaveText("No grant differences found.");
+  await expect(tagOnly.getByText(conflictNotice)).toHaveCount(0);
+  await tagOnly.getByRole("button", { name: "Back to principals" }).press("Enter");
+  const next = results.getByRole("button", { name: "Next", exact: true });
+  await next.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(results.getByRole("status")).toHaveText("Row 21 of 21");
+  const inspect = results.getByRole("button", { name: `Inspect changes for ${account}` });
+  const isAccountPage = (url: URL) => /\/capture-comparisons\/[^/]+\/principals\/20$/.test(url.pathname);
+  await page.route(isAccountPage, (route) => route.fulfill({ status: 503 }), { times: 1 });
+  const evidenceResponse = page.waitForResponse((response) =>
+    response.status() === 200 && response.request().method() === "GET" && isAccountPage(new URL(response.url())),
+  );
+  await inspect.press("Enter");
+  const detail = dialog.getByRole("region", { name: account, exact: true });
+  await expect(detail.getByRole("heading", { name: account })).toBeFocused();
+  await detail.getByRole("button", { name: "Retry page" }).press("Enter");
+  await expect(detail.getByRole("heading", { name: account })).toBeFocused();
+  await expect(detail.getByText("^events$", { exact: true })).toBeVisible();
+  await expect(detail.getByText("Pattern text omitted", { exact: true })).toBeVisible();
+  await expect(detail.getByText(/Entered literal wildcard/)).toBeVisible();
+  await expect(detail.getByText("Conflicting grant declarations", { exact: true })).toBeVisible();
+  await expect(detail.getByText("Before candidate 1 of 2")).toBeVisible();
+  const evidence = await evidenceResponse;
+  expect(evidence.status()).toBe(200);
+  expect(evidence.url()).not.toContain(encodeURIComponent(account));
+  expect([...new URL(evidence.url()).searchParams.keys()]).toEqual(["kind", "offset"]);
+  expect(await evidence.text()).not.toContain(capturedHash);
+  const denied = await page.request.get(evidence.url(), { headers: { "X-Session-Token": crypto.randomUUID() } });
+  expect(denied.status()).toBe(404);
+
+  const kind = detail.getByLabel("Principal evidence");
+  await kind.selectOption("management_tags");
+  await expect(detail.getByText("Management tags apply at cluster scope.")).toBeVisible();
+  await expect(detail.getByText("Tag added · management")).toBeVisible();
+  await expect(detail.locator(".comparison-changes")).not.toContainText("/billing");
+  await kind.selectOption("topic");
+  await expect(detail.getByRole("status")).toHaveText("No grant differences could be confirmed.");
+  await detail.getByRole("button", { name: "Back to principals" }).press("Enter");
+  await expect(inspect).toBeFocused();
+  await expect(results.getByRole("status")).toHaveText("Row 21 of 21");
+
+  await dialog.getByRole("button", { name: "Edit inputs" }).press("Enter");
+  await dialog.getByLabel("After definitions export").setInputFiles(file("empty.json", { ...after, topic_permissions: [] }));
+  await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
+  await category.selectOption("principals");
+  await expect(results.getByRole("status")).toHaveText("Rows 1–20 of 21");
+  await results.getByRole("button", { name: "Next", exact: true }).press("Enter");
+  await inspect.press("Enter");
+  await kind.selectOption("topic");
+  await expect(detail.getByText("Grant removed", { exact: true })).toBeVisible();
+  await expect(detail.getByText("billing.events", { exact: true })).toBeVisible();
+  await expect(detail.getByText(/Left literal wildcard/)).toBeVisible();
+  await expect(detail.getByText(/missing the topic permissions section/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(capture).toHaveValue("static:routing-fanout");
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
+});
+
 test("pages effective queue settings with Before and After evidence", async ({ page }) => {
   const fixture = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"), "utf8");
   const before = JSON.parse(fixture);

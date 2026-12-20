@@ -6,12 +6,14 @@ export function GrantCount({ count }: { count: number | null }) {
   return `${count} captured grant${count === 1 ? "" : "s"}`;
 }
 
-export function Pattern({ label, pattern }: { label: string; pattern: PermissionPattern }) {
+export function Pattern({ label, pattern, absent = false }: {
+  label: string; pattern: PermissionPattern; absent?: boolean;
+}) {
   return (
     <div>
       <dt>{label}</dt>
       <dd>
-        {pattern.text === null ? <em>Pattern text omitted</em>
+        {absent ? <em>Grant absent</em> : pattern.text === null ? <em>Pattern text omitted</em>
           : pattern.text === "" ? <em>Empty pattern</em> : <code>{pattern.text}</code>}
         {pattern.isWildcard && <span className="principal-wildcard">Literal wildcard</span>}
       </dd>

@@ -9,7 +9,10 @@
  */
 
 import { browserUuid } from "../browserUuid";
-import type { CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage } from "../types/comparisons";
+import type {
+  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage,
+  PrincipalComparisonPage, PrincipalDetailKind,
+} from "../types/comparisons";
 import type {
   AccessResponse,
   AnalysisCatalogueResponse,
@@ -1059,6 +1062,25 @@ export async function fetchComparisonPage(
   const result = await response.json() as ComparisonPage;
   assertAuthenticationGeneration(authentication);
   return result;
+}
+
+export async function fetchPrincipalComparisonPage(
+  comparisonId: string, principalIndex: number, kind: PrincipalDetailKind, offset: number, signal: AbortSignal,
+): Promise<PrincipalComparisonPage> {
+  const authentication = authenticationGeneration;
+  const query = new URLSearchParams({ kind, offset: String(offset) });
+  const response = await apiFetch(
+    `/api/capture-comparisons/${encodeURIComponent(comparisonId)}/principals/${principalIndex}?${query}`,
+    { signal }, { ownerScoped: true },
+  );
+  if (!response.ok) throw await apiError(response, "comparison_page_unavailable");
+  const page = await response.json() as PrincipalComparisonPage;
+  assertAuthenticationGeneration(authentication);
+  if (page.comparisonId !== comparisonId || page.principalIndex !== principalIndex ||
+      page.kind !== kind || page.offset !== offset) {
+    throw new ApiError(502, "invalid_comparison_page", "The evidence page did not match the request.", null);
+  }
+  return page;
 }
 
 export async function uploadDefinitions(analysisId: string, file: File): Promise<UploadResponse> {

@@ -1,6 +1,5 @@
 """Adapt public SDK topology values to explicit safe graph DTOs."""
 
-import re
 from itertools import groupby, islice
 from operator import itemgetter
 from typing import TYPE_CHECKING
@@ -24,6 +23,7 @@ from rabbitmq_management_sdk.topology import ShovelNode as SdkShovelNode
 from rabbitmq_management_sdk.topology import TopologyNode as SdkTopologyNode
 
 from analyses.schemas import cluster_summary
+from core.capture_text import is_sensitive_capture_text, is_sensitive_permission_text
 from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
     BindingDurabilityRow,
@@ -159,14 +159,6 @@ class CapturedVhostNotFoundError(LookupError):
     """The requested name is absent from the SDK vhost inventory."""
 
 
-_SENSITIVE_CAPTURE_TEXT = re.compile(
-    r"://|^\s*(?:basic|bearer)\s+|\b(?:password|passwd|token|secret)\s*=|"
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-    re.IGNORECASE,
-)
-_PASSWORD_HASH_TEXT = re.compile(r"\$(?:argon2(?:id|i|d)|2[abxy]|pbkdf2-[\w-]+)\$")
-
-
 def serialize_principal_permissions(
     topology: ClusterTopology, query: PrincipalPermissionsRequest
 ) -> PrincipalPermissionsPage:
@@ -277,7 +269,7 @@ def _optional_grant_slice[Grant](
 
 
 def _permission_pattern(text: str, is_wildcard: bool) -> PermissionPattern:
-    if _SENSITIVE_CAPTURE_TEXT.search(text) or _PASSWORD_HASH_TEXT.search(text):
+    if is_sensitive_permission_text(text):
         return PermissionPattern(text=None, is_wildcard=is_wildcard)
     return PermissionPattern(text=text, is_wildcard=is_wildcard)
 
@@ -929,7 +921,7 @@ def _policy_exchange_reference_row(
     topology: ClusterTopology, reference: PolicyExchangeReference
 ) -> PolicyExchangeReferenceRow:
     policy, target = reference.policy, reference.target
-    name = None if _SENSITIVE_CAPTURE_TEXT.search(target.name) else target.name
+    name = None if is_sensitive_capture_text(target.name) else target.name
     captured = (
         reference.status is PolicyExchangeReferenceStatus.PRESENT
         and target in topology.all_node_ids
@@ -949,7 +941,7 @@ def _policy_setting_value(
     topology: ClusterTopology, policy: PolicyId, setting: str, value: str | int | None
 ) -> PolicySettingValue:
     text = str(value) if value is not None else None
-    omitted = text is not None and _SENSITIVE_CAPTURE_TEXT.search(text) is not None
+    omitted = text is not None and is_sensitive_capture_text(text)
     target_id = None
     if isinstance(value, str) and not omitted and setting in PolicyExchangeReferenceKind:
         target = NodeId(policy.vhost, value, NodeKind.EXCHANGE, policy.cluster_id)

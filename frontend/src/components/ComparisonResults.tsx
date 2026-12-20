@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 
-import { ApiError, fetchComparisonPage } from "../api/topology";
+import { fetchComparisonPage } from "../api/topology";
+import { comparisonPageError, comparisonPageStatus, gapLabels, type ComparisonPageState } from "../operations/comparisons";
 import { ROUTING_EXPECTATIONS, ROUTING_OPEN_BRANCH_MESSAGE, ROUTING_UNCERTAINTY_LABELS, routingKeyLabel } from "../operations/routing";
 import type {
-  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonGap, ComparisonPage,
-  ComparisonRoutingOutcome, ComparisonRow, EffectiveQueueSetting, SelectionObservation,
+  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage,
+  ComparisonRoutingOutcome, ComparisonRow, EffectiveQueueSetting, PrincipalComparisonRow, SelectionObservation,
 } from "../types/comparisons";
 import type { QueueLimitSetting, QueueLimitStatus } from "../types/topology";
 import { QueueSettingEvidence } from "./QueueSettingEvidence";
+import { ComparisonGaps, ComparisonPager } from "./ComparisonEvidence";
+import { PermissionSectionGaps, PrincipalComparisonDetails, PrincipalComparisonSummary } from "./PrincipalComparison";
 
 const categoryLabels: Record<ComparisonCategory, string> = {
   vhosts: "Virtual hosts",
@@ -19,6 +22,7 @@ const categoryLabels: Record<ComparisonCategory, string> = {
   bindings: "Bindings",
   policy_selections: "Observed policy selections",
   effective_queue_settings: "Effective queue settings",
+  principals: "Grants and management tags",
 };
 const queueSettings: Record<EffectiveQueueSetting, { label: string; unit: string }> = {
   message_ttl_ms: { label: "Message TTL", unit: " ms" },
@@ -35,21 +39,6 @@ const queueSettingStates: Record<QueueLimitStatus, string> = {
   unset: "Unset",
   unknown: "Unknown",
   not_applicable: "Inapplicable",
-};
-const PAGE_SIZE = 20;
-const gapLabels: Record<ComparisonGap, string> = {
-  outside_shared_scope: "This evidence falls outside the virtual hosts shared by both captures.",
-  definitions_not_captured: "The cluster definitions are unavailable.",
-  vhosts_not_captured: "The definitions export is missing the virtual hosts section.",
-  queues_not_captured: "The definitions export is missing the queues section.",
-  exchanges_not_captured: "The definitions export is missing the exchanges section.",
-  parameters_not_captured: "The definitions export is missing the parameters section.",
-  policies_not_captured: "The definitions export is missing the policies section.",
-  bindings_not_captured: "The definitions export is missing the bindings section.",
-  binding_arguments_unavailable: "Some bindings have unavailable arguments, which limits which changes can be confirmed.",
-  ambiguous_declaration: "The export gives conflicting declarations for the same resource.",
-  observations_not_captured: "The queue and exchange observation files were omitted. Add both files to compare observed policy selections.",
-  observation_scope_incomplete: "The observation files cover only part of this capture.",
 };
 
 function words(code: string) {
@@ -84,8 +73,13 @@ function QueueSettingSide({ side, name, setting }: {
   </div>;
 }
 
-function ChangeRow({ row }: { row: ComparisonRow }) {
+function ChangeRow({ row, onOpenPrincipal }: {
+  row: ComparisonRow;
+  onOpenPrincipal: (principal: PrincipalComparisonRow, opener: HTMLButtonElement) => void;
+}) {
   switch (row.type) {
+    case "principal":
+      return <PrincipalComparisonSummary row={row} onOpen={onOpenPrincipal} />;
     case "binding":
       return <>
         <strong>{row.change === "added" ? "Added binding" : "Removed binding"}:</strong>{" "}
@@ -132,9 +126,6 @@ function Verdict({ side, outcome }: { side: string; outcome: ComparisonRoutingOu
   </div>;
 }
 
-type PageState = { kind: "loading" } | { kind: "ready"; page: ComparisonPage }
-  | { kind: "error"; message: string; expired: boolean };
-
 export function ComparisonResults({ result, expectation }: {
   result: CaptureComparison;
   expectation: ComparisonExpectation | null;
@@ -144,11 +135,18 @@ export function ComparisonResults({ result, expectation }: {
     ?? result.categories.find((item) => item.count > 0)?.category ?? "bindings");
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
-  const [state, setState] = useState<PageState>({ kind: "loading" });
+  const [state, setState] = useState<ComparisonPageState<ComparisonPage>>({ kind: "loading" });
+  const [principal, setPrincipal] = useState<PrincipalComparisonRow>();
   const summary = result.categories.find((item) => item.category === category);
   const heading = useRef<HTMLHeadingElement>(null);
+  const principalOpener = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    if (principal || !principalOpener.current) return;
+    principalOpener.current.focus();
+    principalOpener.current = null;
+  }, [principal]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -158,10 +156,7 @@ export function ComparisonResults({ result, expectation }: {
       },
       (error: unknown) => {
         if (controller.signal.aborted) return;
-        const expired = error instanceof ApiError && error.status === 404;
-        setState({ kind: "error", expired, message: expired
-          ? "This comparison has expired. Submit the captures again to regenerate the report."
-          : "The result page could not be loaded." });
+        setState(comparisonPageError(error));
       },
     );
     return () => controller.abort();
@@ -188,6 +183,8 @@ export function ComparisonResults({ result, expectation }: {
     <label className="comparison-category">
       Result category
       <select value={category} onChange={(event) => {
+        principalOpener.current = null;
+        setPrincipal(undefined);
         setState({ kind: "loading" });
         setCategory(event.target.value as ComparisonCategory);
         setOffset(0);
@@ -197,47 +194,34 @@ export function ComparisonResults({ result, expectation }: {
         </option>)}
       </select>
     </label>
-    {summary?.indeterminate && <div className="capture-dialog__notice comparison-limitations">
+    {principal && <PrincipalComparisonDetails key={principal.principalIndex} result={result}
+      principal={principal} onBack={() => setPrincipal(undefined)} />}
+    <div hidden={!!principal}>
+    {category === "principals" ? <PermissionSectionGaps evidence={result.permissionEvidence} />
+      : summary?.indeterminate && <div className="capture-dialog__notice comparison-limitations">
       <strong>Incomplete evidence</strong>
       {summary.beforeGaps.length === 0 && summary.afterGaps.length === 0 && <p>Some rows show details that could not be compared.</p>}
-      {summary.beforeGaps.map((code) => <p key={code}>
-        <strong>{summary.afterGaps.includes(code) ? "Both captures:" : "Before:"}</strong> {gapLabels[code]}
-      </p>)}
-      {summary.afterGaps.filter((code) => !summary.beforeGaps.includes(code)).map((code) => <p key={code}>
-        <strong>After:</strong> {gapLabels[code]}
-      </p>)}
+      <ComparisonGaps {...summary} />
     </div>}
     {state.kind === "error" && <>
       <p role="alert">{state.message}</p>
       {!state.expired && <button type="button" className="secondary-button" onClick={() => {
+        heading.current?.focus();
         setState({ kind: "loading" });
         setRetry((previous) => previous + 1);
       }}>Retry page</button>}
     </>}
-    <div className="comparison-page-controls">
-      <p role="status">
-        {state.kind === "loading" && "Loading result rows…"}
-        {page && (page.total === 0
-          ? (summary?.indeterminate ? "No differences could be confirmed." : "No differences found.")
-          : page.items.length === 1
-            ? `Row ${page.offset + 1} of ${page.total}`
-            : `Rows ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`)}
-      </p>
-      {summary && summary.count > PAGE_SIZE && <nav className="comparison-actions" aria-label="Result pages">
-        <button type="button" className="secondary-button" aria-disabled={offset === 0} onClick={() => {
-          if (offset === 0) return;
-          setState({ kind: "loading" });
-          setOffset(Math.max(0, offset - PAGE_SIZE));
-        }}>Previous</button>
-        <button type="button" className="secondary-button" aria-disabled={offset + PAGE_SIZE >= summary.count} onClick={() => {
-          if (offset + PAGE_SIZE >= summary.count) return;
-          setState({ kind: "loading" });
-          setOffset(offset + PAGE_SIZE);
-        }}>Next</button>
-      </nav>}
-    </div>
+    <ComparisonPager offset={offset} total={summary?.count ?? 0} status={state.kind === "loading"
+      ? "Loading result rows…" : page ? comparisonPageStatus(page,
+        summary?.indeterminate ? "No differences could be confirmed." : "No differences found.") : undefined}
+      onPage={(next) => { setState({ kind: "loading" }); setOffset(next); }} />
     {page && page.items.length > 0 && <ol className="comparison-changes" start={page.offset + 1}>
-      {page.items.map((row, index) => <li key={page.offset + index}><ChangeRow row={row} /></li>)}
+      {page.items.map((row, index) => <li key={page.offset + index}><ChangeRow row={row}
+        onOpenPrincipal={(selected, opener) => {
+          principalOpener.current = opener;
+          setPrincipal(selected);
+        }} /></li>)}
     </ol>}
+    </div>
   </section>;
 }

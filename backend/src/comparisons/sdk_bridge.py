@@ -1,6 +1,7 @@
 """Run the public SDK comparison with definitions-backed auditors."""
 
 from dataclasses import dataclass
+from itertools import chain
 from typing import TYPE_CHECKING
 
 from rabbitmq_management_sdk import (
@@ -12,11 +13,11 @@ from rabbitmq_management_sdk import (
 )
 from rabbitmq_management_sdk.topology import NodeId, NodeKind, RoutingCondition, RoutingContract
 
+from comparisons.permission_rows import project_permission_rows
 from comparisons.schemas import (
     BindingRow,
     CategorySummary,
     ComparisonCategory,
-    ComparisonSummary,
     DeclarationRow,
     PolicySelectionRow,
     QueueIdentity,
@@ -27,6 +28,7 @@ from comparisons.schemas import (
     RoutingComparison,
     RoutingOutcome,
     SelectionObservation,
+    StoredComparisonSummary,
 )
 from jobs.indexed_rows import encode_row_report
 from jobs.worker import publish_worker_result
@@ -272,10 +274,15 @@ def _declaration_group[T: (str, NodeId, PolicyId)](
     )
 
 
-def _encode(comparison: CaptureComparison, *, confirmed: bool) -> bytes:
+def _encode(
+    comparison: CaptureComparison, *, confirmed: bool, captured_password_hashes: frozenset[str]
+) -> bytes:
     bindings = comparison.bindings
     selections = comparison.policy_selections
     settings = comparison.effective_queue_settings
+    permissions = project_permission_rows(
+        comparison, captured_password_hashes=captured_password_hashes
+    )
     groups = (
         _declaration_group(ComparisonCategory.VHOSTS, comparison.vhosts),
         _declaration_group(ComparisonCategory.QUEUES, comparison.queues),
@@ -317,14 +324,27 @@ def _encode(comparison: CaptureComparison, *, confirmed: bool) -> bytes:
         routing = RoutingComparison(
             before=_outcome(contract.before), after=_outcome(contract.after)
         )
-    summary = ComparisonSummary(
+    principal_category = CategorySummary(
+        category=ComparisonCategory.PRINCIPALS,
+        count=len(permissions.principals),
+        indeterminate=comparison.permission_exposure.indeterminate,
+        before_gaps=(),
+        after_gaps=(),
+    )
+    summary = StoredComparisonSummary(
         cluster_identity="confirmed" if confirmed else "captured",
-        categories=tuple(category for category, _ in groups),
+        categories=(*tuple(category for category, _ in groups), principal_category),
         routing=routing,
+        permission_evidence=permissions.evidence,
+        principal_detail_count=permissions.detail_count,
     )
     return encode_row_report(
         summary.model_dump_json(by_alias=True).encode(),
-        (ReportRow(row=row) for _, rows in groups for row in rows),
+        chain(
+            (ReportRow(row=row) for _, rows in groups for row in rows),
+            permissions.principals,
+            permissions.details,
+        ),
     )
 
 
@@ -349,7 +369,19 @@ def compare_capture_child(request: ComparisonRequest, connection: Connection) ->
             if code is None:
                 raise
             raise _ComparisonRejected(code) from None
-        publish_worker_result(_encode(comparison, confirmed=confirmed), request.output, connection)
+        captured_password_hashes = frozenset(
+            user.password_hash
+            for auditor in (before, after)
+            for user in auditor.definitions.users
+            if user.password_hash
+        )
+        publish_worker_result(
+            _encode(
+                comparison, confirmed=confirmed, captured_password_hashes=captured_password_hashes
+            ),
+            request.output,
+            connection,
+        )
     except _ComparisonRejected as exc:
         connection.send(("validation", str(exc)))
     except OSError, EOFError:

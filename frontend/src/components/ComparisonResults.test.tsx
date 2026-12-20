@@ -1,0 +1,114 @@
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+
+import * as api from "../api/topology";
+import type { CaptureComparison, PrincipalComparisonPage, PrincipalComparisonRow } from "../types/comparisons";
+import { ComparisonResults } from "./ComparisonResults";
+
+const noGaps = { beforeGaps: [], afterGaps: [] };
+const comparisonId = "test-report";
+const expiresAt = "2026-12-14T13:00:00Z";
+const account = "svc/billing+report";
+const row: PrincipalComparisonRow = {
+  type: "principal", principalIndex: 20, name: account,
+  before: { ordinaryGrants: 1, topicGrants: 1, ordinaryWildcards: 0, topicWildcards: 1 },
+  after: { ordinaryGrants: 1, topicGrants: null, ordinaryWildcards: 1, topicWildcards: null },
+  ordinaryRowCount: 1, topicRowCount: 0, tagRowCount: 1,
+  managementTags: { ...noGaps, beforeCount: 1, afterCount: 2, addedCount: 1, removedCount: 0 },
+};
+const result: CaptureComparison = {
+  comparisonId, expiresAt, clusterIdentity: "captured", routing: null,
+  categories: [{ ...noGaps, category: "principals", count: 21, indeterminate: true }],
+  permissionEvidence: { ordinary: noGaps, users: noGaps,
+    topic: { beforeGaps: [], afterGaps: ["topic_permissions_not_captured"] } },
+};
+const ordinary: PrincipalComparisonPage = {
+  comparisonId, expiresAt, principalIndex: row.principalIndex, kind: "ordinary",
+  offset: 0, limit: 20, total: 1,
+  items: [{
+    type: "grant_change", vhost: "/billing", exchange: null, change: "changed",
+    beforeStatus: "captured", afterStatus: "captured",
+    fields: [{
+      field: "write", before: null, after: ".*", beforeOmitted: true, afterOmitted: false,
+      enteredWildcard: true, leftWildcard: false,
+    }],
+  }],
+};
+
+function renderReport(comparison = result, principal = row) {
+  const readSummary = vi.spyOn(api, "fetchComparisonPage").mockImplementation(async (_, category, offset) => ({
+    comparisonId, expiresAt, category, offset, limit: 20, total: 21, items: offset === 20 ? [principal] : [],
+  }));
+  render(<ComparisonResults result={comparison} expectation={null} />);
+  return { readSummary, user: userEvent.setup() };
+}
+
+it("opens safe grant edits on the second principal page and restores the opener", async () => {
+  const readPage = vi.spyOn(api, "fetchPrincipalComparisonPage").mockResolvedValue(ordinary);
+  const { user, readSummary } = renderReport();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  const inspect = await screen.findByRole("button", { name: `Inspect changes for ${account}` });
+  await user.click(inspect);
+  const detail = within(screen.getByRole("region", { name: account }));
+  expect(detail.getByRole("heading", { name: account })).toHaveFocus();
+  expect(await detail.findByText("Grant changed")).toBeVisible();
+  expect(detail.getByText("Pattern text omitted")).toBeVisible();
+  expect(detail.getByText(/Entered literal wildcard/)).toBeVisible();
+  expect(readPage).toHaveBeenCalledWith(comparisonId, 20, "ordinary", 0, expect.any(AbortSignal));
+  await user.click(detail.getByRole("button", { name: "Back to principals" }));
+  expect(inspect).toHaveFocus();
+  expect(screen.getByRole("status")).toHaveTextContent("Row 21 of 21");
+  expect(readSummary).toHaveBeenCalledTimes(2);
+});
+
+it("ignores stale grant evidence while showing the independently missing topic section", async () => {
+  let finishOrdinary!: (page: PrincipalComparisonPage) => void;
+  const pending = new Promise<PrincipalComparisonPage>((resolve) => { finishOrdinary = resolve; });
+  const readPage = vi.spyOn(api, "fetchPrincipalComparisonPage").mockImplementation((_, _index, kind) =>
+    kind === "ordinary" ? pending : Promise.resolve({ ...ordinary, kind, total: 0, items: [] }));
+  const { user } = renderReport();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.click(await screen.findByRole("button", { name: `Inspect changes for ${account}` }));
+  const detail = within(screen.getByRole("region", { name: account }));
+  await user.selectOptions(detail.getByRole("combobox", { name: "Principal evidence" }), "topic");
+  expect(await detail.findByText("No grant differences could be confirmed.")).toBeVisible();
+  expect(detail.getByText(/missing the topic permissions section/)).toBeVisible();
+  expect(readPage.mock.calls[0]?.[4].aborted).toBe(true);
+  await act(async () => { finishOrdinary(ordinary); });
+  expect(detail.queryByText("Grant changed")).not.toBeInTheDocument();
+});
+
+it("keeps keyboard focus in the principal report when retrying evidence", async () => {
+  const readPage = vi.spyOn(api, "fetchPrincipalComparisonPage")
+    .mockRejectedValueOnce(new Error("Temporary failure"))
+    .mockResolvedValue(ordinary);
+  const { user } = renderReport();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.click(await screen.findByRole("button", { name: `Inspect changes for ${account}` }));
+  const detail = within(screen.getByRole("region", { name: account }));
+  const retry = await detail.findByRole("button", { name: "Retry page" });
+  retry.focus();
+  await user.keyboard("{Enter}");
+  expect(detail.getByRole("heading", { name: account })).toHaveFocus();
+  expect(await detail.findByText("Grant changed")).toBeVisible();
+  expect(readPage).toHaveBeenCalledTimes(2);
+});
+
+it("keeps other principals' grant conflicts in the comparison summary", async () => {
+  const comparison: CaptureComparison = { ...result, permissionEvidence: {
+    ...result.permissionEvidence, ordinary: { beforeGaps: [], afterGaps: ["ambiguous_declaration"] },
+  } };
+  vi.spyOn(api, "fetchPrincipalComparisonPage").mockImplementation(async (_, _index, kind) => ({
+    ...ordinary, kind, total: 0, items: [],
+  }));
+  const { user } = renderReport(comparison, { ...row, ordinaryRowCount: 0 });
+  const conflict = /The export gives conflicting declarations/;
+  expect(screen.getByText(conflict)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.click(await screen.findByRole("button", { name: `Inspect changes for ${account}` }));
+  const detail = within(screen.getByRole("region", { name: account }));
+  await user.selectOptions(detail.getByRole("combobox", { name: "Principal evidence" }), "ordinary");
+  expect(await detail.findByText("No grant differences found.")).toBeVisible();
+  expect(detail.queryByText(conflict)).not.toBeInTheDocument();
+});
