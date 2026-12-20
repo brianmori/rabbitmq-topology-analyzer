@@ -42,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   conflict. Queue limits can use observed quorum TTL and expiry when
   definitions omit queue arguments.
 
+### Security
+
+- Update the Python runtime image to 3.14.11, the Node.js build image to
+  24.24.0, Authlib to 1.9.12, and CI's Helm to 4.3.3.
+
 ## [0.4.0] - 2026-12-07
 
 Inspect captured users, permissions, and vhost caps. Check configured queue
