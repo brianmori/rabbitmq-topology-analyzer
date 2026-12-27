@@ -707,11 +707,34 @@ def test_queue_limits_use_observed_quorum_arguments_when_definitions_omit_the_ma
         assert "opaque-fixture-value" not in response.text
 
 
-def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def queue_limits_capture_dir(tmp_path: Path) -> Path:
     captures = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
-    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(captures))
+    manifest = json.loads((captures / "manifest.json").read_text())
+    manifest["analyses"] = [
+        entry
+        for entry in manifest["analyses"]
+        if entry["analysisId"] in {"queue-limits", "queue-limits-definitions"}
+    ]
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    definitions = json.loads((captures / "queue-limits.definitions.json").read_text())
+    definitions["rabbitmq_version"] = "4.4.2"
+    (tmp_path / "queue-limits.definitions.json").write_text(json.dumps(definitions))
+    for role in ("queues", "exchanges"):
+        name = f"queue-limits.{role}.json"
+        (tmp_path / name).write_bytes((captures / name).read_bytes())
+    return tmp_path
+
+
+def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
+    monkeypatch: pytest.MonkeyPatch, queue_limits_capture_dir: Path
+) -> None:
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(queue_limits_capture_dir))
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("queue-limits-viewer", frozenset({AppRole.VIEWER}), AuthMode.NONE),
+    )
     path = "/api/topology/queue-limits"
     with TestClient(app) as client:
         query = {"source": "static", "analysis_id": "queue-limits"}

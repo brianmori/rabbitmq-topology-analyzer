@@ -1,47 +1,91 @@
-"""Adapt Authlib request construction to the application's OIDC transport."""
+"""Run individual Authlib OAuth operations over the provider's HTTPX2 transport."""
 
+import json
+from contextlib import asynccontextmanager
+from http import HTTPStatus
 from typing import TYPE_CHECKING, cast
-from urllib.parse import quote_plus
 
-from authlib.integrations.httpx_client import OAuth2ClientAuth  # type: ignore[import-untyped]
-from authlib.oauth2 import OAuth2Client  # type: ignore[import-untyped]
+import httpx2
+from authlib.common.errors import AuthlibBaseError
+from authlib.integrations.httpx_client import AsyncOAuth2Client
+from authlib.oauth2 import OAuth2Client
+from authlib.oauth2.rfc6749 import OAuth2Token
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
-    import httpx2
+    from collections.abc import AsyncIterator
 
     from auth.config import OidcSettings
 
 
-class OidcRequestAdapter:
-    """Construct provider requests without retaining any user's token state.
+class OidcProviderError(Exception):
+    """Represent a safe OIDC discovery, token, validation, or refresh failure."""
 
-    Authlib owns authorization URL composition, S256 PKCE, and Basic header
-    construction. The application retains discovery validation, strict response
-    parsing, ID-token validation, and owner-scoped refresh/session lifecycle.
-    """
+
+def parse_provider_json(response: httpx2.Response) -> dict[str, object]:
+    """Read one successful provider JSON object with strict JSON handling."""
+    if response.status_code != HTTPStatus.OK:
+        raise OidcProviderError
+
+    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise OidcProviderError
+            result[key] = value
+        return result
+
+    try:
+        payload = json.loads(
+            response.text,
+            object_pairs_hook=unique_pairs,
+            parse_constant=lambda _value: (_ for _ in ()).throw(OidcProviderError()),
+        )
+    except ValueError, RecursionError:
+        raise OidcProviderError from None
+    if not isinstance(payload, dict):
+        raise OidcProviderError
+    return cast("dict[str, object]", payload)
+
+
+class _ProviderTransport(httpx2.AsyncBaseTransport):
+    """Borrow the provider's connection pool for a short-lived OAuth client."""
+
+    def __init__(self, client: httpx2.AsyncClient) -> None:
+        self._client = client
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        return await self._client.send(request, auth=None, follow_redirects=False, stream=True)
+
+
+class _StrictOAuth2Client(AsyncOAuth2Client):
+    """Keep the provider's token response values for application validation."""
+
+    def parse_response_token(self, resp: httpx2.Response) -> OAuth2Token:
+        """Validate JSON before Authlib can normalize expiry values."""
+        payload = parse_provider_json(resp)
+        if "error" in payload:
+            raise OidcProviderError
+        # Expiry is validated with the application clock before credentials
+        # are published. Keep the provider's original values.
+        token = OAuth2Token({})
+        token.update(payload)
+        self.token = token
+        return token
+
+
+class OidcRequestAdapter:
+    """Build authorization redirects and run explicitly scoped OAuth operations."""
 
     def __init__(self, settings: OidcSettings, client: httpx2.AsyncClient) -> None:
         """Reuse the provider's transport without taking ownership of its lifetime."""
-        self._client = client
-        self._timeout_seconds = settings.http_timeout_seconds
-        # Use only Authlib's request builder; no shared provider-token cache or
-        # automatic refresh may bypass the application's per-session locks.
+        self._settings = settings
+        self._transport = _ProviderTransport(client)
         self._authorization_client = OAuth2Client(
             session=None,
             client_id=settings.client_id,
             redirect_uri=settings.redirect_uri,
             scope=settings.scopes,
             code_challenge_method="S256",
-        )
-        # Authlib 1.9.1 joins its Basic credentials verbatim. RFC 6749 section
-        # 2.3.1 requires separate UTF-8 form encoding before that join. Keep the
-        # original client ID above for authorization and ID-token audiences.
-        self._client_auth = OAuth2ClientAuth(
-            quote_plus(settings.client_id, safe=""),
-            quote_plus(settings.client_secret, safe=""),
-            auth_method="client_secret_basic",
         )
 
     def authorization_url(self, endpoint: str, state: str, nonce: str, verifier: str) -> str:
@@ -53,15 +97,40 @@ class OidcRequestAdapter:
             code_verifier=verifier,
             response_type="code",
         )
-        return cast("str", url)
+        return url
 
-    async def post_form(self, endpoint: str, data: Mapping[str, str]) -> httpx2.Response:
-        """Authenticate exchange, refresh, and revocation through one bounded path."""
-        return await self._client.post(
-            endpoint,
-            data=data,
-            auth=self._client_auth,
-            headers={"Accept": "application/json"},
-            timeout=self._timeout_seconds,
-            follow_redirects=False,
-        )
+    async def exchange_code(self, endpoint: str, *, code: str, verifier: str) -> dict[str, object]:
+        """Exchange the code and verifier from an accepted login correlation."""
+        async with self._oauth_client() as client:
+            return await client.fetch_token(
+                endpoint, grant_type="authorization_code", code=code, code_verifier=verifier
+            )
+
+    async def refresh_token(self, endpoint: str, *, refresh_token: str) -> dict[str, object]:
+        """Refresh the explicit token supplied by the locked session."""
+        async with self._oauth_client() as client:
+            return await client.refresh_token(endpoint, refresh_token=refresh_token)
+
+    async def revoke_token(self, endpoint: str, *, token: str, token_type_hint: str) -> None:
+        """Revoke one explicit token using RFC 7009."""
+        async with self._oauth_client() as client:
+            await client.revoke_token(endpoint, token=token, token_type_hint=token_type_hint)
+
+    @asynccontextmanager
+    async def _oauth_client(self) -> AsyncIterator[_StrictOAuth2Client]:
+        settings = self._settings
+        try:
+            async with _StrictOAuth2Client(
+                client_id=settings.client_id,
+                client_secret=settings.client_secret,
+                token_endpoint_auth_method="client_secret_basic",
+                revocation_endpoint_auth_method="client_secret_basic",
+                redirect_uri=settings.redirect_uri,
+                headers={"Accept": "application/json"},
+                timeout=settings.http_timeout_seconds,
+                follow_redirects=False,
+                transport=self._transport,
+            ) as client:
+                yield client
+        except AuthlibBaseError, httpx2.HTTPError:
+            raise OidcProviderError from None

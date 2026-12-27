@@ -316,7 +316,8 @@ def _unexpected_capture_child(
     connection.close()
 
 
-def test_file_revision_hash_matches_existing_byte_contract(tmp_path: Path) -> None:
+@pytest.mark.parametrize("complete", [False, True])
+def test_file_revision_hash_matches_existing_byte_contract(tmp_path: Path, complete: bool) -> None:
     definitions = b'{"vhosts":[]}'
     queues = b"[]"
     exchanges = b"[]"
@@ -329,13 +330,13 @@ def test_file_revision_hash_matches_existing_byte_contract(tmp_path: Path) -> No
 
     assert compute_snapshot_revision_from_files(
         definitions_path=definitions_path,
-        queues_path=queues_path,
-        exchanges_path=exchanges_path,
+        queues_path=queues_path if complete else None,
+        exchanges_path=exchanges_path if complete else None,
         in_cluster_amqp_hosts=("rabbit-a", "rabbit-b"),
     ) == compute_snapshot_revision(
         definitions_bytes=definitions,
-        queues_bytes=queues,
-        exchanges_bytes=exchanges,
+        queues_bytes=queues if complete else None,
+        exchanges_bytes=exchanges if complete else None,
         in_cluster_amqp_hosts=("rabbit-a", "rabbit-b"),
     )
 

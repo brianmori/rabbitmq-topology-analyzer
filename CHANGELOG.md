@@ -31,8 +31,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts to inspect virtual hosts, topic exchanges, wildcard fields, and
   conflicting candidates for the selected capture.
 
+### Changed
+
+- Use the published `rabbitmq-management-sdk` 0.10.0 release in existing reports.
+  Offline publish permission checks cover RabbitMQ 4.3.9 and 4.4.0 through 4.4.2.
+  Snapshot revisions advance to v4 because identical captures can produce
+  different SDK verdicts.
+- Refresh the backend dependency lock, including Authlib 1.10.0 and HTTPX2 2.18.2.
+
 ### Fixed
 
+- Verify OIDC ID tokens with Authlib and require refreshed tokens to keep the
+  original audience set.
+- Preserve a confirmed loss of quorum majority when known failures already
+  rule out a majority, even if the exact online margin is unknown.
+- Use Authlib for OIDC code exchange, token refresh, and revocation over
+  HTTPX2, with strict provider response validation.
 - Withhold known captured password hashes repeated in comparison grant text,
   scope grant conflicts to the relevant principal, and keep keyboard focus in
   the report on page retries.

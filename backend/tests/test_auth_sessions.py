@@ -11,6 +11,7 @@ from auth.sessions import (
     AuthenticatedSessionCapacityError,
     AuthSessionRepository,
     LoginCorrelationCapacityError,
+    OidcIdentity,
     ProviderCredentialState,
 )
 from core.security import AppRole, AuthMode, Principal
@@ -101,9 +102,12 @@ def _establish(
 ) -> AuthenticatedSession:
     return repository.establish_session(
         principal=principal or _principal(),
-        issuer="https://issuer.example.test",
-        subject="provider-subject",
-        nonce="initial-login-nonce",
+        identity=OidcIdentity(
+            issuer="https://issuer.example.test",
+            subject="provider-subject",
+            audiences=("client",),
+            nonce="initial-login-nonce",
+        ),
         provider_credentials=_credentials(now),
         provider_absolute_expires_at=provider_absolute_expires_at,
     )
@@ -277,8 +281,8 @@ def test_established_session_has_independent_opaque_values_and_stable_owner() ->
     for secret in (
         session.lookup_token,
         session.csrf_token,
-        session.subject,
-        session.nonce,
+        session.identity.subject,
+        session.identity.nonce,
         session.provider_credentials.access_token,
         session.provider_credentials.refresh_token,
     ):

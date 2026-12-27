@@ -1,24 +1,26 @@
 """Server-owned OpenID Connect Authorization Code and refresh operations."""
 
 import asyncio
-import base64
 import hashlib
 import hmac
-import json
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
 import httpx2
-import jwt
+from authlib.oidc.core import CodeIDToken, RefreshIDToken
+from authlib.oidc.core.util import create_half_hash
+from joserfc import jwk, jws, jwt
+from joserfc.errors import JoseError
 
 from auth.middleware import AuthenticatedRequest
-from auth.oidc_client import OidcRequestAdapter
+from auth.oidc_client import OidcProviderError, OidcRequestAdapter, parse_provider_json
 from auth.sessions import (
     AuthenticatedSession,
     AuthSessionRepository,
+    OidcIdentity,
     ProviderCredentialState,
 )
 from core.security import AppRole, AuthMode, Principal
@@ -26,26 +28,14 @@ from core.security import AppRole, AuthMode, Principal
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from jwt import PyJWK
-
     from auth.config import OidcSettings
 
-_HTTP_OK = 200
 _JSON_OBJECT = dict[str, object]
 _ASCII_CONTROL_END = 0x1F
 _ASCII_SPACE = 0x20
 _ASCII_DELETE = 0x7F
-_ALGORITHM_HASHES: Mapping[str, Callable[[bytes], Any]] = {
-    "RS256": hashlib.sha256,
-    "RS384": hashlib.sha384,
-    "RS512": hashlib.sha512,
-    "PS256": hashlib.sha256,
-    "PS384": hashlib.sha384,
-    "PS512": hashlib.sha512,
-    "ES256": hashlib.sha256,
-    "ES384": hashlib.sha384,
-    "ES512": hashlib.sha512,
-}
+# The encoded JWS header needs room for provider x5c certificate chains.
+_ID_TOKEN_MAX_HEADER_BYTES = 16 * 1024
 _ALGORITHM_KEY_REQUIREMENTS: Mapping[str, tuple[str, str | None]] = {
     "RS256": ("RSA", None),
     "RS384": ("RSA", None),
@@ -77,10 +67,6 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-class OidcProviderError(Exception):
-    """Represent a safe OIDC discovery, token, validation, or refresh failure."""
-
-
 @dataclass(frozen=True, slots=True)
 class OidcDiscovery:
     """Validated provider endpoints used only by the FastAPI BFF."""
@@ -97,9 +83,14 @@ class OidcTokenResult:
     """Validated initial credentials and stable provider identity."""
 
     principal: Principal
-    issuer: str
-    subject: str
+    identity: OidcIdentity
     credentials: ProviderCredentialState
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _SigningKey:
+    key: jwk.Key
+    algorithms: frozenset[str]
 
 
 class OidcProvider:
@@ -121,8 +112,12 @@ class OidcProvider:
         )
         self._owns_client = client is None
         self._requests = OidcRequestAdapter(settings, self._client)
+        self._jws_registry = jws.JWSRegistry(
+            algorithms=settings.accepted_algorithms, strict_check_header=False
+        )
+        self._jws_registry.max_header_length = _ID_TOKEN_MAX_HEADER_BYTES
         self._discovery: OidcDiscovery | None = None
-        self._keys: dict[str, _JSON_OBJECT] = {}
+        self._keys: dict[str, _SigningKey] = {}
         self._keys_loaded_at: datetime | None = None
 
     @property
@@ -158,30 +153,31 @@ class OidcProvider:
         """Exchange one correlated code and validate the returned ID token."""
         if not code or not verifier or not nonce:
             raise OidcProviderError
-        payload = await self._token_request(
-            {
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": self.settings.redirect_uri,
-                "code_verifier": verifier,
-            }
+        payload = await self._requests.exchange_code(
+            self.discovery.token_endpoint, code=code, verifier=verifier
         )
         access_token, refresh_token, expires_in = _initial_token_fields(payload)
         id_token = _required_string(payload, "id_token")
         claims = await self._verify_id_token(
             id_token,
-            nonce=nonce,
-            nonce_required=True,
+            CodeIDToken,
+            {"nonce": nonce},
             access_token=access_token,
             authorization_code=code,
         )
         now = self._now()
         refresh_expires_at = _optional_relative_expiry(payload, "refresh_expires_in", now)
         principal, subject = self._principal_from_claims(claims)
+        audience = claims["aud"]
         return OidcTokenResult(
             principal=principal,
-            issuer=self.settings.issuer,
-            subject=subject,
+            identity=OidcIdentity(
+                issuer=self.settings.issuer,
+                subject=subject,
+                audiences=(audience,) if isinstance(audience, str) else tuple(audience),
+                nonce=nonce,
+                auth_time=claims.get("auth_time"),
+            ),
             credentials=ProviderCredentialState(
                 access_token=access_token,
                 refresh_token=refresh_token,
@@ -222,11 +218,8 @@ class OidcProvider:
             (credentials.access_token, "access_token"),
         ):
             try:
-                await self._requests.post_form(
-                    endpoint,
-                    {"token": token, "token_type_hint": hint},
-                )
-            except httpx2.HTTPError:
+                await self._requests.revoke_token(endpoint, token=token, token_type_hint=hint)
+            except OidcProviderError:
                 continue
 
     async def _refresh_if_needed(
@@ -315,11 +308,8 @@ class OidcProvider:
         current = session.provider_credentials
         if current.refresh_token_expires_at is not None and current.refresh_token_expires_at <= now:
             raise OidcProviderError
-        payload = await self._token_request(
-            {
-                "grant_type": "refresh_token",
-                "refresh_token": current.refresh_token,
-            }
+        payload = await self._requests.refresh_token(
+            self.discovery.token_endpoint, refresh_token=current.refresh_token
         )
         access_token = _required_string(payload, "access_token")
         _require_bearer(payload)
@@ -332,17 +322,22 @@ class OidcProvider:
         id_token = _optional_string(payload, "id_token")
         principal = session.principal
         if id_token is not None:
+            original = session.identity
+            original_claims: _JSON_OBJECT = {
+                "iss": original.issuer,
+                "sub": original.subject,
+                "aud": list(original.audiences),
+                "nonce": original.nonce,
+            }
+            if original.auth_time is not None:
+                original_claims["auth_time"] = original.auth_time
             claims = await self._verify_id_token(
                 id_token,
-                nonce=session.nonce,
-                nonce_required=False,
+                RefreshIDToken,
+                {"original": original_claims},
                 access_token=access_token,
-                authorization_code=None,
             )
-            refreshed_principal, subject = self._principal_from_claims(claims)
-            if subject != session.subject or self.settings.issuer != session.issuer:
-                raise OidcProviderError
-            principal = refreshed_principal
+            principal, _ = self._principal_from_claims(claims)
 
         return (
             principal,
@@ -387,24 +382,14 @@ class OidcProvider:
             )
         except httpx2.HTTPError as exc:
             raise OidcProviderError from exc
-        return _response_json(response)
-
-    async def _token_request(self, data: Mapping[str, str]) -> _JSON_OBJECT:
-        try:
-            response = await self._requests.post_form(
-                self.discovery.token_endpoint,
-                data,
-            )
-        except httpx2.HTTPError as exc:
-            raise OidcProviderError from exc
-        return _response_json(response)
+        return parse_provider_json(response)
 
     async def _reload_keys(self) -> None:
         payload = await self._get_json(self.discovery.jwks_uri)
         raw_keys = payload.get("keys")
         if not isinstance(raw_keys, list) or not raw_keys:
             raise OidcProviderError
-        keys: dict[str, _JSON_OBJECT] = {}
+        keys: dict[str, _SigningKey] = {}
         try:
             for raw_key in raw_keys:
                 if not isinstance(raw_key, dict):
@@ -419,36 +404,31 @@ class OidcProvider:
                     not isinstance(key_ops, list) or "verify" not in key_ops
                 ):
                     continue
-                compatible_algorithm = next(
-                    (
-                        algorithm
-                        for algorithm in self.settings.accepted_algorithms
-                        if _jwk_allows_algorithm(raw_key, algorithm)
-                    ),
-                    None,
+                algorithms = frozenset(
+                    algorithm
+                    for algorithm in self.settings.accepted_algorithms
+                    if _jwk_allows_algorithm(raw_key, algorithm)
                 )
-                if compatible_algorithm is None:
+                if not algorithms:
                     continue
-                # Validate material at startup, but retain the provider's raw
-                # restrictions rather than PyJWT's inferred default algorithm.
-                jwt.PyJWK.from_dict(
-                    cast("dict[str, Any]", raw_key),
-                    algorithm=compatible_algorithm,
-                )
-                keys[kid] = raw_key
-        except jwt.PyJWTError, ValueError, TypeError:
-            # PyJWT key errors can include the raw provider JWK.
+                keys[kid] = _SigningKey(jwk.import_key(raw_key), algorithms)
+        except JoseError, ValueError, TypeError, KeyError:
+            # Key import errors can include raw provider material.
             raise OidcProviderError from None
         if not keys:
             raise OidcProviderError
         self._keys = keys
         self._keys_loaded_at = self._now()
 
-    async def _signing_key(self, token: str) -> tuple[str, PyJWK]:
+    async def _signing_key(self, token: str) -> tuple[str, jwk.Key]:
         try:
-            header = jwt.get_unverified_header(token)
-        except jwt.PyJWTError as exc:
-            raise OidcProviderError from exc
+            header: object = jws.extract_compact(
+                token.encode("ascii"), registry=self._jws_registry
+            ).headers()
+        except JoseError, TypeError, ValueError, RecursionError:
+            raise OidcProviderError from None
+        if not isinstance(header, dict):
+            raise OidcProviderError
         algorithm = header.get("alg")
         kid = header.get("kid")
         if (
@@ -464,88 +444,50 @@ class OidcProvider:
             or loaded_at + timedelta(seconds=self.settings.jwks_cache_seconds) <= self._now()
         ):
             await self._reload_keys()
-        raw_key = self._keys.get(kid)
-        if raw_key is None:
+        key = self._keys.get(kid)
+        if key is None:
             await self._reload_keys()
-            raw_key = self._keys.get(kid)
-        if raw_key is None or not _jwk_allows_algorithm(raw_key, algorithm):
+            key = self._keys.get(kid)
+        if key is None or algorithm not in key.algorithms:
             raise OidcProviderError
-        try:
-            key = jwt.PyJWK.from_dict(cast("dict[str, Any]", raw_key), algorithm=algorithm)
-        except jwt.PyJWTError, ValueError, TypeError:
-            raise OidcProviderError from None
-        return algorithm, key
+        return algorithm, key.key
 
     async def _verify_id_token(
         self,
         token: str,
+        claims_class: type[CodeIDToken],
+        params: Mapping[str, object],
         *,
-        nonce: str,
-        nonce_required: bool,
         access_token: str,
-        authorization_code: str | None,
-    ) -> _JSON_OBJECT:
+        authorization_code: str | None = None,
+    ) -> CodeIDToken:
         algorithm, key = await self._signing_key(token)
         try:
-            claims = jwt.decode(
-                token,
-                key=key,
-                algorithms=[algorithm],
-                audience=self.settings.client_id,
-                issuer=self.settings.issuer,
-                options={
-                    "require": ["iss", "sub", "aud", "exp", "iat"],
-                    "verify_exp": False,
-                    "verify_iat": False,
-                    "verify_nbf": False,
-                },
+            decoded = jwt.decode(token, key, registry=self._jws_registry)
+            claims = claims_class(
+                decoded.claims,
+                decoded.header,
+                {"iss": {"value": self.settings.issuer}},
+                {"client_id": self.settings.client_id, "access_token": access_token, **params},
             )
-        except jwt.PyJWTError as exc:
-            raise OidcProviderError from exc
-        validated = cast("_JSON_OBJECT", claims)
-        self._validate_time_claims(validated)
-        self._validate_audience(validated)
-        token_nonce = validated.get("nonce")
-        if nonce_required:
-            if not isinstance(token_nonce, str) or token_nonce != nonce:
-                raise OidcProviderError
-        elif token_nonce is not None and (not isinstance(token_nonce, str) or token_nonce != nonce):
-            raise OidcProviderError
-        _validate_hash_claim(validated, "at_hash", access_token, algorithm)
+            _validate_claim_shape(claims)
+            _hash_claim(claims.get("at_hash"), access_token)
+            # Authlib compares numeric dates directly. Preserve fractional
+            # seconds from the application clock despite its integer annotation.
+            claims.validate(
+                now=self._now().timestamp(),  # type: ignore[arg-type]
+                leeway=self.settings.clock_skew_seconds,
+            )
+        except JoseError, TypeError, ValueError, RecursionError:
+            raise OidcProviderError from None
         if authorization_code is not None:
-            _validate_hash_claim(validated, "c_hash", authorization_code, algorithm)
-        return validated
-
-    def _validate_time_claims(self, claims: Mapping[str, object]) -> None:
-        now = self._now().timestamp()
-        skew = self.settings.clock_skew_seconds
-        expiry = _numeric_date(claims, "exp")
-        issued_at = _numeric_date(claims, "iat")
-        if expiry <= now - skew or issued_at > now + skew or expiry <= issued_at:
-            raise OidcProviderError
-        if "nbf" in claims and _numeric_date(claims, "nbf") > now + skew:
-            raise OidcProviderError
-
-    def _validate_audience(self, claims: Mapping[str, object]) -> None:
-        audience = claims.get("aud")
-        audiences: tuple[str, ...]
-        if isinstance(audience, str):
-            audiences = (audience,)
-        elif (
-            isinstance(audience, list)
-            and audience
-            and all(isinstance(value, str) and value for value in audience)
-        ):
-            audiences = tuple(cast("list[str]", audience))
-        else:
-            raise OidcProviderError
-        if self.settings.client_id not in audiences:
-            raise OidcProviderError
-        authorized_party = claims.get("azp")
-        if len(audiences) > 1 and authorized_party is None:
-            raise OidcProviderError
-        if authorized_party is not None and authorized_party != self.settings.client_id:
-            raise OidcProviderError
+            c_hash = _hash_claim(claims.get("c_hash"), authorization_code)
+            if c_hash is not None:
+                # The authorization-code claims validator handles at_hash.
+                expected = create_half_hash(authorization_code, algorithm)
+                if expected is None or not hmac.compare_digest(c_hash.encode("ascii"), expected):
+                    raise OidcProviderError
+        return claims
 
     def _principal_from_claims(self, claims: Mapping[str, object]) -> tuple[Principal, str]:
         subject = claims.get("sub")
@@ -647,33 +589,6 @@ def validate_return_to(value: str | None) -> str:
     return value
 
 
-def _response_json(response: httpx2.Response) -> _JSON_OBJECT:
-    if response.status_code != _HTTP_OK:
-        raise OidcProviderError
-
-    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        result: dict[str, object] = {}
-        for key, value in pairs:
-            if key in result:
-                raise OidcProviderError
-            result[key] = value
-        return result
-
-    try:
-        payload = json.loads(
-            response.text,
-            object_pairs_hook=unique_pairs,
-            parse_constant=lambda _value: (_ for _ in ()).throw(OidcProviderError()),
-        )
-    except (ValueError, RecursionError) as exc:
-        # JSON syntax/encoding errors, integer digit limits, and nesting limits
-        # are all invalid provider material. Hook-raised provider errors propagate.
-        raise OidcProviderError from exc
-    if not isinstance(payload, dict):
-        raise OidcProviderError
-    return cast("_JSON_OBJECT", payload)
-
-
 def _required_string(payload: Mapping[str, object], name: str) -> str:
     value = payload.get(name)
     if not isinstance(value, str) or not value:
@@ -739,6 +654,22 @@ def _numeric_date(claims: Mapping[str, object], name: str) -> float:
     return numeric_date
 
 
+def _validate_claim_shape(claims: Mapping[str, object]) -> None:
+    """Preserve the application's stricter claim checks alongside Authlib."""
+    if _numeric_date(claims, "exp") <= _numeric_date(claims, "iat"):
+        raise OidcProviderError
+    if "nbf" in claims:
+        _numeric_date(claims, "nbf")
+    if claims.get("auth_time") is not None:
+        _numeric_date(claims, "auth_time")
+    audience = claims.get("aud")
+    if isinstance(audience, list) and "" in audience:
+        raise OidcProviderError
+    azp = claims.get("azp")
+    if azp is not None and (not isinstance(azp, str) or not azp):
+        raise OidcProviderError
+
+
 def _require_supported(payload: Mapping[str, object], name: str, required: str) -> None:
     value = payload.get(name)
     if value is None:
@@ -747,29 +678,10 @@ def _require_supported(payload: Mapping[str, object], name: str, required: str) 
         raise OidcProviderError
 
 
-def _base64url(value: bytes) -> str:
-    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
-
-
-def _validate_hash_claim(
-    claims: Mapping[str, object],
-    name: str,
-    source: str,
-    algorithm: str,
-) -> None:
-    value = claims.get(name)
+def _hash_claim(value: object, source: str) -> str | None:
+    """Validate the ASCII representation required by OIDC hash claims."""
     if value is None:
-        return
-    if not isinstance(value, str) or not value.isascii():
+        return None
+    if not isinstance(value, str) or not value or not value.isascii() or not source.isascii():
         raise OidcProviderError
-    digest_factory = _ALGORITHM_HASHES.get(algorithm)
-    if digest_factory is None:
-        raise OidcProviderError
-    try:
-        encoded_source = source.encode("ascii")
-    except UnicodeEncodeError as exc:
-        raise OidcProviderError from exc
-    digest = digest_factory(encoded_source).digest()
-    expected = _base64url(digest[: len(digest) // 2])
-    if not hmac.compare_digest(value, expected):
-        raise OidcProviderError
+    return value

@@ -1,7 +1,5 @@
 # Application 0.4.0 release checklist
 
-[Maintainer documentation](../docs-internal/README.md) · [Verification history](../docs-internal/history/release-verification.md)
-
 **Audience:** Maintainers and the release owner.
 
 **Candidate:** Application `0.4.0`, published SDK `0.8.0`.
@@ -9,8 +7,6 @@
 **Status reviewed:** 2026-12-07. The working-tree candidate is prepared on
 `release/v0.4.0`. The release owner records the final commit and publication.
 
-The approved [v1 design baseline](../docs-internal/design-spec.md) supplies the
-[acceptance criteria](../docs-internal/design/verification.md#19-initial-release-acceptance-criteria).
 See the [changelog](../CHANGELOG.md#040---2026-12-07) for the changes since 0.3.0.
 
 ## Remaining gates for the final candidate
@@ -65,9 +61,8 @@ Each phase records five runs after one warm-up.
 
 ## Historical 0.1.0 working-tree verification
 
-The [2026-11-18 release review follow-up](../docs-internal/history/release-verification.md#release-review-follow-up--2026-11-18)
-records application `0.1.0` with SDK `0.5.0` on the updated `initial-release`
-working tree based on `5e28574`.
+The 2026-11-18 release review follow-up records application `0.1.0` with SDK
+`0.5.0` on the updated `initial-release` working tree based on `5e28574`.
 
 | Check | Recorded result and limit |
 |---|---|
@@ -101,13 +96,11 @@ just benchmark-layout-container
 
 `just ci` combines `check`, `test`, and `e2e`; it does not run the local image
 or performance recipes. GitHub's separate container jobs supply native
-architecture verification. Prerequisites and browser installation are in the
-[development checks guide](development.md#checks), and test scopes are explained in
-[maintenance and debugging](../docs-internal/implementation/maintenance-and-debugging.md#choose-the-right-check).
+architecture verification. The [development checks guide](development.md#checks)
+explains prerequisites, browser installation, and test scope.
 Keep result records tied to the exact source revision, application/SDK versions,
-and execution platform. The historical
-[SDK 0.4.0 installed-image checks](../docs-internal/history/release-verification.md#current-sdk-040-installed-image-verification--2026-10-18)
-include emulated amd64 and do not establish current native amd64 acceptance.
+and execution platform. The historical SDK 0.4.0 installed-image checks used
+emulated amd64. Current acceptance requires the native container jobs listed above.
 
 ## Publication handoff
 
@@ -124,15 +117,5 @@ After the release candidate has passed pre-publication verification:
    provenance, and SBOM references from the workflow output.
 5. Verify registry visibility and anonymous digest-pinned pulls as described
    in the [operator/release instructions](development.md#release-images-on-ghcr).
-6. Add a dated verification/publication record to the history and update this
-   page's candidate status with links to the exact evidence.
-
-## Historical evidence
-
-The [release verification history](../docs-internal/history/release-verification.md) preserves
-Milestone 6 completion, older source/image/benchmark runs, artifact hashes,
-release-workflow iterations, and the
-[A01–A38 test coverage table](../docs-internal/history/release-verification.md#preserved-checklist-snapshot). The
-[implementation roadmap](../docs-internal/implementation-roadmap.md) supplies milestone context;
-[implementation guides](../docs-internal/README.md#recommended-reading-order) explain the code.
-Neither replaces the current gates above.
+6. Record the verification and publication dates and update this page's candidate
+   status with links to the evidence.

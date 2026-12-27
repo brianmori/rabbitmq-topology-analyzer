@@ -74,6 +74,17 @@ class ProviderCredentialState:
 
 
 @dataclass(frozen=True, slots=True)
+class OidcIdentity:
+    """Verified original ID-token claims needed across token refreshes."""
+
+    issuer: str = field(repr=False)
+    subject: str = field(repr=False)
+    audiences: tuple[str, ...] = field(repr=False)
+    nonce: str = field(repr=False)
+    auth_time: int | float | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class AuthenticatedSession:
     """One established opaque application session.
 
@@ -86,9 +97,7 @@ class AuthenticatedSession:
     csrf_token: str = field(repr=False)
     application_session_id: UUID
     principal: Principal
-    issuer: str
-    subject: str = field(repr=False)
-    nonce: str = field(repr=False)
+    identity: OidcIdentity = field(repr=False)
     provider_credentials: ProviderCredentialState = field(repr=False)
     created_at: datetime
     absolute_expires_at: datetime
@@ -255,9 +264,7 @@ class AuthSessionRepository:
         self,
         *,
         principal: Principal,
-        issuer: str,
-        subject: str,
-        nonce: str,
+        identity: OidcIdentity,
         provider_credentials: ProviderCredentialState,
         provider_absolute_expires_at: datetime | None = None,
     ) -> AuthenticatedSession:
@@ -265,10 +272,7 @@ class AuthSessionRepository:
 
         Args:
             principal: Verified identity and centrally mapped roles.
-            issuer: Exact verified provider issuer.
-            subject: Exact verified provider subject.
-            nonce: Initial correlation nonce retained for optional refresh ID
-                token validation.
+            identity: Original verified claims used for refresh continuity.
             provider_credentials: Already validated opaque provider state.
             provider_absolute_expires_at: Optional earlier provider boundary for
                 the application session.
@@ -306,9 +310,7 @@ class AuthSessionRepository:
                 csrf_token=self._new_token(),
                 application_session_id=application_session_id,
                 principal=principal,
-                issuer=issuer,
-                subject=subject,
-                nonce=nonce,
+                identity=identity,
                 provider_credentials=provider_credentials,
                 created_at=now,
                 absolute_expires_at=absolute_expires_at,

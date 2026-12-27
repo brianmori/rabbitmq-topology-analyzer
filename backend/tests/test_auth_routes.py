@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 import logging
 from dataclasses import replace
 from datetime import timedelta
@@ -9,6 +11,9 @@ from uuid import uuid4
 import httpx2
 import pytest
 from argon2 import PasswordHasher
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.x509.oid import NameOID
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from rabbitmq_management_sdk.topology import ClusterTopology
@@ -527,10 +532,21 @@ def test_bound_oidc_callback_at_capacity_clears_binding_and_preserves_existing_s
         asyncio.run(provider_client.aclose())
 
 
+_MALFORMED_ID_TOKEN_HEADERS = {
+    "header_array": ["alg"],
+    "header_array_with_b64": ["alg", "b64"],
+    "invalid_critical_names": {"alg": "RS256", "kid": "kid-a", "crit": None},
+}
+
+
 def _invalidate_provider_material(fake: FakeOidcProvider, failure: str, *, refresh: bool) -> None:
     fake.claim_overrides["private"] = "provider-payload-secret"
     if failure == "non_finite_date":
         fake.claim_overrides["iat" if refresh else "exp"] = float("nan")
+    elif failure == "changed_audience":
+        fake.claim_overrides.update(
+            {"aud": [fake.client_id, "second-client"], "azp": fake.client_id}
+        )
     elif failure == "relative_expiry_overflow":
         if refresh:
             fake.refresh_token_overrides["refresh_expires_in"] = 10**30
@@ -538,6 +554,11 @@ def _invalidate_provider_material(fake: FakeOidcProvider, failure: str, *, refre
             fake.initial_token_overrides["expires_in"] = 10**30
     elif failure.startswith("non_ascii_"):
         fake.claim_overrides[failure.removeprefix("non_ascii_")] = "é"
+    elif failure in _MALFORMED_ID_TOKEN_HEADERS:
+        header = json.dumps(_MALFORMED_ID_TOKEN_HEADERS[failure]).encode()
+        encoded_header = base64.urlsafe_b64encode(header).rstrip(b"=").decode("ascii")
+        overrides = fake.refresh_token_overrides if refresh else fake.initial_token_overrides
+        overrides["id_token"] = f"{encoded_header}.e30.AA"
     elif refresh:
         fake.refresh_token_body = MALFORMED_PROVIDER_JSON[failure]
     else:
@@ -551,6 +572,7 @@ def _invalidate_provider_material(fake: FakeOidcProvider, failure: str, *, refre
         "relative_expiry_overflow",
         "non_ascii_at_hash",
         "non_ascii_c_hash",
+        *_MALFORMED_ID_TOKEN_HEADERS,
         *MALFORMED_PROVIDER_JSON,
     ],
 )
@@ -612,7 +634,14 @@ def test_oidc_invalid_provider_material_returns_safe_callback_error_and_clears_b
 
 @pytest.mark.parametrize(
     "failure",
-    ["non_finite_date", "relative_expiry_overflow", "non_ascii_at_hash", *MALFORMED_PROVIDER_JSON],
+    [
+        "changed_audience",
+        "non_finite_date",
+        "relative_expiry_overflow",
+        "non_ascii_at_hash",
+        *_MALFORMED_ID_TOKEN_HEADERS,
+        *MALFORMED_PROVIDER_JSON,
+    ],
 )
 def test_oidc_invalid_provider_refresh_returns_safe_401_and_expires_application_cookie(
     failure: str,
@@ -673,6 +702,49 @@ def test_oidc_invalid_provider_refresh_returns_safe_401_and_expires_application_
                 assert value not in refresh.text
                 assert value not in caplog.text
             assert all(record.exc_info is None for record in caplog.records)
+    finally:
+        asyncio.run(provider_client.aclose())
+
+
+def test_oidc_accepts_certificate_bearing_id_tokens_on_callback_and_refresh() -> None:
+    runtime, fake, provider_client = _oidc_runtime()
+    try:
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "OIDC test provider")])
+        certificate = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(fake.key_a.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(fake.now - timedelta(days=1))
+            .not_valid_after(fake.now + timedelta(days=1))
+            .sign(fake.key_a, hashes.SHA256())
+        )
+        encoded_certificate = base64.b64encode(certificate.public_bytes(serialization.Encoding.DER))
+        fake.id_token_headers["x5c"] = [encoded_certificate.decode("ascii")]
+        assert len(encoded_certificate) > 512
+        fake.initial_token_overrides["expires_in"] = 120
+        fake.roles = ["viewers"]
+        fake.refresh_roles = ["analysts"]
+
+        with _wrapped_client(runtime, _runtime_app(runtime)) as client:
+            initial, _, _ = _complete_oidc_login(client, runtime, fake)
+            assert initial.principal.roles == frozenset({AppRole.VIEWER})
+
+            fake.now += timedelta(seconds=61)
+            response = client.get("/api/auth/session")
+
+            assert response.status_code == 200
+            assert response.json()["authenticated"] is True
+            assert client.cookies.get("test_session") == initial.lookup_token
+            refreshed = runtime.sessions.get_session(initial.lookup_token)
+            assert refreshed is not None
+            assert refreshed.owner_context == initial.owner_context
+            assert refreshed.principal.roles == frozenset({AppRole.ANALYST})
+            assert [request["grant_type"] for request in fake.token_calls] == [
+                "authorization_code",
+                "refresh_token",
+            ]
     finally:
         asyncio.run(provider_client.aclose())
 

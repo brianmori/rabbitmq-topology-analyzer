@@ -23,7 +23,7 @@ from auth.sessions import AuthSessionRepository
 from core.security import AppRole, AuthMode
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
 
     from auth.sessions import AuthenticatedSession
 
@@ -82,6 +82,7 @@ class FakeOidcProvider:
     initial_token_body: bytes | None = None
     refresh_token_body: bytes | None = None
     discovery_overrides: dict[str, object] = field(default_factory=dict)
+    id_token_headers: dict[str, object] = field(default_factory=dict)
     token_algorithm: str = "RS256"
     jwk_algorithm: str | None = "RS256"
     jwk_overrides: dict[str, object] = field(default_factory=dict)
@@ -226,20 +227,21 @@ class FakeOidcProvider:
                 base64.urlsafe_b64encode(code_digest[: len(code_digest) // 2]).rstrip(b"=").decode()
             )
         claims.update(self.claim_overrides)
+        headers = {"kid": self.active_kid, **self.id_token_headers}
         if self.token_algorithm == "HS256":
             return jwt.encode(
                 claims,
                 "provider-controlled-symmetric-key",
                 algorithm="HS256",
-                headers={"kid": self.active_kid},
+                headers=headers,
             )
         if self.token_algorithm == "none":
-            return jwt.encode(claims, None, algorithm="none", headers={"kid": self.active_kid})
+            return jwt.encode(claims, None, algorithm="none", headers=headers)
         return jwt.encode(
             claims,
             self._private_key(),
             algorithm=self.token_algorithm,
-            headers={"kid": self.active_kid},
+            headers=headers,
         )
 
     def _initial_tokens(self) -> dict[str, object]:
@@ -375,7 +377,7 @@ def test_discovery_login_exchange_and_claim_mapping_are_server_owned(endpoint_qu
             assert result.principal.auth_mode is AuthMode.OIDC
             assert result.principal.roles == frozenset({AppRole.ANALYST})
             assert result.principal.principal_id == oidc_principal_id(ISSUER, fake.subject)
-            assert result.subject == fake.subject
+            assert result.identity.subject == fake.subject
             assert result.credentials.access_token == "access-1"
             assert fake.discovery_calls == 1
             assert fake.jwks_calls == 1
@@ -401,7 +403,7 @@ def test_unknown_kid_forces_jwks_reload_for_provider_key_rotation() -> None:
                 nonce="login-nonce",
             )
 
-            assert result.subject == fake.subject
+            assert result.identity.subject == fake.subject
             assert fake.jwks_calls == 2
         finally:
             await client.aclose()
@@ -434,7 +436,7 @@ def test_configured_rsa_algorithms_accept_optional_jwk_alg(
                 verifier="pkce-verifier",
                 nonce="login-nonce",
             )
-            assert result.subject == fake.subject
+            assert result.identity.subject == fake.subject
             assert result.principal.roles == frozenset({AppRole.ANALYST})
             assert result.credentials.access_token == "access-1"
             assert provider.settings.accepted_algorithms == accepted
@@ -764,9 +766,7 @@ async def _establish_provider_session(
     )
     return repository.establish_session(
         principal=initial.principal,
-        issuer=initial.issuer,
-        subject=initial.subject,
-        nonce="login-nonce",
+        identity=initial.identity,
         provider_credentials=initial.credentials,
         provider_absolute_expires_at=initial.credentials.refresh_token_expires_at,
     )
@@ -843,11 +843,13 @@ def test_refresh_rejects_invalid_numeric_dates_and_invalidates_session(
 
 @pytest.mark.parametrize("field_name", ["expires_in", "refresh_expires_in"])
 @pytest.mark.parametrize(
-    "seconds", [10**30, 2**40], ids=["timedelta_overflow", "datetime_overflow"]
+    "seconds",
+    ["60", True, 10**30, 2**40],
+    ids=["string", "boolean", "timedelta_overflow", "datetime_overflow"],
 )
-def test_initial_token_rejects_unrepresentable_relative_expiry(
+def test_initial_token_rejects_invalid_relative_expiry(
     field_name: str,
-    seconds: int,
+    seconds: int | str,
 ) -> None:
     async def run() -> None:
         fake = FakeOidcProvider(initial_token_overrides={field_name: seconds})
@@ -868,11 +870,13 @@ def test_initial_token_rejects_unrepresentable_relative_expiry(
 
 @pytest.mark.parametrize("field_name", ["expires_in", "refresh_expires_in"])
 @pytest.mark.parametrize(
-    "seconds", [10**30, 2**40], ids=["timedelta_overflow", "datetime_overflow"]
+    "seconds",
+    ["60", True, 10**30, 2**40],
+    ids=["string", "boolean", "timedelta_overflow", "datetime_overflow"],
 )
-def test_refresh_rejects_unrepresentable_relative_expiry_and_invalidates_session(
+def test_refresh_rejects_invalid_relative_expiry_and_invalidates_session(
     field_name: str,
-    seconds: int,
+    seconds: int | str,
 ) -> None:
     async def run() -> None:
         fake = FakeOidcProvider()
@@ -908,9 +912,7 @@ def test_refresh_rotates_provider_credentials_roles_without_changing_ownership()
             )
             session = repository.establish_session(
                 principal=initial.principal,
-                issuer=initial.issuer,
-                subject=initial.subject,
-                nonce="login-nonce",
+                identity=initial.identity,
                 provider_credentials=initial.credentials,
                 provider_absolute_expires_at=initial.credentials.refresh_token_expires_at,
             )
@@ -947,9 +949,7 @@ def test_concurrent_refresh_is_single_flight_and_preserves_one_owner() -> None:
             )
             session = repository.establish_session(
                 principal=initial.principal,
-                issuer=initial.issuer,
-                subject=initial.subject,
-                nonce="login-nonce",
+                identity=initial.identity,
                 provider_credentials=initial.credentials,
             )
             owner = session.owner_context
@@ -1037,15 +1037,15 @@ def test_refresh_expiring_during_provider_io_rejects_all_waiting_requests(
         try:
             await provider.start()
             session = await _establish_provider_session(provider, repository)
-            token_request = provider._token_request
+            refresh = provider._requests.refresh_token
 
-            async def delayed_token_request(data: Mapping[str, str]) -> dict[str, object]:
-                result = await token_request(data)
+            async def delayed_refresh(endpoint: str, *, refresh_token: str) -> dict[str, object]:
+                result = await refresh(endpoint, refresh_token=refresh_token)
                 response_ready.set()
                 await release_response.wait()
                 return result
 
-            monkeypatch.setattr(provider, "_token_request", delayed_token_request)
+            monkeypatch.setattr(provider._requests, "refresh_token", delayed_refresh)
             async with asyncio.timeout(5):
                 first = asyncio.create_task(
                     provider.authenticate_session(repository, session.lookup_token),
@@ -1089,15 +1089,59 @@ def test_refresh_identity_change_invalidates_cookie_session() -> None:
             )
             session = repository.establish_session(
                 principal=initial.principal,
-                issuer=initial.issuer,
-                subject=initial.subject,
-                nonce="login-nonce",
+                identity=initial.identity,
                 provider_credentials=initial.credentials,
             )
             fake.now += timedelta(seconds=1)
 
             assert await provider.authenticate_session(repository, session.lookup_token) is None
             assert repository.get_session(session.lookup_token) is None
+        finally:
+            await client.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("initial_audience", "refreshed_audience", "accepted"),
+    [
+        (CLIENT_ID, [CLIENT_ID, "second-client"], False),
+        ([CLIENT_ID, "second-client"], CLIENT_ID, False),
+        ([CLIENT_ID, "second-client"], ["second-client", CLIENT_ID], True),
+    ],
+    ids=["added", "removed", "reordered"],
+)
+def test_refresh_requires_the_original_audience_set(
+    initial_audience: str | list[str], refreshed_audience: str | list[str], accepted: bool
+) -> None:
+    async def run() -> None:
+        fake = FakeOidcProvider(
+            roles=["viewers"],
+            refresh_roles=["analysts"],
+            claim_overrides={"aud": initial_audience, "azp": CLIENT_ID},
+        )
+        provider, client = _provider(fake)
+        repository = AuthSessionRepository(clock=lambda: fake.now)
+        try:
+            await provider.start()
+            session = await _establish_provider_session(provider, repository)
+            fake.claim_overrides["aud"] = refreshed_audience
+
+            authentication = await provider.authenticate_session(repository, session.lookup_token)
+
+            assert [call["grant_type"] for call in fake.token_calls] == [
+                "authorization_code",
+                "refresh_token",
+            ]
+            if accepted:
+                assert authentication is not None
+                assert authentication.owner_context == session.owner_context
+                assert authentication.principal.roles == frozenset({AppRole.ANALYST})
+                updated = repository.get_session(session.lookup_token)
+                assert updated is not None and updated.identity == session.identity
+            else:
+                assert authentication is None
+                assert repository.get_session(session.lookup_token) is None
         finally:
             await client.aclose()
 
@@ -1118,9 +1162,7 @@ def test_logout_revocation_is_refresh_first_and_best_effort() -> None:
             )
             session = repository.establish_session(
                 principal=result.principal,
-                issuer=result.issuer,
-                subject=result.subject,
-                nonce="login-nonce",
+                identity=result.identity,
                 provider_credentials=result.credentials,
             )
 
