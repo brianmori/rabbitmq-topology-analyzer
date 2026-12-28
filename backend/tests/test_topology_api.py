@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -23,6 +24,8 @@ from core.state import (
 )
 from jobs.runtime import get_job_scheduler
 from main import app
+from topology.schemas import QueueLimitsQuery
+from topology.sdk_bridge import serialize_queue_limits
 from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
@@ -940,6 +943,45 @@ def _static_quorum_delivery(client: TestClient) -> dict[str, dict[str, object]]:
     return {row["vhost"]: row["quorumDelivery"] for row in rows[1:]}
 
 
+def test_queue_limits_calls_quorum_delivery_once_on_the_full_topology() -> None:
+    auditor = ClusterAuditor.from_files(
+        _QUORUM_CAPTURE.with_suffix(".definitions.json"),
+        queues_path=_QUORUM_CAPTURE.with_suffix(".queues.json"),
+        exchanges_path=_QUORUM_CAPTURE.with_suffix(".exchanges.json"),
+    )
+    topology = auditor.topology
+    quorum_ids = [
+        node_wire_id(row.queue) for row in auditor.queue_limits() if row.queue_type == "quorum"
+    ]
+    query = QueueLimitsQuery(
+        source=AnalysisSource.STATIC,
+        analysis_id="quorum-resilience",
+        snapshot_revision=f"sha256:{'a' * 64}",
+        name="ORDERS",
+        limit=1,
+    )
+
+    with patch.object(
+        ClusterAuditor,
+        "quorum_delivery_configuration",
+        autospec=True,
+        side_effect=ClusterAuditor.quorum_delivery_configuration,
+    ) as delivery:
+        classic_page = serialize_queue_limits(topology, query, frozenset())
+        delivery.assert_not_called()
+        assert classic_page.total == 3
+        assert len(classic_page.items) == 1 and classic_page.items[0].quorum_delivery is None
+
+        quorum_page = serialize_queue_limits(
+            topology, query.model_copy(update={"offset": 1, "limit": 2}), frozenset()
+        )
+        delivery.assert_called_once()
+        assert delivery.call_args.args[0].topology is topology
+        assert quorum_page.total == 3
+        assert [row.node_id for row in quorum_page.items] == quorum_ids
+        assert all(row.quorum_delivery is not None for row in quorum_page.items)
+
+
 @pytest.mark.parametrize(
     ("version", "basis", "retry_status"),
     [
@@ -986,6 +1028,26 @@ def test_quorum_delivery_defaults_follow_captured_broker_version(
         else:
             assert row["deliveryLimit"]["uncertainties"] == ["broker_version_not_captured"]
             assert row["delayedRetryType"]["uncertainties"] == ["broker_version_not_captured"]
+
+
+@pytest.mark.parametrize(
+    ("captured_version", "display_version"),
+    [("amqp:opaque", None), ("4.5.0-rc.1+build", "4.5.0-rc.1+build")],
+)
+def test_quorum_delivery_displays_only_release_shaped_broker_versions(
+    quorum_delivery_files: dict[str, Path], captured_version: str, display_version: str | None
+) -> None:
+    path = quorum_delivery_files["definitions"]
+    definitions = json.loads(path.read_text())
+    definitions["rabbitmq_version"] = captured_version
+    path.write_text(json.dumps(definitions))
+
+    with TestClient(app) as client:
+        rows = _static_quorum_delivery(client)
+
+    for row in rows.values():
+        assert row["brokerVersion"] == display_version
+        assert row["deliveryLimit"]["uncertainties"] == ["unsupported_broker_version"]
 
 
 @pytest.mark.parametrize("withheld", [False, True])

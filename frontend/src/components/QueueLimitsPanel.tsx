@@ -49,7 +49,10 @@ function QueueSetting({
   </div>;
 }
 
-function QuorumDelivery({ settings }: { settings: QuorumDeliverySettings }) {
+function QuorumDelivery({ settings, queueLabel }: {
+  settings: QuorumDeliverySettings;
+  queueLabel: string;
+}) {
   const rows = [
     { label: "Delivery limit", setting: settings.deliveryLimit,
       unlimited: settings.deliveryLimit.value?.startsWith("-") },
@@ -63,7 +66,7 @@ function QuorumDelivery({ settings }: { settings: QuorumDeliverySettings }) {
     { label: "Overflow used for dead-letter strategy", setting: settings.overflow },
   ];
   return <details>
-    <summary>Quorum delivery</summary>
+    <summary aria-label={`Quorum delivery for ${queueLabel}`}>Quorum delivery</summary>
     <p className="field-hint">
       Captured configuration. The fate of a particular message and whether a cycle terminates depend on runtime behavior.
     </p>
@@ -196,15 +199,18 @@ export function QueueLimitsPanel({
         <p role="status">{page.total === 0 ? "No captured queues match this search."
           : `Queues ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`}</p>
         {page.items.length > 0 && <ul className="routing-coverage-list" aria-label="Captured queue limits">
-          {page.items.map((row) => <li key={row.nodeId}>
-            <div className="routing-coverage-row">
-              <ResourceNavigation label={`${row.name} · vhost ${row.vhost || "(empty)"}`}
-                visibility={resourceVisibility(row.nodeId)} onNavigate={() => onNavigateResource(row.nodeId)} />
-              <strong>{row.queueType}{row.streamRetentionStatus && ` · ${RETENTION_LABELS[row.streamRetentionStatus]}`}</strong>
-            </div>
-            <QueueSettings row={row} />
-            {row.quorumDelivery && <QuorumDelivery settings={row.quorumDelivery} />}
-          </li>)}
+          {page.items.map((row) => {
+            const queueLabel = `${row.name} · vhost ${row.vhost || "(empty)"}`;
+            return <li key={row.nodeId}>
+              <div className="routing-coverage-row">
+                <ResourceNavigation label={queueLabel}
+                  visibility={resourceVisibility(row.nodeId)} onNavigate={() => onNavigateResource(row.nodeId)} />
+                <strong>{row.queueType}{row.streamRetentionStatus && ` · ${RETENTION_LABELS[row.streamRetentionStatus]}`}</strong>
+              </div>
+              <QueueSettings row={row} />
+              {row.quorumDelivery && <QuorumDelivery settings={row.quorumDelivery} queueLabel={queueLabel} />}
+            </li>;
+          })}
         </ul>}
       </>}
       {page && page.total > page.limit && <div className="trace-membership__pages" role="group" aria-label="Queue limits pages">

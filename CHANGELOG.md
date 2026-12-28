@@ -9,8 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Show captured quorum delivery limits, retry settings, and dead-letter
-  strategy evidence in Queue limits and stream retention.
+- Expand captured quorum delivery limits, configured and effective retry,
+  and dead-letter strategy evidence by queue and virtual host in Queue limits
+  and stream retention.
 - Accept separately captured RabbitMQ quorum placement defaults in static
   entries and Manage captures. Quorum resilience distinguishes an uncaptured
   default, an explicitly unset default, and a captured tag key.

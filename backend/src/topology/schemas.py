@@ -385,7 +385,7 @@ class TopicBindingFilter(StrEnum):
 
 
 DEFAULT_TOPIC_BINDING_TARGET = "4.4.2"
-_EXACT_RELEASE = (
+RABBITMQ_RELEASE_PATTERN = (
     r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
@@ -395,7 +395,9 @@ class DeclarationCompatibilityQuery(TopologySnapshotQuery):
     """Select one compatibility check and page on the exact capture."""
 
     rule: DeclarationCompatibilityRule = DeclarationCompatibilityRule.QUEUE_DECLARATION
-    target_version: str | None = Field(default=None, max_length=64, pattern=_EXACT_RELEASE)
+    target_version: str | None = Field(
+        default=None, max_length=64, pattern=RABBITMQ_RELEASE_PATTERN
+    )
     filter: TopicBindingFilter | None = None
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)

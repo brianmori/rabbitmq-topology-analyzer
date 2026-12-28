@@ -1867,18 +1867,19 @@ test("reads quorum delivery evidence by keyboard and reveals the exact captured 
     rows.filter({ has: page.getByText(`Limits and evidence for ${queue} · vhost ${vhost}`, { exact: true }) });
   const payments = findRow("orders", "/payments");
   const ops = findRow("orders", "/ops");
-  const expand = (row: Locator) => row.getByText("Quorum delivery", { exact: true });
+  const paymentsDelivery = payments.getByLabel("Quorum delivery for orders · vhost /payments", { exact: true });
+  const opsDelivery = ops.getByLabel("Quorum delivery for orders · vhost /ops", { exact: true });
   const value = (row: Locator, field: string) =>
     row.getByText(field, { exact: true }).locator("..").locator("dd > strong");
   await expect(findRow("classic-orders", "/ops").getByText("Quorum delivery", { exact: true })).toHaveCount(0);
-  await expand(payments).press("Enter");
-  await expect(expand(payments)).toBeFocused();
+  await paymentsDelivery.press("Enter");
+  await expect(paymentsDelivery).toBeFocused();
   await expect(value(payments, "Delivery limit")).toHaveText("20");
   await expect(value(payments, "Delivery count basis")).toHaveText("failed");
   await expect(value(payments, "Configured retry type")).toHaveText("all");
   await expect(value(payments, "Effective retry type")).toHaveText("Disabled");
   await expect(payments.getByText("retry_disabled_without_minimum", { exact: true })).toBeVisible();
-  await expand(ops).press("Enter");
+  await opsDelivery.press("Enter");
   await expect(value(ops, "Configured retry type")).toHaveText("Disabled");
   await expect(ops.getByText("retry_disabled_without_minimum", { exact: true })).toHaveCount(0);
   await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);

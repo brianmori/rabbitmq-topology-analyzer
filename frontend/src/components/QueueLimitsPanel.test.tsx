@@ -64,9 +64,9 @@ it("expands delivery evidence for the exact quorum queue and reveals it by wire 
     resourceVisibility={() => ({ kind: "hidden", reason: "Hidden by graph filters." })}
     requestErrorMessage={(_, fallback) => fallback} />);
 
-  const toggles = await screen.findAllByText("Quorum delivery", { exact: true });
-  expect(toggles).toHaveLength(2);
-  const [toggle, opsToggle] = toggles;
+  const toggle = await screen.findByLabelText("Quorum delivery for orders · vhost /payments");
+  const opsToggle = screen.getByLabelText("Quorum delivery for orders · vhost /ops");
+  expect(screen.getAllByLabelText(/^Quorum delivery for /)).toHaveLength(2);
   const details = within(toggle.closest("details")!);
   expect(details.getByText("Unlimited (-1)", { exact: true })).not.toBeVisible();
   screen.getByText("Limits and evidence for orders · vhost /payments").focus();

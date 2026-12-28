@@ -1,5 +1,6 @@
 """Adapt public SDK topology values to explicit safe graph DTOs."""
 
+import re
 from itertools import groupby, islice
 from operator import itemgetter
 from typing import TYPE_CHECKING
@@ -36,6 +37,7 @@ from topology.publication_schemas import PublicationResponse
 from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
     DEFAULT_TOPIC_BINDING_TARGET,
+    RABBITMQ_RELEASE_PATTERN,
     BindingDurabilityRow,
     CatchAllPolicyRow,
     ConfiguredVhostCap,
@@ -883,6 +885,9 @@ def _quorum_delivery(
     item: QuorumQueueConfiguration, display: CaptureDisplay
 ) -> QuorumDeliverySettings:
     settings = item.configuration
+    broker_version = display(settings.broker_version)
+    if broker_version is not None and not re.fullmatch(RABBITMQ_RELEASE_PATTERN, broker_version):
+        broker_version = None
 
     def text_setting(setting: ConfigurationValue[str]) -> QueueLimitSetting[str]:
         return serialize_queue_setting(
@@ -890,7 +895,7 @@ def _quorum_delivery(
         )
 
     return QuorumDeliverySettings(
-        broker_version=display(settings.broker_version),
+        broker_version=broker_version,
         delivery_limit=_numeric_queue_setting(settings.delivery_limit, display),
         delivery_count_basis=text_setting(settings.delivery_count_basis),
         configured_retry_type=text_setting(settings.configured_retry_type),
