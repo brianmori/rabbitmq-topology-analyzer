@@ -1,14 +1,22 @@
 import json
 import time
+from io import BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from rabbitmq_management_sdk import ClusterAuditor
+from rabbitmq_management_sdk.topology import QuorumPlacementDefault
 
 from core.security import AppRole, AuthMode, Principal, get_principal
+from core.state import AnalysisSource
+from jobs.indexed_rows import read_indexed_rows
+from jobs.models import OperationKind, ResultEnvelopeContext
 from main import app
+from quorum.schemas import QuorumQueueRow
+from quorum.sdk_bridge import execute_quorum_resilience
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -20,21 +28,61 @@ _ASSIGNMENTS = [
     {"broker": broker, "domain": domain}
     for broker, domain in zip(_BROKERS, ("zone 1", "zone 1", "zone 2"), strict=True)
 ]
+_SYNTHETIC_HASH = "synthetic-opaque-placement-hash"
+_SYNTHETIC_URI = "amqps://fixture:private-placement-marker@example.invalid"
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
+def placement_variant() -> str:
+    return "operator"
+
+
+@pytest.fixture
+def client(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, placement_variant: str
+) -> Iterator[TestClient]:
     manifest = json.loads((_CAPTURES / "manifest.json").read_text())
     manifest["analyses"] = [
         entry for entry in manifest["analyses"] if entry["analysisId"] == "quorum-resilience"
     ]
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     definitions = json.loads((_CAPTURES / "quorum-resilience.definitions.json").read_text())
-    definitions["rabbitmq_version"] = "4.4.2"
+    observations = json.loads((_CAPTURES / "quorum-resilience.queues.json").read_text())
+    orders = observations[0]
+    argument = "x-member-placement-tag"
+    setting = "member-placement-tag"
+    operator = definitions["parameters"][0]
+    if placement_variant in {"regular", "argument", "contradictory", "sdk_redacted"}:
+        orders["operator_policy"] = None
+    if placement_variant in {"argument", "contradictory", "sdk_redacted"}:
+        orders["policy"] = None
+    match placement_variant:
+        case "null_operator":
+            operator["value"]["definition"][setting] = None
+            orders["effective_policy_definition"] = {setting: "az"}
+        case "contradictory":
+            orders["arguments"][argument] = "rack"
+        case "sdk_redacted":
+            definitions["queues"][0]["arguments"][argument] = orders["arguments"][argument] = (
+                _SYNTHETIC_URI
+            )
+        case "captured_hash":
+            operator["name"] = orders["operator_policy"] = f"operator-{_SYNTHETIC_HASH}"
+            operator["value"]["definition"][setting] = f"tag-{_SYNTHETIC_HASH}"
+            definitions["users"] = [
+                {
+                    "name": "fixture-user",
+                    "password_hash": _SYNTHETIC_HASH,
+                    "hashing_algorithm": "rabbit_password_hashing_sha256",
+                    "tags": [],
+                }
+            ]
+        case "older_broker":
+            definitions["rabbitmq_version"] = "4.3.9"
     (tmp_path / "quorum-resilience.definitions.json").write_text(json.dumps(definitions))
-    for role in ("queues", "exchanges"):
-        name = f"quorum-resilience.{role}.json"
-        (tmp_path / name).write_bytes((_CAPTURES / name).read_bytes())
+    (tmp_path / "quorum-resilience.queues.json").write_text(json.dumps(observations))
+    name = "quorum-resilience.exchanges.json"
+    (tmp_path / name).write_bytes((_CAPTURES / name).read_bytes())
     monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(tmp_path))
     monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
     monkeypatch.setenv("RABBITMQ_ANALYSIS_RESULTS_DIR", str(tmp_path / "results"))
@@ -73,6 +121,7 @@ def test_quorum_worker_reports_placement_and_hypothetical_majorities(client: Tes
         "/api/topology", params={"source": "static", "analysis_id": "quorum-resilience"}
     )
     assert graph_response.status_code == 200, graph_response.text
+    assert "memberPlacementTag" not in graph_response.text
     graph = graph_response.json()
     snapshot = {key: graph[key] for key in ("source", "analysisId", "snapshotRevision")}
     headers = {"X-Session-Token": str(uuid4()), "Idempotency-Key": str(uuid4())}
@@ -115,6 +164,37 @@ def test_quorum_worker_reports_placement_and_hypothetical_majorities(client: Tes
         "requiredMajority": 2,
         "observedOnlineMajority": True,
         "observedFailureMargin": 1,
+        "memberPlacementTag": {
+            "status": "known",
+            "value": "region",
+            "evidence": [
+                {
+                    "source": "observed_queue_argument",
+                    "policyName": None,
+                    "value": "az",
+                    "valueOmitted": False,
+                },
+                {
+                    "source": "operator_policy",
+                    "policyName": "operator-placement",
+                    "value": "region",
+                    "valueOmitted": False,
+                },
+                {
+                    "source": "queue_argument",
+                    "policyName": None,
+                    "value": "az",
+                    "valueOmitted": False,
+                },
+                {
+                    "source": "regular_policy",
+                    "policyName": "regular-placement",
+                    "value": "rack",
+                    "valueOmitted": False,
+                },
+            ],
+            "uncertainties": [],
+        },
         "impact": None,
     }
     incomplete = queue_page(baseline, 0)
@@ -128,6 +208,12 @@ def test_quorum_worker_reports_placement_and_hypothetical_majorities(client: Tes
         "requiredMajority": None,
         "observedOnlineMajority": None,
         "observedFailureMargin": None,
+        "memberPlacementTag": {
+            "status": "unknown",
+            "value": None,
+            "evidence": [],
+            "uncertainties": ["broker_default_not_captured"],
+        },
         "impact": None,
     }
 
@@ -194,6 +280,126 @@ def _snapshot(client: TestClient) -> dict[str, str]:
 
 def _query(snapshot: dict[str, str]) -> dict[str, str]:
     return {"snapshot_revision": snapshot["snapshotRevision"]}
+
+
+@pytest.mark.parametrize(
+    ("placement_variant", "status", "sdk_value", "uncertainties"),
+    [
+        ("operator", "known", "region", []),
+        ("regular", "known", "rack", []),
+        ("argument", "known", "az", []),
+        ("null_operator", "unknown", None, ["broker_default_not_captured", "captured_null"]),
+        ("contradictory", "unknown", None, ["broker_default_not_captured", "conflicting_evidence"]),
+        ("sdk_redacted", "unknown", None, ["broker_default_not_captured", "invalid_value"]),
+        ("captured_hash", "known", f"tag-{_SYNTHETIC_HASH}", []),
+        ("older_broker", "not_applicable", None, []),
+    ],
+)
+def test_placement_tag_matches_public_sdk_after_spawn_and_is_safe_before_retention(
+    client: TestClient,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    placement_variant: str,
+    status: str,
+    sdk_value: str | None,
+    uncertainties: list[str],
+) -> None:
+    files = [
+        (tmp_path / f"quorum-resilience.{role}.json")
+        for role in ("definitions", "queues", "exchanges")
+    ]
+    auditor = ClusterAuditor.from_files(files[0], queues_path=files[1], exchanges_path=files[2])
+    sdk_rows = auditor.quorum_resilience().queues
+    assert [row.queue.id.vhost for row in sdk_rows] == ["/ops", "/payments"]
+    tag = sdk_rows[1].member_placement_tag
+    assert (tag.status, tag.value, list(tag.uncertainties)) == (status, sdk_value, uncertainties)
+
+    snapshot = _snapshot(client)
+    headers = {"X-Session-Token": str(uuid4()), "Idempotency-Key": str(uuid4())}
+    path, _ = _completed(client, snapshot, headers, {})
+    response = client.get(f"{path}/queues", params=_query(snapshot), headers=headers)
+    assert response.status_code == 200
+    page = response.json()
+    for row, sdk in zip(page["items"], sdk_rows, strict=True):
+        assert row["vhost"] == sdk.queue.id.vhost
+        setting = sdk.member_placement_tag
+        expected_evidence = []
+        for item in setting.evidence:
+            value = item.value
+            policy_name = item.policy_name
+            if value == "[redacted]" or (isinstance(value, str) and _SYNTHETIC_HASH in value):
+                value = None
+            if policy_name is not None and _SYNTHETIC_HASH in policy_name:
+                policy_name = None
+            expected_evidence.append(
+                {
+                    "source": item.source,
+                    "policyName": policy_name,
+                    "value": value,
+                    "valueOmitted": item.value is not None and value is None,
+                }
+            )
+        assert row["memberPlacementTag"] == {
+            "status": setting.status,
+            "value": None if placement_variant == "captured_hash" else setting.value,
+            "evidence": expected_evidence,
+            "uncertainties": list(setting.uncertainties),
+        }
+    if placement_variant == "null_operator":
+        assert [
+            (item.source, item.value)
+            for item in tag.evidence
+            if item.source
+            in {
+                "effective_policy",
+                "operator_policy",
+            }
+        ] == [("effective_policy", "az"), ("operator_policy", None)]
+    if placement_variant == "sdk_redacted":
+        assert [item.value for item in tag.evidence] == ["[redacted]", "[redacted]"]
+
+    result_file = tmp_path / "results" / f"{page['runId']}.json"
+    for output in (
+        response.content,
+        result_file.read_bytes(),
+        "".join(capfd.readouterr()).encode(),
+    ):
+        for marker in (
+            _SYNTHETIC_HASH,
+            _SYNTHETIC_URI,
+            "password_hash",
+            "[redacted]",
+            "opaque-placement-fixture",
+        ):
+            assert marker.encode() not in output
+
+
+def test_quorum_projection_retains_an_sdk_explicitly_unset_default() -> None:
+    auditor = ClusterAuditor.from_files(
+        _CAPTURES / "quorum-resilience.definitions.json",
+        queues_path=_CAPTURES / "quorum-resilience.queues.json",
+        exchanges_path=_CAPTURES / "quorum-resilience.exchanges.json",
+        quorum_placement_default=QuorumPlacementDefault(tag_key=None),
+    )
+    context = ResultEnvelopeContext(
+        operation=OperationKind.QUORUM_RESILIENCE,
+        source=AnalysisSource.STATIC,
+        analysis_id="quorum-resilience",
+        snapshot_revision="fixture-revision",
+        parameters={},
+    )
+    result = BytesIO(execute_quorum_resilience(auditor.topology, context))
+    result.readline()
+    (row,) = read_indexed_rows(result, QuorumQueueRow, 2, 0, 1)
+    assert row.vhost == "/ops"
+    assert row.member_placement_tag.model_dump(mode="json", by_alias=True) == {
+        "status": "unset",
+        "value": None,
+        "evidence": [
+            {"source": "broker_default", "policyName": None, "value": None, "valueOmitted": False}
+        ],
+        "uncertainties": [],
+    }
 
 
 def test_domain_and_broker_loss_share_the_sdk_scenario_and_canonical_key(

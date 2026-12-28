@@ -757,6 +757,7 @@ export interface QuorumQueueRow {
   requiredMajority: number | null;
   observedOnlineMajority: boolean | null;
   observedFailureMargin: number | null;
+  memberPlacementTag: QueueLimitSetting;
   impact: {
     leaderFailed: boolean | null;
     failedMembers: ReadonlyArray<string | null> | null;

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Show the SDK's current RabbitMQ 4.4 placement tag key in expanded Quorum
+  resilience rows, with captured sources, selected policy names, and evidence gaps.
 - Check captured topic binding keys against an exact target RabbitMQ release
   in Declaration compatibility. Filter bindings that exceed the target's
   wildcard cap or have indeterminate evidence.

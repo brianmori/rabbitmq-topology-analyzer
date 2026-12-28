@@ -325,6 +325,7 @@ class JobScheduler:
                     analysis_id=start.analysis_id,
                     snapshot_revision=start.snapshot_revision,
                     parameters=start.parameters,
+                    capture_hash_fingerprints=start.capture_hash_fingerprints,
                 ),
             )
             self._active_by_owner[start.owner_context] = run_id

@@ -8,6 +8,7 @@ from rabbitmq_management_sdk.topology import QuorumFailureScenario
 from core.capture_text import capture_display_policy
 from jobs.indexed_rows import encode_indexed_rows
 from quorum.schemas import QuorumImpact, QuorumParameters, QuorumQueueRow, QuorumResult
+from topology.queue_settings import serialize_queue_setting
 from topology.wire_ids import node_wire_id
 
 if TYPE_CHECKING:
@@ -63,11 +64,13 @@ def execute_quorum_resilience(topology: ClusterTopology, context: ResultEnvelope
         scenarios=scenarios,
     )
     impacts = {impact.queue: impact for scenario in report.scenarios for impact in scenario.queues}
+    display_tag_text = capture_display_policy(fingerprints=context.capture_hash_fingerprints)
     rows = []
     for result in report.queues:
         queue = result.queue
         placement = queue.quorum_placement
         impact = impacts.get(queue.id)
+        tag = result.member_placement_tag
         rows.append(
             QuorumQueueRow(
                 node_id=node_wire_id(queue.id),
@@ -79,6 +82,12 @@ def execute_quorum_resilience(topology: ClusterTopology, context: ResultEnvelope
                 required_majority=result.required_majority,
                 observed_online_majority=result.observed_online_majority,
                 observed_failure_margin=result.observed_failure_margin,
+                member_placement_tag=serialize_queue_setting(
+                    tag,
+                    display_tag_text(tag.value),
+                    placement_tag=True,
+                    display_text=display_tag_text,
+                ),
                 impact=_impact(impact) if impact else None,
             )
         )

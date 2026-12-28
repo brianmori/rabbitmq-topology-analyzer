@@ -1088,6 +1088,48 @@ test("guides an analyst through missing capture inputs and cluster confirmation"
   await expect(dialog.getByLabel("After definitions export")).toHaveValue(/after\.json$/);
 });
 
+test("reads current quorum placement tag evidence on the exact captured queue", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Capture", exact: true }).selectOption("static:quorum-resilience");
+  await layoutReady(page);
+  const paymentsVhost = page.getByRole("group", { name: "Vhost scope" })
+    .getByRole("checkbox", { name: "/payments", exact: true });
+  await paymentsVhost.uncheck();
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const transform = await viewport.evaluate((element) => element.style.transform);
+
+  await openResultsTab(page, "Quorum resilience");
+  const panel = page.getByRole("tabpanel", { name: "Quorum resilience" });
+  const rows = panel.getByRole("list", { name: "Quorum queue evidence" }).locator(":scope > li");
+  const payments = rows.filter({ hasText: "vhost /payments" });
+  const ops = rows.filter({ hasText: "vhost /ops" });
+  const expandedTag = (row: Locator) =>
+    row.getByText("Current placement tag", { exact: true }).locator("..").locator("dd");
+
+  await payments.locator("summary").press("Enter");
+  await expect(payments.locator("summary")).toBeFocused();
+  const placement = expandedTag(payments);
+  await expect(placement.getByText("Known", { exact: true })).toBeVisible();
+  await expect(placement.locator("code").first()).toHaveText("region");
+  const evidence = placement.getByRole("list", { name: "Current placement tag evidence" });
+  await expect(evidence.getByText("Operator policy (operator-placement) · region", { exact: true })).toBeVisible();
+  await expect(evidence.getByText("Regular policy (regular-placement) · rack", { exact: true })).toBeVisible();
+  await expect(evidence.getByText("Observed queue argument · az", { exact: true })).toBeVisible();
+  await expect(placement).toContainText("west can be its value on a broker node");
+  await expect(placement).toContainText("cannot establish intent at queue creation, actual replica distribution, or a policy violation");
+
+  await ops.locator("summary").press("Enter");
+  await expect(expandedTag(ops).getByText("Unknown", { exact: true })).toBeVisible();
+  await expect(expandedTag(ops).getByText("broker_default_not_captured")).toBeVisible();
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
+  await payments.getByRole("button", { name: "Reveal orders · vhost /payments", exact: true }).press("Enter");
+  const details = page.getByRole("region", { name: "Resource details" });
+  await expect(details.getByText("orders", { exact: true })).toBeVisible();
+  await expect(details.getByText("/payments", { exact: true })).toBeVisible();
+  await expect(paymentsVhost).toBeChecked();
+});
+
 test("reviews quorum placement and applies broker loss from the checkboxes", async ({ page }) => {
   const scenarios: string[][] = [];
   page.on("request", (request) => {

@@ -149,6 +149,10 @@
 
 .queue-limit-evidence { color: var(--muted); }
 
+.quorum-placement-tag { grid-column: 1 / -1; }
+.quorum-placement-key,
+.quorum-placement-tag .queue-limit-evidence { white-space: break-spaces; }
+
 .policy-inventory {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));

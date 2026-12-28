@@ -113,6 +113,7 @@ def start_quorum_run(
                 ),
             },
             worker=execute_quorum_resilience,
+            capture_hash_fingerprints=snapshot.capture_hash_fingerprints,
         ),
         key,
     )

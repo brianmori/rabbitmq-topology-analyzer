@@ -2,7 +2,8 @@ import { useLayoutEffect, useState } from "react";
 import { ApiError, fetchQuorumPage } from "../api/topology";
 import { sameQuorumParameters } from "../operations/quorum";
 import type { useQuorumRun } from "../operations/useQuorumRun";
-import type { QuorumPage, QuorumParameters, QuorumQueueRow } from "../types/topology";
+import type { QueueLimitStatus, QuorumPage, QuorumParameters, QuorumQueueRow } from "../types/topology";
+import { QueueSettingEvidence } from "./QueueSettingEvidence";
 import { QuorumFailureDomains } from "./QuorumFailureDomains";
 import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
 
@@ -16,6 +17,13 @@ interface ResultProps extends QueueNavigation {
   isWorkspaceCurrent?: () => boolean;
   requestErrorMessage: (error: unknown, fallback: string) => string;
 }
+
+const PLACEMENT_TAG_STATUS: Record<QueueLimitStatus, string> = {
+  known: "Known",
+  unset: "Unset",
+  unknown: "Unknown",
+  not_applicable: "Inapplicable",
+};
 
 function majorityLabel(value: boolean | null) {
   if (value === null) return "Unknown";
@@ -37,7 +45,7 @@ function QuorumQueue({ row, showUnmapped, resourceVisibility, onNavigateResource
   row: QuorumQueueRow; showUnmapped: boolean;
 }) {
   const label = `${row.name} · vhost ${row.vhost}`;
-  const { impact } = row;
+  const { impact, memberPlacementTag } = row;
   const onlineMajority = impact ? impact.observedOnlineMajorityAfterFailure : row.observedOnlineMajority;
   return (
     <li>
@@ -69,6 +77,18 @@ function QuorumQueue({ row, showUnmapped, resourceVisibility, onNavigateResource
             <div><dt>Reported online majority margin after loss</dt>
               <dd>{signedMargin(impact.observedFailureMarginAfterFailure)}</dd></div>
           </>}
+          <div className="quorum-placement-tag"><dt>Current placement tag</dt><dd>
+            <strong>{PLACEMENT_TAG_STATUS[memberPlacementTag.status]}</strong>
+            {memberPlacementTag.value !== null
+              ? <> · <code className="quorum-placement-key">{memberPlacementTag.value}</code></>
+              : memberPlacementTag.status === "known" && " · Key withheld"}
+            <p className="field-hint">
+              This setting describes which tag key RabbitMQ 4.4 would use with the captured configuration.
+              For example, <code>az</code> is a key and <code>west</code> can be its value on a broker node.
+              Current intent cannot establish intent at queue creation, actual replica distribution, or a policy violation.
+            </p>
+            <QueueSettingEvidence label="Current placement tag" setting={memberPlacementTag} showUncertaintyCodes />
+          </dd></div>
         </dl>
       </details>
     </li>

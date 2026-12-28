@@ -9,6 +9,7 @@ from core.schemas import CamelModel
 from core.state import AnalysisSource  # noqa: TC001 - Pydantic resolves this at runtime.
 from jobs.models import OperationKind  # noqa: TC001 - Pydantic resolves this at runtime.
 from jobs.schemas import RunResponse
+from topology.schemas import QueueLimitSetting  # noqa: TC001 - Pydantic resolves this at runtime.
 
 type BrokerNode = Annotated[str, StringConstraints(min_length=1)]
 type DomainName = Annotated[str, StringConstraints(min_length=1, max_length=120)]
@@ -90,6 +91,7 @@ class QuorumQueueRow(CamelModel):
     required_majority: int | None
     observed_online_majority: bool | None
     observed_failure_margin: int | None
+    member_placement_tag: QueueLimitSetting[str]
     impact: QuorumImpact | None
 
 
