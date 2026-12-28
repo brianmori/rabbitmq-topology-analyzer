@@ -61,6 +61,7 @@ export async function retryOperationRequest<T>(
   signal: AbortSignal,
   isCurrent: () => boolean,
   onRetry: () => void,
+  shouldRetry = isTransientOperationError,
 ): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     if (signal.aborted || !isCurrent()) throw new AuthenticationSupersededError();
@@ -70,7 +71,7 @@ export async function retryOperationRequest<T>(
       return result;
     } catch (error) {
       if (signal.aborted || !isCurrent()) throw new AuthenticationSupersededError();
-      if (!isTransientOperationError(error) || attempt === 2) throw error;
+      if (!shouldRetry(error) || attempt === 2) throw error;
       onRetry();
       await waitForRetry(operationRetryDelay(error, attempt), signal);
     }

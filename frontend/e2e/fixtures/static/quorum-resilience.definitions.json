@@ -1,12 +1,19 @@
 {
-  "rabbitmq_version": "4.2.3",
+  "rabbitmq_version": "4.4.2",
   "vhosts": [{"name": "/payments"}, {"name": "/ops"}],
   "global_parameters": [{"name": "internal_cluster_id", "value": "quorum-resilience-fixture"}],
-  "parameters": [],
-  "policies": [],
+  "parameters": [
+    {"component": "operator_policy", "vhost": "/payments", "name": "operator-placement",
+      "value": {"pattern": "^orders$", "apply-to": "quorum_queues", "priority": 1,
+        "definition": {"member-placement-tag": "region"}}}
+  ],
+  "policies": [
+    {"vhost": "/payments", "name": "regular-placement", "pattern": "^orders$",
+      "apply-to": "quorum_queues", "priority": 1, "definition": {"member-placement-tag": "rack"}}
+  ],
   "queues": [
     {"name": "orders", "vhost": "/payments", "durable": true, "auto_delete": false,
-      "arguments": {"x-queue-type": "quorum", "fixture-private": "opaque-placement-fixture"}},
+      "arguments": {"x-queue-type": "quorum", "x-member-placement-tag": "az", "fixture-private": "opaque-placement-fixture"}},
     {"name": "orders", "vhost": "/ops", "durable": true, "auto_delete": false,
       "arguments": {"x-queue-type": "quorum"}},
     {"name": "classic-orders", "vhost": "/ops", "durable": true, "auto_delete": false,

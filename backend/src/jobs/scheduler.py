@@ -325,6 +325,7 @@ class JobScheduler:
                     analysis_id=start.analysis_id,
                     snapshot_revision=start.snapshot_revision,
                     parameters=start.parameters,
+                    capture_hash_fingerprints=start.capture_hash_fingerprints,
                 ),
             )
             self._active_by_owner[start.owner_context] = run_id
@@ -336,6 +337,25 @@ class JobScheduler:
             else:
                 self._launch_locked(run_id, lease)
             return AdmissionResult(run=self._runs[run_id], replayed=False)
+
+    def find_replay_run_id(
+        self, owner_context: OwnerContext, operation: OperationKind, idempotency_key: str
+    ) -> str | None:
+        """Look up an admitted start so recovery can resume without its payload."""
+        with self._lock:
+            self._expire_terminal_locked(datetime.now(UTC))
+            existing = self._idempotency.get(
+                (owner_context, operation.start_route_scope, idempotency_key)
+            )
+            return existing[0] if existing is not None else None
+
+    def get_owned_start_payload(self, run_id: str, owner_context: OwnerContext) -> bytes | None:
+        """Read the accepted start payload for an owned run in any retained state."""
+        with self._lock:
+            scope = self._idempotency_by_run.get(run_id)
+            if scope is None or scope[0] != owner_context:
+                return None
+            return self._idempotency[scope][1]
 
     def get_owned(self, run_id: str, owner_context: OwnerContext) -> AnalysisRun | None:
         """Read one owned run and renew its active lease or terminal TTL."""

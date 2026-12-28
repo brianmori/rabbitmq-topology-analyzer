@@ -902,7 +902,7 @@ export async function fetchDeadLetterCoveragePage(
 /** Starts or replays captured quorum placement or a simultaneous loss scenario. */
 export async function startQuorumRun(
   snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
-  { failedNodes, failedDomains, failureDomains }: QuorumParameters,
+  { failedNodes, failedDomains, failureDomains, nodeTags }: QuorumParameters,
   idempotencyKey: string,
   signal: AbortSignal,
 ): Promise<QuorumRunResponse> {
@@ -911,9 +911,22 @@ export async function startQuorumRun(
     method: "POST",
     signal,
     headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-    body: JSON.stringify({ source, analysisId, snapshotRevision, failedNodes, failedDomains, failureDomains }),
+    body: JSON.stringify({ source, analysisId, snapshotRevision, failedNodes, failedDomains, failureDomains, nodeTags }),
   }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "quorum_start_failed");
+  return response.json() as Promise<QuorumRunResponse>;
+}
+
+/** Recovers an admitted quorum run if its original start response was lost. */
+export async function recoverQuorumRun(
+  snapshotRevision: string,
+  idempotencyKey: string,
+  signal: AbortSignal,
+): Promise<QuorumRunResponse> {
+  const query = new URLSearchParams({ snapshot_revision: snapshotRevision });
+  const response = await apiFetch(`/api/quorum-runs/by-key?${query}`,
+    { signal, cache: "no-store", headers: { "Idempotency-Key": idempotencyKey } }, { ownerScoped: true });
+  if (!response.ok) throw await apiError(response, "quorum_run_unavailable");
   return response.json() as Promise<QuorumRunResponse>;
 }
 

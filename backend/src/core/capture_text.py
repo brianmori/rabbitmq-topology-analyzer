@@ -11,7 +11,8 @@ type CaptureDisplay = Callable[[str | None], str | None]
 type CaptureHashFingerprints = frozenset[tuple[int, bytes]]
 
 _CREDENTIAL_TEXT = re.compile(
-    r"://|^\s*(?:basic|bearer)\s+|\b(?:password|passwd|token|secret)\s*=|"
+    r"://|(?:^|\b(?:proxy-)?authorization\s*:)\s*(?:basic|bearer)\s+|"
+    r"\b(?:password|passwd|token|secret)\s*=|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
     re.IGNORECASE,
 )

@@ -9,9 +9,11 @@ from core.schemas import CamelModel
 from core.state import AnalysisSource  # noqa: TC001 - Pydantic resolves this at runtime.
 from jobs.models import OperationKind  # noqa: TC001 - Pydantic resolves this at runtime.
 from jobs.schemas import RunResponse
+from topology.schemas import QueueLimitSetting  # noqa: TC001 - Pydantic resolves this at runtime.
 
 type BrokerNode = Annotated[str, StringConstraints(min_length=1)]
 type DomainName = Annotated[str, StringConstraints(min_length=1, max_length=120)]
+type NodeTagBroker = Annotated[str, StringConstraints(min_length=1, max_length=512)]
 
 
 class QuorumDomainAssignment(CamelModel):
@@ -23,14 +25,25 @@ class QuorumDomainAssignment(CamelModel):
     domain: DomainName
 
 
+class QuorumNodeTagObservation(CamelModel):
+    """An offline tag key and its captured or explicitly unknown value."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    broker: NodeTagBroker
+    key: DomainName
+    value: DomainName | None
+
+
 class QuorumParameters(CamelModel):
-    """Assignments and simultaneous losses for one authorized capture."""
+    """Independent manual failure inputs and offline tag observations."""
 
     model_config = ConfigDict(extra="forbid")
 
     failed_nodes: tuple[BrokerNode, ...] = ()
     failed_domains: tuple[DomainName, ...] = ()
     failure_domains: tuple[QuorumDomainAssignment, ...] = ()
+    node_tags: tuple[QuorumNodeTagObservation, ...] = Field(default=(), max_length=200)
 
 
 class QuorumStartRequest(QuorumParameters):
@@ -41,17 +54,23 @@ class QuorumStartRequest(QuorumParameters):
     snapshot_revision: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
 
 
-class QuorumResult(QuorumParameters):
-    """Summary with broker choices and the evaluated assignments and losses."""
+class QuorumResult(CamelModel):
+    """Summary with broker choices and validated, evaluated inputs."""
 
     queue_count: int = Field(ge=0)
     broker_nodes: tuple[str, ...]
+    failed_nodes: tuple[BrokerNode, ...]
+    failed_domains: tuple[DomainName, ...]
+    failure_domains: tuple[QuorumDomainAssignment, ...]
+    node_tags: tuple[QuorumNodeTagObservation, ...]
 
 
 class QuorumRunResponse(RunResponse):
     """Caller-owned quorum resilience run."""
 
     operation: Literal[OperationKind.QUORUM_RESILIENCE]
+    parameters: QuorumParameters
+    broker_nodes: tuple[str, ...] | None = None
     result: QuorumResult | None = None
 
 
@@ -78,6 +97,36 @@ class QuorumImpact(CamelModel):
     observed_failure_margin_after_failure: int | None
 
 
+class QuorumTagEvidence(CamelModel):
+    """Allowlisted SDK evidence for the queue's exact current key."""
+
+    broker: str | None
+    key: str | None
+    value: str | None
+    value_omitted: bool
+
+
+class QuorumPlacementGroup(CamelModel):
+    """Replicas with one captured tag value and the SDK's separate loss model."""
+
+    domain: str | None
+    members: tuple[str | None, ...]
+    leader: str | None
+    online_members: tuple[str | None, ...] | None
+    remaining_member_count: int | None
+    remaining_online_count: int | None
+    loss: QuorumImpact
+
+
+class QuorumPlacementDomains(CamelModel):
+    """Groups and incomplete evidence for one queue's placement tag."""
+
+    groups: tuple[QuorumPlacementGroup, ...]
+    unmapped_members: tuple[str | None, ...] | None
+    conflicting_members: tuple[str | None, ...]
+    evidence: tuple[QuorumTagEvidence, ...]
+
+
 class QuorumQueueRow(CamelModel):
     """Captured placement and majority evidence linked to the graph queue."""
 
@@ -90,6 +139,8 @@ class QuorumQueueRow(CamelModel):
     required_majority: int | None
     observed_online_majority: bool | None
     observed_failure_margin: int | None
+    member_placement_tag: QueueLimitSetting[str]
+    placement_domains: QuorumPlacementDomains | None
     impact: QuorumImpact | None
 
 

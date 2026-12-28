@@ -1,9 +1,11 @@
 import { useLayoutEffect, useState } from "react";
 import { ApiError, fetchQuorumPage } from "../api/topology";
-import { sameQuorumParameters } from "../operations/quorum";
+import { CAPTURED_QUORUM, sameQuorumParameters } from "../operations/quorum";
 import type { useQuorumRun } from "../operations/useQuorumRun";
-import type { QuorumPage, QuorumParameters, QuorumQueueRow } from "../types/topology";
+import type { QueueLimitStatus, QuorumPage, QuorumParameters, QuorumPlacementDomains, QuorumQueueRow } from "../types/topology";
+import { QueueSettingEvidence } from "./QueueSettingEvidence";
 import { QuorumFailureDomains } from "./QuorumFailureDomains";
+import { QuorumNodeTags } from "./QuorumNodeTags";
 import { ResourceNavigation, type ResourceVisibility } from "./ResourceNavigation";
 
 interface QueueNavigation {
@@ -16,6 +18,13 @@ interface ResultProps extends QueueNavigation {
   isWorkspaceCurrent?: () => boolean;
   requestErrorMessage: (error: unknown, fallback: string) => string;
 }
+
+const PLACEMENT_TAG_STATUS: Record<QueueLimitStatus, string> = {
+  known: "Known",
+  unset: "Unset",
+  unknown: "Unknown",
+  not_applicable: "Inapplicable",
+};
 
 function majorityLabel(value: boolean | null) {
   if (value === null) return "Unknown";
@@ -33,11 +42,50 @@ function signedMargin(margin: number | null) {
   return margin > 0 ? `+${margin}` : "0";
 }
 
+function PlacementDomainEvidence({ domains, label }: { domains: QuorumPlacementDomains | null; label: string }) {
+  if (domains === null) return null;
+  return <section className="quorum-domain-evidence" aria-label={`Placement domains for ${label}`}>
+    <h4>Placement domains</h4>
+    <p className="field-hint">
+      Groups show captured replica concentration by tag value. Each loss is modeled separately
+      using the queue’s original required majority.
+    </p>
+    <dl className="details-list">
+      <div><dt>Unmapped members</dt><dd>{brokerList(domains.unmappedMembers, "None")}</dd></div>
+      <div><dt>Conflicting members</dt>
+        <dd>{domains.unmappedMembers === null ? "Membership not captured" : brokerList(domains.conflictingMembers, "None")}</dd>
+      </div>
+    </dl>
+    {domains.evidence.length > 0 && <ul className="quorum-tag-evidence" aria-label="Matching tag observations">
+      {domains.evidence.map(({ broker, key, value, valueOmitted }, index) => <li key={index}>
+        {broker ?? "Broker name withheld"} · <code>{key ?? "Key withheld"}</code> · {
+          valueOmitted ? "Value withheld" : value ?? "Value unknown"}
+      </li>)}
+    </ul>}
+    {domains.groups.length === 0 && <p>No placement domain could be established.</p>}
+    {domains.groups.map(({ domain, members, leader, onlineMembers, remainingMemberCount, remainingOnlineCount, loss }, index) => (
+      <section key={index} aria-label={`Domain ${domain ?? "value withheld"}`}>
+        <h5>Domain <code className="quorum-placement-key">{domain ?? "value withheld"}</code></h5>
+        <dl className="details-list">
+          <div><dt>Replica members</dt><dd>{brokerList(members, "None")}</dd></div>
+          <div><dt>Captured leader</dt><dd>{leader ?? "None reported in this domain"}</dd></div>
+          <div><dt>Reported online members</dt><dd>{brokerList(onlineMembers, "0 reported online")}</dd></div>
+          <div><dt>Replicas remaining after loss</dt><dd>{remainingMemberCount ?? "Unknown"}</dd></div>
+          <div><dt>Reported online remaining after loss</dt><dd>{remainingOnlineCount ?? "Unknown"}</dd></div>
+          <div><dt>Replica majority after loss</dt><dd>{majorityLabel(loss.memberMajorityAfterFailure)}</dd></div>
+          <div><dt>Reported online majority after loss</dt><dd>{majorityLabel(loss.observedOnlineMajorityAfterFailure)}</dd></div>
+          <div><dt>Reported online margin after loss</dt><dd>{signedMargin(loss.observedFailureMarginAfterFailure)}</dd></div>
+        </dl>
+      </section>
+    ))}
+  </section>;
+}
+
 function QuorumQueue({ row, showUnmapped, resourceVisibility, onNavigateResource }: QueueNavigation & {
   row: QuorumQueueRow; showUnmapped: boolean;
 }) {
   const label = `${row.name} · vhost ${row.vhost}`;
-  const { impact } = row;
+  const { impact, memberPlacementTag } = row;
   const onlineMajority = impact ? impact.observedOnlineMajorityAfterFailure : row.observedOnlineMajority;
   return (
     <li>
@@ -69,7 +117,20 @@ function QuorumQueue({ row, showUnmapped, resourceVisibility, onNavigateResource
             <div><dt>Reported online majority margin after loss</dt>
               <dd>{signedMargin(impact.observedFailureMarginAfterFailure)}</dd></div>
           </>}
+          <div className="quorum-placement-tag"><dt>Current placement tag</dt><dd>
+            <strong>{PLACEMENT_TAG_STATUS[memberPlacementTag.status]}</strong>
+            {memberPlacementTag.value !== null
+              ? <> · <code className="quorum-placement-key">{memberPlacementTag.value}</code></>
+              : memberPlacementTag.status === "known" && " · Key withheld"}
+            <p className="field-hint">
+              This setting describes which tag key RabbitMQ 4.4 would use with the captured configuration.
+              For example, <code>az</code> is a key and <code>west</code> can be its value on a broker node.
+              Current intent cannot establish intent at queue creation, actual replica distribution, or a policy violation.
+            </p>
+            <QueueSettingEvidence label="Current placement tag" setting={memberPlacementTag} showUncertaintyCodes />
+          </dd></div>
         </dl>
+        <PlacementDomainEvidence domains={row.placementDomains} label={label} />
       </details>
     </li>
   );
@@ -86,7 +147,7 @@ function QuorumResults({ run, onRestart, computeRunActive, isWorkspaceCurrent, r
   } | null>(null);
   const current = response?.offset === offset && response.attempt === attempt ? response.value : null;
   const page = current && "page" in current ? current.page : null;
-  const { failedNodes, failedDomains, failureDomains } = run.result;
+  const { failedNodes, failedDomains, failureDomains, nodeTags } = run.result;
   const losses = [failedNodes.join(", "), failedDomains.length ? `domains ${failedDomains.join(", ")}` : ""].filter(Boolean);
 
   useLayoutEffect(() => {
@@ -121,6 +182,14 @@ function QuorumResults({ run, onRestart, computeRunActive, isWorkspaceCurrent, r
       {failureDomains.length > 0 && <details>
         <summary>Evaluated failure-domain assignments</summary>
         <ul>{failureDomains.map(({ broker, domain }) => <li key={broker}>{broker} · {domain}</li>)}</ul>
+      </details>}
+      {nodeTags.length > 0 && <details>
+        <summary>Evaluated tag observations</summary>
+        <ul className="quorum-tag-evidence">
+          {nodeTags.map(({ broker, key, value }) => <li key={JSON.stringify([broker, key, value])}>
+            {broker} · <code>{key}</code> · {value ?? "Value unknown"}
+          </li>)}
+        </ul>
       </details>}
       {!current && <p role="status">Loading quorum queue results…</p>}
       {current && "error" in current && <div className="routing-actions">
@@ -159,8 +228,8 @@ function toggleName(names: ReadonlyArray<string>, name: string, checked: boolean
 
 export function QuorumResiliencePanel({ run, computeRunActive,
   ...resultsProps }: QuorumResiliencePanelProps) {
-  const brokers = run.completed?.result.brokerNodes ?? [];
-  const { failureDomains, failedNodes, failedDomains } = run.parameters;
+  const brokers = run.brokerNodes;
+  const { failureDomains, failedNodes, failedDomains, nodeTags } = run.parameters;
   const domains = [...new Set(failureDomains.map(({ domain }) => domain))].sort();
   const selectionChanged = run.completed !== null && !sameQuorumParameters(run.parameters, run.completed.result);
   const pickerBusy = computeRunActive && !run.scheduling;
@@ -183,15 +252,21 @@ export function QuorumResiliencePanel({ run, computeRunActive,
       <div className="routing-actions">
         {run.statusText && !run.active && (!run.completed || selectionChanged) && (
           <button type="button" className="secondary-button" disabled={computeRunActive}
-            onClick={() => run.start()}>Retry quorum evaluation</button>
+            onClick={() => run.start()}>
+            {sameQuorumParameters(run.parameters, CAPTURED_QUORUM)
+              ? "Load captured quorum placement" : "Retry quorum evaluation"}
+          </button>
         )}
         {run.canCancel && <button type="button" className="secondary-button" onClick={run.cancel}>Cancel quorum resilience</button>}
         {run.canRetry && <button type="button" className="secondary-button" onClick={run.retry}>Retry quorum request</button>}
+        {run.canStopWaiting && <button type="button" className="secondary-button" onClick={run.stopWaiting}>Stop waiting</button>}
       </div>
       <p className="operation-status">
         {run.statusText || (computeRunActive ? "Waiting for the current analysis to finish…" : "Loading captured quorum placement…")}
       </p>
       {brokers.length > 0 && <div className="quorum-controls">
+        <QuorumNodeTags brokers={brokers} applied={nodeTags} busy={pickerBusy}
+          onApply={(tags) => run.editScenario((current) => ({ ...current, nodeTags: tags }))} />
         <QuorumFailureDomains brokers={brokers} assignments={failureDomains} busy={pickerBusy} onApply={applyDomains} />
         <fieldset className="routing-queue-picker">
           <legend>Captured broker nodes to lose hypothetically</legend>

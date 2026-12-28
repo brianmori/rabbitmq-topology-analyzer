@@ -19,7 +19,9 @@ import { TopologyExportButton } from "./components/TopologyExportButton";
 import { clearSccRecovery, readStoredSccRecovery } from "./operations/scc";
 import { clearCycleRecovery, readStoredCycleRecovery } from "./operations/cycles";
 import { clearRoutingRecovery, readStoredRoutingRecovery } from "./operations/routing";
-import { clearQuorumRecovery, readStoredQuorumRecovery } from "./operations/quorum";
+import {
+  clearQuorumRecovery, clearQuorumRetry, readStoredQuorumRecovery, readStoredQuorumRetry,
+} from "./operations/quorum";
 import { clearPolicyCheckRecovery, readStoredPolicyCheckRecovery } from "./operations/policyCheck";
 import type {
   AccessResponse,
@@ -117,7 +119,11 @@ function selectStartupAnalysis(catalogue: AnalysisCatalogueResponse): StartupSel
     else clear();
   }
 
-  return { analysis: selected ?? allAnalyses(catalogue)[0] ?? null, recovering: selected !== null };
+  const retry = readStoredQuorumRetry();
+  const retryAnalysis = retry ? matchingRecoveryAnalysis(catalogue, retry) : null;
+  if (retry && !retryAnalysis) clearQuorumRetry();
+  const recovery = selected ?? retryAnalysis;
+  return { analysis: recovery ?? allAnalyses(catalogue)[0] ?? null, recovering: recovery !== null };
 }
 
 function clearOperationRecovery() {
@@ -125,6 +131,7 @@ function clearOperationRecovery() {
   clearCycleRecovery();
   clearRoutingRecovery();
   clearQuorumRecovery();
+  clearQuorumRetry();
   clearPolicyCheckRecovery();
 }
 

@@ -27,7 +27,9 @@ const UNCERTAINTY_LABELS: Record<QueueLimitUncertainty, string> = {
   unsupported_queue_type: "Queue type unsupported by the SDK for this setting",
 };
 
-export function QueueSettingEvidence({ label, setting }: { label: string; setting: QueueLimitSetting }) {
+export function QueueSettingEvidence({ label, setting, showUncertaintyCodes = false }: {
+  label: string; setting: QueueLimitSetting; showUncertaintyCodes?: boolean;
+}) {
   return <>
     {setting.evidence.length > 0 && <ul aria-label={`${label} evidence`} className="queue-limit-evidence">
       {setting.evidence.map(({ source, policyName, value, valueOmitted }, index) => (
@@ -37,6 +39,8 @@ export function QueueSettingEvidence({ label, setting }: { label: string; settin
         </li>
       ))}
     </ul>}
-    {setting.uncertainties.map((reason) => <p key={reason} className="muted">{UNCERTAINTY_LABELS[reason]}</p>)}
+    {setting.uncertainties.map((reason) => <p key={reason} className="muted">
+      {UNCERTAINTY_LABELS[reason]}{showUncertaintyCodes && <> (<code>{reason}</code>)</>}
+    </p>)}
   </>;
 }

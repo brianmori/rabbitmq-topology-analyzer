@@ -731,10 +731,17 @@ export interface QuorumDomainAssignment {
   domain: string;
 }
 
+export interface QuorumNodeTag {
+  broker: string;
+  key: string;
+  value: string | null;
+}
+
 export interface QuorumParameters {
   failedNodes: ReadonlyArray<string>;
   failedDomains: ReadonlyArray<string>;
   failureDomains: ReadonlyArray<QuorumDomainAssignment>;
+  nodeTags: ReadonlyArray<QuorumNodeTag>;
 }
 
 export interface QuorumResult extends QuorumParameters {
@@ -744,7 +751,33 @@ export interface QuorumResult extends QuorumParameters {
 
 export interface QuorumRunResponse extends RunBase {
   operation: "quorum_resilience";
+  parameters: QuorumParameters;
+  brokerNodes: ReadonlyArray<string> | null;
   result: QuorumResult | null;
+}
+
+export interface QuorumImpact {
+  leaderFailed: boolean | null;
+  failedMembers: ReadonlyArray<string | null> | null;
+  unmappedMembers: ReadonlyArray<string | null> | null;
+  memberMajorityAfterFailure: boolean | null;
+  observedOnlineMajorityAfterFailure: boolean | null;
+  observedFailureMarginAfterFailure: number | null;
+}
+
+export interface QuorumPlacementDomains {
+  groups: ReadonlyArray<{
+    domain: string | null;
+    members: ReadonlyArray<string | null>;
+    leader: string | null;
+    onlineMembers: ReadonlyArray<string | null> | null;
+    remainingMemberCount: number | null;
+    remainingOnlineCount: number | null;
+    loss: QuorumImpact;
+  }>;
+  unmappedMembers: ReadonlyArray<string | null> | null;
+  conflictingMembers: ReadonlyArray<string | null>;
+  evidence: ReadonlyArray<{ broker: string | null; key: string | null; value: string | null; valueOmitted: boolean }>;
 }
 
 export interface QuorumQueueRow {
@@ -757,14 +790,9 @@ export interface QuorumQueueRow {
   requiredMajority: number | null;
   observedOnlineMajority: boolean | null;
   observedFailureMargin: number | null;
-  impact: {
-    leaderFailed: boolean | null;
-    failedMembers: ReadonlyArray<string | null> | null;
-    unmappedMembers: ReadonlyArray<string | null> | null;
-    memberMajorityAfterFailure: boolean | null;
-    observedOnlineMajorityAfterFailure: boolean | null;
-    observedFailureMarginAfterFailure: number | null;
-  } | null;
+  memberPlacementTag: QueueLimitSetting;
+  placementDomains: QuorumPlacementDomains | null;
+  impact: QuorumImpact | null;
 }
 
 export interface QuorumPage {

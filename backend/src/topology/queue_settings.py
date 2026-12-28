@@ -15,6 +15,9 @@ _CAPTURED_STREAM_AGE = re.compile(r"[0-9]{1,4300}[YMDhms]")
 _DEAD_LETTER_KEYS = frozenset(
     {"dead-letter-exchange", "x-dead-letter-exchange", "dead_letter_exchange"}
 )
+_PLACEMENT_TAG_KEYS = frozenset(
+    {"member-placement-tag", "x-member-placement-tag", "quorum_queue_member_placement_tag"}
+)
 
 
 def display_exchange_name(value: str) -> str | None:
@@ -38,9 +41,22 @@ def _evidence_value(item: ConfigurationEvidence, *, exchange_name: bool) -> str 
 
 
 def _setting_evidence(
-    item: ConfigurationEvidence, *, exchange_name: bool, display_text: CaptureDisplay | None
+    item: ConfigurationEvidence,
+    *,
+    exchange_name: bool,
+    placement_tag: bool,
+    display_text: CaptureDisplay | None,
 ) -> QueueLimitEvidence:
-    value = _evidence_value(item, exchange_name=exchange_name)
+    if placement_tag:
+        value = (
+            item.value
+            if display_text is not None
+            and item.key in _PLACEMENT_TAG_KEYS
+            and isinstance(item.value, str)
+            else None
+        )
+    else:
+        value = _evidence_value(item, exchange_name=exchange_name)
     policy_name = item.policy_name
     if display_text is not None:
         policy_name = display_text(policy_name)
@@ -59,6 +75,7 @@ def serialize_queue_setting[T: str](
     value: T | None,
     *,
     exchange_name: bool = False,
+    placement_tag: bool = False,
     display_text: CaptureDisplay | None = None,
 ) -> QueueLimitSetting[T]:
     """Preserve SDK state and uncertainties with allowlisted scalar evidence."""
@@ -66,7 +83,12 @@ def serialize_queue_setting[T: str](
         status=setting.status,
         value=value,
         evidence=tuple(
-            _setting_evidence(item, exchange_name=exchange_name, display_text=display_text)
+            _setting_evidence(
+                item,
+                exchange_name=exchange_name,
+                placement_tag=placement_tag,
+                display_text=display_text,
+            )
             for item in setting.evidence
         ),
         uncertainties=setting.uncertainties,

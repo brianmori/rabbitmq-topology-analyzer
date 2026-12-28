@@ -1,7 +1,7 @@
 """Closed analysis-run state and scheduler-facing value objects."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 from uuid import UUID
@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import ClusterTopology
 
+    from core.capture_text import CaptureHashFingerprints
     from core.session import OwnerContext
     from core.state import AnalysisSource
 
@@ -66,13 +67,14 @@ class RunError:
 
 @dataclass(frozen=True, slots=True)
 class ResultEnvelopeContext:
-    """Snapshot-scoped metadata persisted with an operation result."""
+    """Snapshot-scoped result metadata and private display inputs for the worker."""
 
     operation: OperationKind
     source: AnalysisSource
     analysis_id: str
     snapshot_revision: str
     parameters: Mapping[str, JobParameter]
+    capture_hash_fingerprints: CaptureHashFingerprints = field(default=frozenset(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +116,7 @@ class JobStart:
     topology: ClusterTopology
     parameters: Mapping[str, JobParameter]
     worker: WorkerFunction
+    capture_hash_fingerprints: CaptureHashFingerprints = field(default=frozenset(), repr=False)
 
 
 class WorkerFunction(Protocol):
