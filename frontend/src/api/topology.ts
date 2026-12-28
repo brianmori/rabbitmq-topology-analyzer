@@ -499,7 +499,7 @@ export async function fetchTopologyFindings(
   return result;
 }
 
-/** Fetches effective queue settings for one page of the displayed snapshot. */
+/** Fetches effective queue settings and quorum delivery evidence for one snapshot page. */
 export async function fetchQueueLimits(
   snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
   filters: QueueLimitsFilters,

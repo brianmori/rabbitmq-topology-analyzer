@@ -18,6 +18,19 @@ _DEAD_LETTER_KEYS = frozenset(
 _PLACEMENT_TAG_KEYS = frozenset(
     {"member-placement-tag", "x-member-placement-tag", "quorum_queue_member_placement_tag"}
 )
+_RETRY_TYPES = ("disabled", "all", "failed", "returned")
+_DEAD_LETTER_STRATEGIES = ("at-most-once", "at-least-once")
+_QUORUM_DELIVERY_TEXT: dict[str, tuple[str, ...]] = {
+    "delivery_count_basis": ("acquired", "failed"),
+    "delayed-retry-type": _RETRY_TYPES,
+    "x-delayed-retry-type": _RETRY_TYPES,
+    "retry_without_positive_minimum": ("disabled",),
+    "dead-letter-strategy": _DEAD_LETTER_STRATEGIES,
+    "x-dead-letter-strategy": _DEAD_LETTER_STRATEGIES,
+    "no_dead_letter_exchange": ("disabled",),
+    "at_least_once_fallback": ("at-most-once",),
+    "unsupported_quorum_overflow_fallback": ("drop-head",),
+}
 
 
 def display_exchange_name(value: str) -> str | None:
@@ -25,19 +38,21 @@ def display_exchange_name(value: str) -> str | None:
     return None if "://" in value else value
 
 
-def _evidence_value(item: ConfigurationEvidence, *, exchange_name: bool) -> str | None:
+def _evidence_value(
+    item: ConfigurationEvidence, *, exchange_name: bool, quorum_delivery: bool
+) -> str | None:
     value = item.value
+    if value is None or (quorum_delivery and item.key in _DEAD_LETTER_KEYS):
+        return None
     if isinstance(value, int):
         return str(value)
-    if value is None:
-        return None
     if exchange_name and item.key in _DEAD_LETTER_KEYS:
         return display_exchange_name(value)
     if item.key in {"max-age", "x-max-age"} and _CAPTURED_STREAM_AGE.fullmatch(value):
         return value
     if item.key in {"overflow", "x-overflow"} and value in QueueOverflowMode:
         return value
-    return None
+    return value if quorum_delivery and value in _QUORUM_DELIVERY_TEXT.get(item.key, ()) else None
 
 
 def _setting_evidence(
@@ -45,6 +60,7 @@ def _setting_evidence(
     *,
     exchange_name: bool,
     placement_tag: bool,
+    quorum_delivery: bool,
     display_text: CaptureDisplay | None,
 ) -> QueueLimitEvidence:
     if placement_tag:
@@ -56,7 +72,7 @@ def _setting_evidence(
             else None
         )
     else:
-        value = _evidence_value(item, exchange_name=exchange_name)
+        value = _evidence_value(item, exchange_name=exchange_name, quorum_delivery=quorum_delivery)
     policy_name = item.policy_name
     if display_text is not None:
         policy_name = display_text(policy_name)
@@ -76,6 +92,7 @@ def serialize_queue_setting[T: str](
     *,
     exchange_name: bool = False,
     placement_tag: bool = False,
+    quorum_delivery: bool = False,
     display_text: CaptureDisplay | None = None,
 ) -> QueueLimitSetting[T]:
     """Preserve SDK state and uncertainties with allowlisted scalar evidence."""
@@ -87,6 +104,7 @@ def serialize_queue_setting[T: str](
                 item,
                 exchange_name=exchange_name,
                 placement_tag=placement_tag,
+                quorum_delivery=quorum_delivery,
                 display_text=display_text,
             )
             for item in setting.evidence

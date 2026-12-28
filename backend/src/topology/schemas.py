@@ -16,6 +16,7 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
     PolicyKind,
     PolicySelectionStatus,
     QueueDeclarationStatus,
+    QuorumConfigurationIssue,
     StreamRetentionStatus,
     TopicBindingCompatibilityStatus,
     VhostLimitStatus,
@@ -503,6 +504,22 @@ class QueueLimitSetting[T: str](CamelModel):
     uncertainties: tuple[ConfigurationUncertainty, ...]
 
 
+class QuorumDeliverySettings(CamelModel):
+    """Captured quorum delivery settings and SDK configuration issues."""
+
+    broker_version: str | None
+    delivery_limit: QueueLimitSetting[str]
+    delivery_count_basis: QueueLimitSetting[str]
+    configured_retry_type: QueueLimitSetting[str]
+    delayed_retry_type: QueueLimitSetting[str]
+    delayed_retry_min: QueueLimitSetting[str]
+    delayed_retry_max: QueueLimitSetting[str]
+    dead_letter_strategy: QueueLimitSetting[str]
+    effective_dead_letter_strategy: QueueLimitSetting[str]
+    overflow: QueueLimitSetting[str]
+    issues: tuple[QuorumConfigurationIssue, ...]
+
+
 class QueueLimitsRow(CamelModel):
     """Allowlisted queue settings and stream age and byte retention."""
 
@@ -518,6 +535,7 @@ class QueueLimitsRow(CamelModel):
     stream_max_age_ms: QueueLimitSetting[str]
     stream_max_length_bytes: QueueLimitSetting[str]
     stream_retention_status: StreamRetentionStatus | None
+    quorum_delivery: QuorumDeliverySettings | None
 
 
 class QueueLimitsPage(CamelModel):

@@ -299,6 +299,25 @@ export interface QueueLimitSetting<Value extends string = string> {
   uncertainties: ReadonlyArray<QueueLimitUncertainty>;
 }
 
+export type QuorumDeliveryIssue =
+  | "retry_disabled_without_minimum"
+  | "at_least_once_fallback"
+  | "finite_delivery_limit_without_dlx";
+
+export interface QuorumDeliverySettings {
+  brokerVersion: string | null;
+  deliveryLimit: QueueLimitSetting<`${bigint}`>;
+  deliveryCountBasis: QueueLimitSetting<"acquired" | "failed">;
+  configuredRetryType: QueueLimitSetting<"disabled" | "all" | "failed" | "returned">;
+  delayedRetryType: QueueLimitSetting<"disabled" | "all" | "failed" | "returned">;
+  delayedRetryMin: QueueLimitSetting<`${bigint}`>;
+  delayedRetryMax: QueueLimitSetting<`${bigint}`>;
+  deadLetterStrategy: QueueLimitSetting<"at-most-once" | "at-least-once">;
+  effectiveDeadLetterStrategy: QueueLimitSetting<"disabled" | "at-most-once" | "at-least-once">;
+  overflow: QueueLimitSetting<"drop-head" | "reject-publish">;
+  issues: ReadonlyArray<QuorumDeliveryIssue>;
+}
+
 export interface QueueLimitsRow {
   nodeId: string;
   name: string;
@@ -312,6 +331,7 @@ export interface QueueLimitsRow {
   streamMaxAgeMs: QueueLimitSetting<`${bigint}`>;
   streamMaxLengthBytes: QueueLimitSetting<`${bigint}`>;
   streamRetentionStatus: StreamRetentionStatus | null;
+  quorumDelivery: QuorumDeliverySettings | null;
 }
 
 export interface QueueLimitsPage {

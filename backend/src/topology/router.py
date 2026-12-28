@@ -133,6 +133,7 @@ async def _read_topology(
                 if isinstance(
                     query,
                     DeclarationCompatibilityQuery
+                    | QueueLimitsQuery
                     | PermissionExplanationRequest
                     | PublicationReachabilityRequest,
                 )
@@ -217,7 +218,7 @@ async def get_queue_limits(
     owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],
     request: Request,
 ) -> Response:
-    """Return effective queue limits and stream retention for an exact capture."""
+    """Return effective queue limits and delivery evidence for an exact capture."""
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 

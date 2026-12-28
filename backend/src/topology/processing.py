@@ -118,7 +118,7 @@ def _project_topology_read(request: _TopologyReadRequest) -> CamelModel:
                 topology, query, request.capture_hash_fingerprints
             )
         case QueueLimitsQuery():
-            result = serialize_queue_limits(topology, query)
+            result = serialize_queue_limits(topology, query, request.capture_hash_fingerprints)
         case PolicySelectionsQuery():
             result = serialize_policy_selections(topology, query)
         case PolicyFindingsQuery():
