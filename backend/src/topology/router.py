@@ -39,6 +39,7 @@ from topology.schemas import (
     PublicationReachabilityRequest,
     QueueLimitsPage,
     QueueLimitsQuery,
+    TopicBindingCompatibilityPage,
     TopologyDirectReferencesQuery,
     TopologyDirectReferencesResponse,
     TopologyExport,
@@ -129,7 +130,12 @@ async def _read_topology(
             is_disconnected=request.is_disconnected,
             capture_hash_fingerprints=(
                 snapshot.capture_hash_fingerprints
-                if isinstance(query, PermissionExplanationRequest | PublicationReachabilityRequest)
+                if isinstance(
+                    query,
+                    DeclarationCompatibilityQuery
+                    | PermissionExplanationRequest
+                    | PublicationReachabilityRequest,
+                )
                 else frozenset()
             ),
         )
@@ -215,7 +221,10 @@ async def get_queue_limits(
     return await _read_topology(query, owner_context, request, cancelled_code="request_cancelled")
 
 
-@router.get("/topology/declaration-compatibility", response_model=DeclarationCompatibilityPage)
+@router.get(
+    "/topology/declaration-compatibility",
+    response_model=DeclarationCompatibilityPage | TopicBindingCompatibilityPage,
+)
 async def get_declaration_compatibility(
     query: Annotated[DeclarationCompatibilityQuery, Query()],
     owner_context: Annotated[OwnerContext | None, Depends(get_optional_owner_context)],

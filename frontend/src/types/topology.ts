@@ -214,7 +214,14 @@ export interface TopologyFindingsPage {
   items: ReadonlyArray<TopologyFinding>;
 }
 
-export type DeclarationCompatibilityRule = "rabbitmq_4_3_queue_declaration" | "binding_durability";
+type ClassicCompatibilityRule = "rabbitmq_4_3_queue_declaration" | "binding_durability";
+export type DeclarationCompatibilityRule = ClassicCompatibilityRule | "topic_binding_wildcard_limit";
+export type TopicBindingFilter = "all" | "exceeds_limit" | "indeterminate";
+export type TopicBindingCompatibilityStatus = "within_limit" | "exceeds_limit" |
+  "source_type_unknown" | "routing_key_not_captured" | "target_unverified";
+export type DeclarationCompatibilitySelection =
+  | { rule: ClassicCompatibilityRule }
+  | { rule: "topic_binding_wildcard_limit"; targetVersion: string; filter: TopicBindingFilter };
 export type QueueDeclarationStatus = "rejected_by_default" | "not_affected" | "indeterminate";
 export type BindingDurabilityKind =
   | "fully_durable" | "semi_durable" | "fully_transient" | "unclassified" | "unknown";
@@ -232,14 +239,38 @@ export interface BindingDurabilityRow {
   classification: BindingDurabilityKind;
 }
 
-export interface DeclarationCompatibilityPage {
+interface CompatibilityPageBase {
   snapshotRevision: string;
-  rule: DeclarationCompatibilityRule;
   offset: number;
-  limit: number;
   total: number;
+}
+
+interface ClassicCompatibilityPage extends CompatibilityPageBase {
+  rule: ClassicCompatibilityRule;
+  limit: number;
   items: ReadonlyArray<QueueDeclarationRow | BindingDurabilityRow>;
 }
+
+export interface TopicBindingCompatibilityRow {
+  edgeId: string;
+  hashWildcardCount: number | null;
+  limit: number | null;
+  status: TopicBindingCompatibilityStatus;
+}
+
+export interface TopicBindingCompatibilityPage extends CompatibilityPageBase {
+  rule: "topic_binding_wildcard_limit";
+  targetVersion: string;
+  targetVerified: boolean;
+  limit: number | null;
+  bindingsCaptured: boolean;
+  capturedBrokerVersions: ReadonlyArray<string | null>;
+  filter: TopicBindingFilter;
+  pageSize: number;
+  items: ReadonlyArray<TopicBindingCompatibilityRow>;
+}
+
+export type DeclarationCompatibilityPage = ClassicCompatibilityPage | TopicBindingCompatibilityPage;
 
 export interface QueueLimitsFilters {
   name: string;

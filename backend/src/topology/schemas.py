@@ -17,6 +17,7 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
     PolicySelectionStatus,
     QueueDeclarationStatus,
     StreamRetentionStatus,
+    TopicBindingCompatibilityStatus,
     VhostLimitStatus,
 )
 
@@ -371,14 +372,41 @@ class DeclarationCompatibilityRule(StrEnum):
 
     QUEUE_DECLARATION = "rabbitmq_4_3_queue_declaration"
     BINDING_DURABILITY = "binding_durability"
+    TOPIC_BINDING_WILDCARD_LIMIT = "topic_binding_wildcard_limit"
+
+
+class TopicBindingFilter(StrEnum):
+    """Result collections supplied by the SDK topic binding report."""
+
+    ALL = "all"
+    EXCEEDS_LIMIT = "exceeds_limit"
+    INDETERMINATE = "indeterminate"
+
+
+DEFAULT_TOPIC_BINDING_TARGET = "4.4.2"
+_EXACT_RELEASE = (
+    r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
+)
 
 
 class DeclarationCompatibilityQuery(TopologySnapshotQuery):
     """Select one compatibility check and page on the exact capture."""
 
     rule: DeclarationCompatibilityRule = DeclarationCompatibilityRule.QUEUE_DECLARATION
+    target_version: str | None = Field(default=None, max_length=64, pattern=_EXACT_RELEASE)
+    filter: TopicBindingFilter | None = None
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def validate_topic_fields(self) -> DeclarationCompatibilityQuery:
+        """Only the topic binding rule accepts a target or result filter."""
+        if self.rule is not DeclarationCompatibilityRule.TOPIC_BINDING_WILDCARD_LIMIT and (
+            self.target_version is not None or self.filter is not None
+        ):
+            raise ValueError("The target version and result filter require the topic binding rule.")
+        return self
 
 
 class QueueDeclarationRow(CamelModel):
@@ -402,11 +430,42 @@ class DeclarationCompatibilityPage(CamelModel):
     """A bounded page of results for one compatibility check."""
 
     snapshot_revision: str
-    rule: DeclarationCompatibilityRule
+    rule: Literal[
+        DeclarationCompatibilityRule.QUEUE_DECLARATION,
+        DeclarationCompatibilityRule.BINDING_DURABILITY,
+    ]
     offset: int
     limit: int
     total: int
     items: tuple[QueueDeclarationRow | BindingDurabilityRow, ...]
+
+
+class TopicBindingCompatibilityRow(CamelModel):
+    """SDK evidence for the standalone wildcard rule on one exact binding."""
+
+    edge_id: str
+    hash_wildcard_count: int | None
+    limit: int | None
+    status: TopicBindingCompatibilityStatus
+
+
+class TopicBindingCompatibilityPage(CamelModel):
+    """A bounded page with the SDK's capture and target release evidence."""
+
+    snapshot_revision: str
+    rule: Literal[DeclarationCompatibilityRule.TOPIC_BINDING_WILDCARD_LIMIT] = (
+        DeclarationCompatibilityRule.TOPIC_BINDING_WILDCARD_LIMIT
+    )
+    target_version: str
+    target_verified: bool
+    limit: int | None
+    bindings_captured: bool
+    captured_broker_versions: tuple[str | None, ...]
+    filter: TopicBindingFilter
+    offset: int
+    page_size: int
+    total: int
+    items: tuple[TopicBindingCompatibilityRow, ...]
 
 
 class QueueLimitsQuery(TopologySnapshotQuery):

@@ -1,0 +1,22 @@
+{
+  "rabbitmq_version": "4.2.9",
+  "vhosts": [{"name": "/compatibility", "metadata": {"default_queue_type": "classic"}}],
+  "queues": [
+    {"name": "orders", "vhost": "/compatibility", "durable": true, "auto_delete": false, "arguments": {}}
+  ],
+  "exchanges": [
+    {"name": "topic-entry", "vhost": "/compatibility", "type": "topic", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "topic-out", "vhost": "/compatibility", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {}},
+    {"name": "direct-entry", "vhost": "/compatibility", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {}}
+  ],
+  "bindings": [
+    {"source": "topic-entry", "vhost": "/compatibility", "destination": "orders", "destination_type": "queue", "routing_key": "a.#.b.#.#", "arguments": {}},
+    {"source": "topic-entry", "vhost": "/compatibility", "destination": "topic-out", "destination_type": "exchange", "routing_key": "a.#.b.#.#", "arguments": {}},
+    {"source": "topic-entry", "vhost": "/compatibility", "destination": "absent-queue", "destination_type": "queue", "routing_key": "a.#.b.#.#", "arguments": {"opaque": "private-topic-binding-one"}},
+    {"source": "topic-entry", "vhost": "/compatibility", "destination": "absent-queue", "destination_type": "queue", "routing_key": "a.#.b.#.#", "arguments": {"opaque": "private-topic-binding-two"}},
+    {"source": "topic-entry", "vhost": "/compatibility", "destination": "orders", "destination_type": "queue", "routing_key": "a.#.b.#.c#", "arguments": {}},
+    {"source": "topic-entry", "vhost": "/compatibility", "destination": "orders", "destination_type": "queue", "routing_key": "token=fixture-private-binding-key.#.#", "arguments": {}},
+    {"source": "uncaptured-entry", "vhost": "/compatibility", "destination": "orders", "destination_type": "queue", "routing_key": "a.#.b.#.#", "arguments": {}},
+    {"source": "direct-entry", "vhost": "/compatibility", "destination": "orders", "destination_type": "queue", "routing_key": "a.#.b.#.#", "arguments": {}}
+  ]
+}

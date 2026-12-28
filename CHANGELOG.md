@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Check captured topic binding keys against an exact target RabbitMQ release
+  in Declaration compatibility. Filter bindings that exceed the target's
+  wildcard cap or have indeterminate evidence.
 - Check which initial queues a captured principal can reach with one publish
   example. Compare reachable queues and inspect routing evidence in private reports.
 - Explain offline AMQP publish, consume, and queue bind permissions for a
@@ -33,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Rename the RabbitMQ 4.3 compatibility tab to Declaration compatibility.
 - Use the published `rabbitmq-management-sdk` 0.10.0 release in existing reports.
   Offline publish permission checks cover RabbitMQ 4.3.9 and 4.4.0 through 4.4.2.
   Snapshot revisions advance to v4 because identical captures can produce

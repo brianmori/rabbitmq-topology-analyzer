@@ -1352,11 +1352,229 @@ def test_declaration_compatibility_preserves_sdk_evidence_and_exact_wire_ids(
     assert "private-binding" not in bindings.text
 
 
+_TOPIC_BINDING_PATH = "/api/topology/declaration-compatibility"
+_TOPIC_BINDING_RULE = "topic_binding_wildcard_limit"
+_TOPIC_BINDING_FIXTURE = "topic-binding-compatibility"
+
+
+@pytest.fixture
+def topic_binding_capture_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    fixture = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+    definitions = json.loads((fixture / f"{_TOPIC_BINDING_FIXTURE}.definitions.json").read_text())
+    bindings = definitions["bindings"]
+    omitted = {name: value for name, value in definitions.items() if name != "bindings"}
+    more = [{**bindings[0], "routing_key": f"a.#.b.#.#.extra-{index:02d}"} for index in range(17)]
+    captures = {
+        _TOPIC_BINDING_FIXTURE: definitions,
+        "topic-bindings-omitted": omitted,
+        "topic-bindings-empty": {**definitions, "bindings": []},
+        "topic-bindings-paging": {**definitions, "bindings": [*bindings, *more]},
+        "topic-binding-private-version": {
+            **definitions,
+            "rabbit_version": "token=fixture-private-version",
+        },
+    }
+    entries = []
+    for name, capture in captures.items():
+        filename = f"{name}.definitions.json"
+        (tmp_path / filename).write_text(json.dumps(capture))
+        entries.append(
+            {"analysisId": name, "label": name, "clusters": [{"definitionsPath": filename}]}
+        )
+    (tmp_path / "manifest.json").write_text(json.dumps({"schemaVersion": 1, "analyses": entries}))
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(tmp_path))
+    return tmp_path
+
+
+def _topic_graph_and_query(
+    client: TestClient, analysis_id: str = _TOPIC_BINDING_FIXTURE
+) -> tuple[dict, dict]:
+    source = {"source": "static", "analysis_id": analysis_id}
+    response = client.get("/api/topology", params=source)
+    assert response.status_code == 200, response.text
+    graph = response.json()
+    return graph, {
+        **source,
+        "snapshot_revision": graph["snapshotRevision"],
+        "rule": _TOPIC_BINDING_RULE,
+    }
+
+
+@pytest.mark.parametrize(
+    ("target", "verified", "cap", "three_wildcards", "two_wildcards"),
+    [
+        ("4.3.4", True, None, "within_limit", "within_limit"),
+        ("4.3.5", True, 2, "exceeds_limit", "within_limit"),
+        (None, True, 2, "exceeds_limit", "within_limit"),
+        ("4.4.3", False, None, "target_unverified", "target_unverified"),
+        ("4.5.0-rc.1", False, None, "target_unverified", "target_unverified"),
+    ],
+)
+def test_topic_binding_target_preserves_the_sdk_rule_and_exact_binding_ids(
+    topic_binding_capture_dir: Path,
+    target: str | None,
+    verified: bool,
+    cap: int | None,
+    three_wildcards: str,
+    two_wildcards: str,
+) -> None:
+    with TestClient(app) as client:
+        graph, query = _topic_graph_and_query(client)
+        if target is not None:
+            query["target_version"] = target
+        response = client.get(_TOPIC_BINDING_PATH, params=query)
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    page = response.json()
+    assert {key: value for key, value in page.items() if key != "items"} == {
+        "snapshotRevision": graph["snapshotRevision"],
+        "rule": _TOPIC_BINDING_RULE,
+        "targetVersion": target or "4.4.2",
+        "targetVerified": verified,
+        "limit": cap,
+        "bindingsCaptured": True,
+        "capturedBrokerVersions": ["4.2.9"],
+        "filter": "all",
+        "offset": 0,
+        "pageSize": 20,
+        "total": 7,
+    }
+    topology = ClusterAuditor.from_files(
+        topic_binding_capture_dir / f"{_TOPIC_BINDING_FIXTURE}.definitions.json"
+    ).topology
+    wire_ids = TopologyWireIds.from_topology(topology)
+    report = ClusterAuditor.from_topology(topology).topic_binding_compatibility(
+        target_version=target or "4.4.2"
+    )
+    assert [row["edgeId"] for row in page["items"]] == [
+        wire_ids.edge_id(row.binding) for row in report.bindings
+    ]
+    by_edge = {row["edgeId"]: row for row in page["items"]}
+    nodes = {node["id"]: node["data"] for node in graph["nodes"]}
+    parallel = []
+    for edge in graph["edges"]:
+        source, destination = nodes[edge["source"]], nodes[edge["target"]]
+        edge_id = edge["id"]
+        if source["name"] == "direct-entry":
+            assert edge_id not in by_edge
+            continue
+        if source["isMissing"]:
+            expected = (3, None, "source_type_unknown")
+        elif edge["data"]["routingKey"] == "a.#.b.#.#":
+            expected = (3, cap, three_wildcards)
+        else:
+            assert edge["data"]["routingKey"] in ("a.#.b.#.c#", None)
+            expected = (2, cap, two_wildcards)
+        count, limit, status = expected
+        assert by_edge[edge_id] == {
+            "edgeId": edge_id,
+            "hashWildcardCount": count,
+            "limit": limit,
+            "status": status,
+        }
+        if destination["isMissing"]:
+            parallel.append(edge_id)
+    assert len(set(parallel)) == 2
+    assert "private-topic-binding" not in response.text
+    assert "fixture-private-binding-key" not in str(graph)
+
+
+def test_topic_binding_filters_page_sdk_membership_and_preserve_capture_evidence(
+    topic_binding_capture_dir: Path,
+) -> None:
+    with TestClient(app) as client:
+        _, query = _topic_graph_and_query(client, "topic-bindings-paging")
+        first = client.get(_TOPIC_BINDING_PATH, params={**query, "filter": "exceeds_limit"})
+        last = client.get(
+            _TOPIC_BINDING_PATH, params={**query, "filter": "exceeds_limit", "offset": 20}
+        )
+        unknown = client.get(_TOPIC_BINDING_PATH, params={**query, "filter": "indeterminate"})
+        assert all(response.status_code == 200 for response in (first, last, unknown))
+        first_page, last_page, unknown_page = first.json(), last.json(), unknown.json()
+        assert first_page["total"] == last_page["total"] == 21
+        assert first_page["pageSize"] == 20
+        assert (len(first_page["items"]), len(last_page["items"])) == (20, 1)
+        rows = first_page["items"] + last_page["items"]
+        assert len({row["edgeId"] for row in rows}) == 21
+        assert {row["status"] for row in rows} == {"exceeds_limit"}
+        assert [row["status"] for row in unknown_page["items"]] == ["source_type_unknown"]
+
+        for name, captured in (("topic-bindings-omitted", False), ("topic-bindings-empty", True)):
+            _, empty_query = _topic_graph_and_query(client, name)
+            response = client.get(_TOPIC_BINDING_PATH, params=empty_query)
+            assert response.status_code == 200, response.text
+            assert response.json()["bindingsCaptured"] is captured
+            assert response.json()["items"] == [] and response.json()["total"] == 0
+
+        _, private_query = _topic_graph_and_query(client, "topic-binding-private-version")
+        private = client.get(_TOPIC_BINDING_PATH, params=private_query)
+        assert private.status_code == 200, private.text
+        assert private.json()["capturedBrokerVersions"] == ["4.2.9", None]
+        assert "fixture-private-version" not in private.text
+
+
+def test_topic_binding_requests_reject_invalid_versions_and_field_combinations(
+    topic_binding_capture_dir: Path,
+) -> None:
+    with TestClient(app) as client:
+        _, query = _topic_graph_and_query(client)
+        for fields in (
+            {"target_version": "invalid-private-version"},
+            {"target_version": "4.4"},
+            {"target_version": "4.4.2\n"},
+            {"target_version": f"4.4.2-{('a' * 64)}"},
+            {"filter": "unknown-filter"},
+            {"rule": "binding_durability", "target_version": "4.4.2"},
+            {"rule": "rabbitmq_4_3_queue_declaration", "filter": "all"},
+        ):
+            response = client.get(_TOPIC_BINDING_PATH, params={**query, **fields})
+            assert response.status_code == 422, response.text
+            assert "invalid-private-version" not in response.text
+            assert "unknown-filter" not in response.text
+
+
+def test_topic_binding_missing_key_status_survives_the_real_worker(
+    topic_binding_capture_dir: Path,
+) -> None:
+    loaded = ClusterAuditor.from_files(
+        topic_binding_capture_dir / f"{_TOPIC_BINDING_FIXTURE}.definitions.json"
+    ).topology
+    edge = next(edge for edge in loaded.edges if edge.routing_key == "a.#.b.#.c#")
+    missing = replace(edge, routing_key=None)
+    topology = replace(loaded, edges=(loaded.edges - {edge}) | {missing})
+    revision = "sha256:" + "a" * 64
+    snapshot = create_analysis_snapshot(
+        topology,
+        SnapshotMetadata(
+            analysis_id="topic-missing-key",
+            source=AnalysisSource.STATIC,
+            label="Topic missing key",
+            capture_completeness=CaptureCompleteness.DEFINITIONS_ONLY,
+            snapshot_revision=revision,
+            cluster_tags={},
+            in_cluster_amqp_hosts=(),
+            vhost_count=1,
+        ),
+    )
+    with TestClient(app) as client:
+        replace_static_analyses({snapshot.analysis_id: snapshot})
+        _, query = _topic_graph_and_query(client, snapshot.analysis_id)
+        response = client.get(_TOPIC_BINDING_PATH, params={**query, "filter": "indeterminate"})
+    assert response.status_code == 200, response.text
+    assert {
+        "edgeId": TopologyWireIds.from_topology(topology).edge_id(missing),
+        "hashWildcardCount": None,
+        "limit": 2,
+        "status": "routing_key_not_captured",
+    } in response.json()["items"]
+
+
 @pytest.mark.parametrize(
     ("path", "filters"),
     [
         ("/api/topology/findings", {}),
         ("/api/topology/declaration-compatibility", {}),
+        ("/api/topology/declaration-compatibility", {"rule": _TOPIC_BINDING_RULE}),
         ("/api/topology/queue-limits", {}),
         ("/api/topology/policies", {}),
         ("/api/topology/policy-selections", {}),

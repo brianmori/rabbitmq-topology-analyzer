@@ -1267,11 +1267,11 @@ test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targe
   const queues = page.getByRole("checkbox", { name: "Queues ▤" });
   await queues.uncheck();
 
-  const tab = "RabbitMQ 4.3 compatibility";
+  const tab = "Declaration compatibility";
   await openResultsTab(page, tab);
   const panel = page.getByRole("tabpanel", { name: tab });
   const rule = panel.getByRole("combobox", { name: "Compatibility rule" });
-  await expect(rule.locator("option")).toHaveText(["Non-durable classic queues", "Binding durability"]);
+  await expect(rule.locator("option")).toHaveText(["Non-durable classic queues", "Binding durability", "Topic binding wildcard limit"]);
   expect((await rule.boundingBox())!.width).toBeLessThan((await panel.boundingBox())!.width / 2);
   const setting = panel.getByText("deprecated_features.permit.transient_nonexcl_queues = false", { exact: true });
   await expect(setting).toBeVisible();
@@ -1316,6 +1316,71 @@ test("reviews RabbitMQ 4.3 declaration compatibility and opens exact graph targe
   await rule.selectOption("rabbitmq_4_3_queue_declaration");
   await expect(setting).toBeVisible();
   await expect(shared.getByText("Rejected by default")).toBeVisible();
+});
+
+test("checks topic binding redeclaration against a target release and reveals an exact dangling edge", async ({ page }) => {
+  const analysisId = "topic-binding-compatibility";
+  await page.goto("/");
+  const graphResponse = page.waitForResponse((response) =>
+    isApiResponse(response, "GET", "/api/topology") && new URL(response.url()).searchParams.get("analysis_id") === analysisId,
+  );
+  await page.getByRole("combobox", { name: "Capture" }).selectOption(`static:${analysisId}`);
+  const graph: TopologyResponse = await (await graphResponse).json();
+  await layoutReady(page);
+  const queues = page.getByRole("checkbox", { name: "Queues ▤" });
+  await queues.uncheck();
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const transform = await viewport.evaluate((element) => element.style.transform);
+  const tab = "Declaration compatibility";
+  await openResultsTab(page, tab);
+  const panel = page.getByRole("tabpanel", { name: tab });
+  const rule = panel.getByRole("combobox", { name: "Compatibility rule" });
+  await expect(panel.getByText("No non-durable classic queues in this capture.")).toBeVisible();
+  await rule.selectOption("topic_binding_wildcard_limit");
+  const target = panel.getByRole("textbox", { name: "Target RabbitMQ version" });
+  const filter = panel.getByRole("combobox", { name: "Show bindings" });
+  await expect(target).toHaveValue("4.4.2");
+  await expect(panel.getByText("Captured broker versions: 4.2.9")).toBeVisible();
+  await expect(panel.getByText("Target 4.4.2 · Verified · Wildcard limit: 2")).toBeVisible();
+  const rows = panel.getByRole("list", { name: "Compatibility results" }).getByRole("listitem");
+  await expect(rows.filter({ hasText: "a.#.b.#.c#" }).getByText(/# wildcards: 2/)).toBeVisible();
+  await expect(rows.filter({ hasText: "a.#.b.#.c#" }).getByText("Within limit")).toBeVisible();
+  await expect(panel.getByText(/Binding key: Withheld/)).toBeVisible();
+  await expect(rows.filter({ hasText: "direct-entry" })).toHaveCount(0);
+
+  await target.fill("4.3.4");
+  await target.press("Enter");
+  await expect(panel.getByText("Target 4.3.4 · Verified · No wildcard cap")).toBeVisible();
+  await expect(target).toBeFocused();
+  const dangling = rows.filter({ hasText: "MISSING queue absent-queue in vhost /compatibility" });
+  await expect(dangling.getByText("Within limit")).toHaveCount(2);
+
+  await target.fill("4.4.3");
+  await target.press("Enter");
+  await filter.selectOption("indeterminate");
+  await expect(panel.getByText("Target 4.4.3 · Unverified release")).toBeVisible();
+  await expect(panel.getByText("Target release unverified", { exact: true })).toHaveCount(6);
+  await expect(panel.getByText("Source type unknown", { exact: true })).toBeVisible();
+
+  await target.fill("4.3.5");
+  await target.press("Enter");
+  await filter.selectOption("exceeds_limit");
+  await expect(panel.getByText("Target 4.3.5 · Verified · Wildcard limit: 2")).toBeVisible();
+  await expect(panel.getByRole("status")).toHaveText("Bindings 1–4 of 4");
+  expect(await viewport.evaluate((element) => element.style.transform)).toBe(transform);
+
+  const missing = graph.nodes.find((node) => node.data.name === "absent-queue" && node.data.isMissing)!;
+  const [first, second] = graph.edges.filter((edge) => edge.target === missing.id);
+  await dangling.getByRole("button", { name: new RegExp(`^Reveal Binding ${first.id} ·`) }).press("Enter");
+  const details = page.getByRole("region", { name: "Relationship details" });
+  await expect(details.getByText(first.id, { exact: true })).toBeVisible();
+  await expect(queues).toBeChecked();
+  await page.getByRole("tab", { name: tab }).click();
+  await expect(target).toHaveValue("4.3.5");
+  await expect(filter).toHaveValue("exceeds_limit");
+  await dangling.getByRole("button", { name: new RegExp(`^Binding ${second.id} ·`) }).press("Enter");
+  await expect(details.getByText(second.id, { exact: true })).toBeVisible();
 });
 
 test("reviews SDK dead-letter evidence and reveals captured queues", async ({ page }) => {
