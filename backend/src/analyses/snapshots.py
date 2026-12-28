@@ -16,8 +16,8 @@ if TYPE_CHECKING:
 
     from core.capture_text import CaptureHashFingerprints
 
-# SDK 0.9.0 can change the routing key on captured dead-letter edges.
-_SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v3"
+# SDK 0.10.0 can change permission and quorum verdicts for identical captures.
+_SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v4"
 _HASH_CHUNK_BYTES = 1024 * 1024
 
 

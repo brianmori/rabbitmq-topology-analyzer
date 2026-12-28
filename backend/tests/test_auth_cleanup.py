@@ -9,7 +9,7 @@ from rabbitmq_management_sdk.topology import ClusterTopology
 
 from auth.activity import OwnerActivityRegistry, OwnerSessionClosingError
 from auth.cleanup import cleanup_owner_session
-from auth.sessions import AuthSessionRepository, ProviderCredentialState
+from auth.sessions import AuthSessionRepository, OidcIdentity, ProviderCredentialState
 from core.security import AppRole, AuthMode, Principal
 from core.session import OwnerContext
 from core.state import (
@@ -184,9 +184,12 @@ def test_cancelled_logout_waits_for_scheduler_thread_snapshots_and_oidc_invalida
         sessions = AuthSessionRepository()
         session = sessions.establish_session(
             principal=Principal("principal", frozenset({AppRole.ANALYST}), AuthMode.OIDC),
-            issuer="https://issuer.example.test",
-            subject="verified-subject",
-            nonce="verified-nonce",
+            identity=OidcIdentity(
+                issuer="https://issuer.example.test",
+                subject="verified-subject",
+                audiences=("client",),
+                nonce="verified-nonce",
+            ),
             provider_credentials=ProviderCredentialState(
                 access_token="provider-access",
                 refresh_token="provider-refresh",

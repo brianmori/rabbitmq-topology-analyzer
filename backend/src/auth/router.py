@@ -8,7 +8,8 @@ from fastapi.responses import RedirectResponse
 from auth.cleanup import cleanup_owner_session
 from auth.cookies import get_cookie_value
 from auth.middleware import AuthenticatedRequest
-from auth.oidc import OidcProviderError, validate_return_to
+from auth.oidc import validate_return_to
+from auth.oidc_client import OidcProviderError
 from auth.runtime import AuthRuntime, get_auth_runtime
 from auth.schemas import AuthSessionResponse
 from auth.sessions import (
@@ -132,9 +133,7 @@ async def oidc_callback(
         )
         session = runtime.sessions.establish_session(
             principal=token_result.principal,
-            issuer=token_result.issuer,
-            subject=token_result.subject,
-            nonce=correlation.nonce,
+            identity=token_result.identity,
             provider_credentials=token_result.credentials,
             provider_absolute_expires_at=(token_result.credentials.refresh_token_expires_at),
         )

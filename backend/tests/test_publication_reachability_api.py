@@ -157,6 +157,46 @@ def test_viewer_publication_pages_real_sdk_verdicts_and_exact_graph_ids(
     )
 
 
+@pytest.mark.parametrize("broker_version", ["4.3.9", "4.4.0", "4.4.1", "4.4.2", "4.4.3"])
+def test_viewer_publication_preserves_the_sdk_broker_version_boundary(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    session_owner: dict[str, str],
+    broker_version: str,
+) -> None:
+    capture = {**_capture(), "rabbitmq_version": broker_version}
+    snapshot = _upload(client, session_owner, capture)
+    monkeypatch.setitem(app.dependency_overrides, get_principal, _viewer)
+    query = {**snapshot, "example": _EXAMPLE, "limit": 1}
+    response = client.post(_PATH, json=query, headers=session_owner)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["snapshotRevision"] == snapshot["snapshotRevision"]
+    publication = result["publication"]
+    (row,) = result["page"]["items"]
+    assert (row["queue"]["name"], row["structural"]) == ("A", "established")
+    assert publication["establishedCount"] == 1
+    if broker_version == "4.4.3":
+        assert row["status"] == publication["permission"]["status"] == "undetermined"
+        assert publication["permission"]["gaps"] == ["unsupported_broker_version"]
+        assert publication["reachableCount"] == 0
+    else:
+        assert row["status"] == "reachable"
+        assert publication["permission"]["status"] == "pass"
+        assert publication["permission"]["gaps"] == []
+        assert publication["reachableCount"] == 1
+    if broker_version == "4.4.2":
+        # The v3 revision of the same bytes when the SDK left permission undetermined.
+        old_revision = "sha256:a4c7df4dd8ed918dc3f7a9ab1f55e3ca1ccbe13615abd8dcb7a9737264eb2ef2"
+        stale = client.post(
+            _PATH, json={**query, "snapshotRevision": old_revision}, headers=session_owner
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+    assert "fixture-publication-hash" not in response.text
+    assert "hashing_algorithm" not in response.text
+
+
 @pytest.mark.parametrize(
     ("variant", "status", "structural", "issue"),
     [
@@ -320,6 +360,43 @@ def test_comparison_uses_sdk_changes_and_keeps_each_side_structural_evidence(
         assert summary["lostCount"] == 2
     if variant == "loss":
         assert summary["lostCount"] == 1
+
+
+def test_publication_comparison_keeps_version_uncertainty_out_of_confirmed_gains(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = {**_capture(), "rabbitmq_version": "4.4.3"}
+    after = {**before, "rabbitmq_version": "4.4.2"}
+    owner = _owner()
+    response = _compare(client, owner, before, after)
+    assert response.status_code == 201, response.text
+    report = response.json()
+    assert report["clusterIdentity"] == "captured"
+    summary = report["publicationReachability"]
+    assert summary["gainedCount"] == summary["lostCount"] == 0
+    assert summary["before"]["permission"]["gaps"] == ["unsupported_broker_version"]
+    assert summary["before"]["permission"]["status"] == "undetermined"
+    assert summary["after"]["permission"]["status"] == "pass"
+    path = f"{_COMPARE}/{report['comparisonId']}/changes"
+    params = {"category": "publication_queues", "limit": 1}
+    page = client.get(path, params=params, headers=owner)
+    assert page.status_code == 200, page.text
+    (row,) = page.json()["items"]
+    assert row == {
+        "type": "publication_change",
+        "queue": {"vhost": "/events", "name": "A", "kind": "queue"},
+        "before": "undetermined",
+        "after": "reachable",
+        "beforeStructural": "established",
+        "afterStructural": "established",
+        "change": "undetermined",
+    }
+    for output in (response.text, page.text):
+        assert "fixture-publication-hash" not in output and "nodeId" not in output
+    assert client.get(path, params=params, headers=_owner()).status_code == 404
+    monkeypatch.setitem(app.dependency_overrides, get_principal, _viewer)
+    assert client.get(path, params=params, headers=owner).status_code == 403
+    assert _compare(client, owner, before, after).status_code == 403
 
 
 def test_publication_comparison_pages_remain_owned_and_expire(

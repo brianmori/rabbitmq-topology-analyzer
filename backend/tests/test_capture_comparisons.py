@@ -270,6 +270,50 @@ def test_quorum_comparison_optional_placement_and_mappings(
         assert row["broker"] == _A and row["before"] == "zone 1" and row["after"] == "Zone 1"
 
 
+def test_quorum_comparison_keeps_majority_bounds_with_a_partial_domain_map(
+    test_app: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capture = {**_definitions("quorum-resilience"), "rabbitmq_version": "4.4.2"}
+    observations = _quorum_observations()
+    files = _quorum_files(capture, capture, observations, observations)
+    settings = {
+        "beforeFailureDomains": _assignments((_A, "west"), (_B, "east")),
+        "afterFailureDomains": _assignments((_A, "west"), (_B, "west")),
+        "failedDomains": ["west"],
+    }
+    owner = _headers()
+    data = {"quorum_resilience": json.dumps(settings)}
+    response = test_app.post(_API, headers=owner, files=files, data=data)
+    assert response.status_code == 201, response.text
+    report = response.json()
+    assert report["clusterIdentity"] == "captured"
+    path = f"{_API}/{report['comparisonId']}/changes"
+    params = {"category": "quorum_scenario"}
+    page = test_app.get(path, headers=owner, params=params)
+    assert page.status_code == 200, page.text
+    payments = next(row for row in page.json()["items"] if row["queue"]["vhost"] == "/payments")
+    assert payments["queue"]["name"] == "orders"
+    for side, failed, majority in (("before", [_A], None), ("after", [_A, _B], False)):
+        impact = payments[side]
+        assert impact["failedMembers"] == failed
+        assert impact["unmappedMembers"] == [_C]
+        assert impact["memberMajorityAfterFailure"] is majority
+        assert impact["observedOnlineMajorityAfterFailure"] is majority
+        assert impact["observedFailureMarginAfterFailure"] is None
+    assert payments["memberMajorityLost"] is False
+    assert payments["observedOnlineMajorityLost"] is False
+    for output in (response.text, page.text):
+        assert "opaque-placement-fixture" not in output and "nodeId" not in output
+    assert test_app.get(path, headers=_headers(), params=params).status_code == 404
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("quorum-viewer", frozenset({AppRole.VIEWER}), AuthMode.NONE),
+    )
+    assert test_app.get(path, headers=owner, params=params).status_code == 403
+    assert test_app.post(_API, headers=owner, files=files, data=data).status_code == 403
+
+
 def test_quorum_comparison_preserves_declarations_and_evidence_availability(
     test_app: TestClient,
 ) -> None:

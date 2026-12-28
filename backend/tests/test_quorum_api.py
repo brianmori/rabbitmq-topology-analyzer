@@ -24,7 +24,18 @@ _ASSIGNMENTS = [
 
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
-    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(_CAPTURES))
+    manifest = json.loads((_CAPTURES / "manifest.json").read_text())
+    manifest["analyses"] = [
+        entry for entry in manifest["analyses"] if entry["analysisId"] == "quorum-resilience"
+    ]
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    definitions = json.loads((_CAPTURES / "quorum-resilience.definitions.json").read_text())
+    definitions["rabbitmq_version"] = "4.4.2"
+    (tmp_path / "quorum-resilience.definitions.json").write_text(json.dumps(definitions))
+    for role in ("queues", "exchanges"):
+        name = f"quorum-resilience.{role}.json"
+        (tmp_path / name).write_bytes((_CAPTURES / name).read_bytes())
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(tmp_path))
     monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
     monkeypatch.setenv("RABBITMQ_ANALYSIS_RESULTS_DIR", str(tmp_path / "results"))
     monkeypatch.setitem(
@@ -236,21 +247,32 @@ def test_domain_and_broker_loss_share_the_sdk_scenario_and_canonical_key(
     assert client.get(f"{path}/queues", headers=other_owner, params=query).status_code == 404
 
 
-def test_partial_mapping_preserves_known_losses_and_unknown_majorities(client: TestClient) -> None:
+@pytest.mark.parametrize("known_loss_count", [1, 2])
+def test_partial_mapping_preserves_known_losses_and_majority_bounds(
+    client: TestClient, known_loss_count: int
+) -> None:
     snapshot = _snapshot(client)
     headers = {"X-Session-Token": str(uuid4()), "Idempotency-Key": str(uuid4())}
-    assignments = [_ASSIGNMENTS[0], _ASSIGNMENTS[2]]
+    assignments = [
+        {"broker": _BROKERS[0], "domain": "west"},
+        {"broker": _BROKERS[1], "domain": "west" if known_loss_count == 2 else "east"},
+    ]
     path, _ = _completed(
-        client, snapshot, headers, {"failureDomains": assignments, "failedDomains": ["zone 1"]}
+        client, snapshot, headers, {"failureDomains": assignments, "failedDomains": ["west"]}
     )
-    page = client.get(f"{path}/queues", params=_query(snapshot), headers=headers).json()
-    ops, payments = page["items"]
+    page = client.get(f"{path}/queues", params=_query(snapshot), headers=headers)
+    assert page.status_code == 200, page.text
+    ops, payments = page.json()["items"]
+    assert (payments["vhost"], payments["name"]) == ("/payments", "orders")
+    assert payments["members"] == payments["onlineMembers"] == _BROKERS
+    assert payments["requiredMajority"] == 2
+    majority = False if known_loss_count == 2 else None
     assert payments["impact"] == {
         "leaderFailed": True,
-        "failedMembers": _BROKERS[:1],
-        "unmappedMembers": [_BROKERS[1]],
-        "memberMajorityAfterFailure": None,
-        "observedOnlineMajorityAfterFailure": None,
+        "failedMembers": _BROKERS[:known_loss_count],
+        "unmappedMembers": [_BROKERS[2]],
+        "memberMajorityAfterFailure": majority,
+        "observedOnlineMajorityAfterFailure": majority,
         "observedFailureMarginAfterFailure": None,
     }
     assert ops["impact"]["unmappedMembers"] is None

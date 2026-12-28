@@ -783,6 +783,18 @@ test("compares publication reachability after binding, grant, and evidence chang
   await expect(queue("B").getByText("Unreachable · Established route", { exact: true })).toBeVisible();
   await expect(summary.getByRole("region", { name: "After publication evidence" }).getByText("Fail", { exact: true })).toBeVisible();
   await expect(queue("B").getByRole("button")).toHaveCount(0);
+
+  await edit.press("Enter");
+  await beforeFile.setInputFiles(file({ ...fixture, rabbitmq_version: "4.4.3" }));
+  await afterFile.setInputFiles(file({ ...fixture, rabbitmq_version: "4.4.2" }));
+  await run.press("Enter");
+  await expect(summary.getByText(/0 gained · 0 lost · [1-9]\d* undetermined/)).toBeVisible();
+  await expect(summary.getByRole("region", { name: "Before publication evidence" })
+    .getByText("The captured broker version is outside the model.", { exact: true }).first()).toBeVisible();
+  await expect(queue("A").getByText("Undetermined · Established route", { exact: true })).toBeVisible();
+  await expect(queue("A").getByText("Reachable · Established route", { exact: true })).toBeVisible();
+  await expect(queue("A").getByText("Change undetermined", { exact: true })).toBeVisible();
+  await expect(result.getByText("fixture-publication-hash")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(open).toBeFocused();
   await expect(capture).toHaveValue("static:routing-fanout");
@@ -1442,6 +1454,7 @@ test("searches queue limits and shows the evidence available in each capture", a
   const quorum = row("events", "/ops");
   await quorum.locator("summary").click();
   await expect(quorum.getByText("30000 ms", { exact: true })).toBeVisible();
+  await expect(quorum.getByText("8192 bytes", { exact: true })).toBeVisible();
   await expect(quorum.getByText("reject-publish", { exact: true })).toBeVisible();
   await expect(quorum.getByText("Unset", { exact: true }).first()).toBeVisible();
   await quorum.getByRole("button", { name: "Reveal events · vhost /ops", exact: true }).press("Enter");
