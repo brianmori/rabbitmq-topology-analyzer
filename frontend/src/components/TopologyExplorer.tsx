@@ -53,7 +53,7 @@ import {
 import { useRoutingRun } from "../operations/useRoutingRun";
 import { clearPolicyCheckRecovery, readPolicyCheckRecovery } from "../operations/policyCheck";
 import { usePolicyCheckRun } from "../operations/usePolicyCheckRun";
-import { clearQuorumRecovery, readQuorumRecovery } from "../operations/quorum";
+import { clearQuorumRecovery, readQuorumRecovery, readQuorumRetry } from "../operations/quorum";
 import { useQuorumRun } from "../operations/useQuorumRun";
 import { useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
@@ -246,7 +246,9 @@ export function TopologyExplorer({
       return "routingKey" in recovery ? COVERAGE_TAB : "Routing expectation";
     }
     if (access.capabilities.runGraphOperations && readQuorumRecovery(topology)) return QUORUM_TAB;
-    return access.capabilities.runGraphOperations && readPolicyCheckRecovery(topology) ? POLICY_CHECK_TAB : "Inspection";
+    if (access.capabilities.runGraphOperations && readPolicyCheckRecovery(topology)) return POLICY_CHECK_TAB;
+    if (access.capabilities.runGraphOperations && readQuorumRetry(topology)) return QUORUM_TAB;
+    return "Inspection";
   });
   const [controlsOpen, setControlsOpen] = useState(
     () => !window.matchMedia("(max-width: 780px)").matches,
@@ -365,6 +367,10 @@ export function TopologyExplorer({
     }
     return readPolicyCheckRecovery(topology);
   });
+  const [quorumRetry] = useState(() => (
+    access.capabilities.runGraphOperations && !pendingSccRecovery && !pendingCycleRecovery &&
+    !routingRecovery && !quorumRecovery && !policyCheckRecovery ? readQuorumRetry(topology) : null
+  ));
   const [policyQueueId, setPolicyQueueId] = useState<string | null>(policyCheckRecovery?.queueNodeId ?? null);
   const [routingSelection, setRoutingSelection] = useState<RoutingSelection>(() =>
     routingRecovery && "selection" in routingRecovery ? routingRecovery.selection : EMPTY_ROUTING_SELECTION,
@@ -510,7 +516,7 @@ export function TopologyExplorer({
     [onSnapshotUnavailable],
   );
   const routing = useRoutingRun(topology, routingRecovery, isWorkspaceCurrent, requestErrorMessage);
-  const quorum = useQuorumRun(topology, quorumRecovery, isWorkspaceCurrent, requestErrorMessage);
+  const quorum = useQuorumRun(topology, quorumRecovery ?? quorumRetry, isWorkspaceCurrent, requestErrorMessage);
   const policyCheck = usePolicyCheckRun(topology, policyCheckRecovery, isWorkspaceCurrent, requestErrorMessage);
   const tracePending = tracePendingRoot !== null;
   const computeRunActive =

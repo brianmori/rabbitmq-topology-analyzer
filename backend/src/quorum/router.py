@@ -1,5 +1,6 @@
 """Viewer-authorized quorum runs and snapshot-scoped result pages."""
 
+import json
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated
 
@@ -11,12 +12,14 @@ from core.query import NoQuery, SnapshotRevisionQuery  # noqa: TC001 - FastAPI r
 from core.security import require_viewer
 from core.session import OwnerContext, require_owner_context
 from jobs.indexed_rows import read_indexed_rows
-from jobs.models import JobStart, OperationKind, RunStatus
+from jobs.models import JobStart, OperationKind, RunStatus, parse_uuid4
 from jobs.routes import admit_run, owned_run, require_snapshot, validated_start_ids
 from jobs.runtime import get_job_scheduler
+from jobs.schemas import RunResponse
 from quorum.schemas import (
     QuorumPage,
     QuorumPageQuery,
+    QuorumParameters,
     QuorumQueueRow,
     QuorumResult,
     QuorumRunResponse,
@@ -49,6 +52,7 @@ def _open_result(run: AnalysisRun) -> Iterator[tuple[QuorumResult, BinaryIO]]:
                 or metadata.result.failed_nodes != metadata.parameters.failed_nodes
                 or metadata.result.failed_domains != metadata.parameters.failed_domains
                 or metadata.result.failure_domains != metadata.parameters.failure_domains
+                or metadata.result.node_tags != metadata.parameters.node_tags
             ):
                 raise ValueError("committed quorum evidence does not match its run")
             yield metadata.result, result_file
@@ -60,11 +64,30 @@ def _open_result(run: AnalysisRun) -> Iterator[tuple[QuorumResult, BinaryIO]]:
 
 
 def _response_for_run(run: AnalysisRun) -> QuorumRunResponse:
-    response = QuorumRunResponse.model_validate(run)
+    payload = get_job_scheduler().get_owned_start_payload(run.run_id, run.owner_context)
+    if payload is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Run not found.")
+    parameters = QuorumParameters.model_validate(json.loads(payload)["parameters"])
+    result = None
+    broker_nodes = None
     if run.status is RunStatus.SUCCEEDED:
         with _open_result(run) as (summary, _):
-            response.result = summary
-    return response
+            result = summary
+    elif run.status in {RunStatus.FAILED, RunStatus.CANCELLED}:
+        snapshot = require_snapshot(
+            run.source, run.analysis_id, run.snapshot_revision, run.owner_context
+        )
+        display = capture_display_policy(fingerprints=snapshot.capture_hash_fingerprints)
+        broker_nodes = tuple(sorted(captured_broker_nodes(snapshot.topology, display)))
+    return QuorumRunResponse.model_validate(
+        {
+            **RunResponse.model_validate(run).model_dump(),
+            "operation": run.operation,
+            "parameters": parameters,
+            "brokerNodes": broker_nodes,
+            "result": result,
+        }
+    )
 
 
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
@@ -87,16 +110,27 @@ def start_quorum_run(
     mapped = {assignment.broker: assignment.domain for assignment in assignments}
     if len(mapped) != len(assignments):
         raise HTTPException(422, "quorum_domain_assignment_duplicate")
-    selected_brokers = set(failed_nodes) | mapped.keys()
-    if selected_brokers and not captured_broker_nodes(snapshot.topology).issuperset(
+    display = capture_display_policy(fingerprints=snapshot.capture_hash_fingerprints)
+    selected_brokers = set(failed_nodes) | mapped.keys() | {tag.broker for tag in request.node_tags}
+    if selected_brokers and not captured_broker_nodes(snapshot.topology, display).issuperset(
         selected_brokers
     ):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail="quorum_broker_invalid")
-    display = capture_display_policy(frozenset())
     if any(not name.strip() or display(name) is None for name in mapped.values()) or not set(
         failed_domains
     ).issubset(mapped.values()):
         raise HTTPException(422, "quorum_domain_invalid")
+    tags = {(tag.broker, tag.key, tag.value) for tag in request.node_tags}
+    if any(
+        text is not None and (not text.strip() or display(text) is None)
+        for _, key_text, value in tags
+        for text in (key_text, value)
+    ):
+        raise HTTPException(422, "quorum_node_tag_invalid")
+    node_tags = tuple(
+        {"broker": broker, "key": tag_key, "value": value}
+        for broker, tag_key, value in sorted(tags, key=lambda tag: (tag[0], tag[1], tag[2] or ""))
+    )
     admission = admit_run(
         JobStart(
             owner_context=owner_context,
@@ -111,6 +145,7 @@ def start_quorum_run(
                 "failureDomains": tuple(
                     {"broker": entry.broker, "domain": entry.domain} for entry in assignments
                 ),
+                "nodeTags": node_tags,
             },
             worker=execute_quorum_resilience,
             capture_hash_fingerprints=snapshot.capture_hash_fingerprints,
@@ -121,6 +156,33 @@ def start_quorum_run(
         response.status_code = status.HTTP_200_OK
     response.headers["Cache-Control"] = "no-store"
     return _response_for_run(admission.run)
+
+
+@router.get("/by-key")
+@blocking_route
+def recover_quorum_run(
+    query: Annotated[SnapshotRevisionQuery, Query()],
+    owner_context: Annotated[OwnerContext, Depends(require_owner_context)],
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+    response: Response,
+) -> QuorumRunResponse:
+    """Resume an admitted run whose start response did not reach the browser."""
+    try:
+        key = parse_uuid4(idempotency_key, field_name="Idempotency-Key")
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    try:
+        run_id = get_job_scheduler().find_replay_run_id(owner_context, _OPERATION, key)
+        if run_id is None:
+            raise HTTPException(404, detail="Run not found.")
+        run = _response_for_run(
+            owned_run(run_id, query.snapshot_revision, owner_context, _OPERATION)
+        )
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+        raise
+    response.headers["Cache-Control"] = "no-store"
+    return run
 
 
 @router.get("/{run_id}")

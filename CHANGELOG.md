@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Group quorum replicas by offline broker tag observations and model each
+  placement-domain loss independently of manual failure scenarios.
 - Show the SDK's current RabbitMQ 4.4 placement tag key in expanded Quorum
   resilience rows, with captured sources, selected policy names, and evidence gaps.
 - Check captured topic binding keys against an exact target RabbitMQ release
@@ -47,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recover quorum runs when reload reaches the lookup before admission, and
+  restore the validated inputs of failed or cancelled runs without storing
+  observation text in the browser's recovery record.
 - Verify OIDC ID tokens with Authlib and require refreshed tokens to keep the
   original audience set.
 - Preserve a confirmed loss of quorum majority when known failures already

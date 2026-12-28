@@ -1111,10 +1111,9 @@ test("reads current quorum placement tag evidence on the exact captured queue", 
   await expect(payments.locator("summary")).toBeFocused();
   const placement = expandedTag(payments);
   await expect(placement.getByText("Known", { exact: true })).toBeVisible();
-  await expect(placement.locator("code").first()).toHaveText("region");
+  await expect(placement.locator("code").first()).toHaveText("az");
   const evidence = placement.getByRole("list", { name: "Current placement tag evidence" });
-  await expect(evidence.getByText("Operator policy (operator-placement) · region", { exact: true })).toBeVisible();
-  await expect(evidence.getByText("Regular policy (regular-placement) · rack", { exact: true })).toBeVisible();
+  await expect(evidence.getByText("Queue argument · az", { exact: true })).toBeVisible();
   await expect(evidence.getByText("Observed queue argument · az", { exact: true })).toBeVisible();
   await expect(placement).toContainText("west can be its value on a broker node");
   await expect(placement).toContainText("cannot establish intent at queue creation, actual replica distribution, or a policy violation");
@@ -1128,6 +1127,133 @@ test("reads current quorum placement tag evidence on the exact captured queue", 
   await expect(details.getByText("orders", { exact: true })).toBeVisible();
   await expect(details.getByText("/payments", { exact: true })).toBeVisible();
   await expect(paymentsVhost).toBeChecked();
+});
+
+test("recovers when the first quorum lookup beats admission without storing tag text", async ({ page }) => {
+  const brokerA = "rabbit@broker-a";
+  const brokerB = "rabbit@broker-b";
+  const brokerC = "rabbit@broker-c";
+  const recoveryKey = "rabbitmq-topology-active-quorum-run";
+  const storedRecovery = () => page.evaluate((key) => {
+    const raw = sessionStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  }, recoveryKey);
+  const starts: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/quorum-runs") {
+      starts.push(request.postData() ?? "");
+    }
+  });
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Capture", exact: true }).selectOption("static:quorum-resilience");
+  await layoutReady(page);
+  await openResultsTab(page, "Quorum resilience");
+  const panel = page.getByRole("tabpanel", { name: "Quorum resilience" });
+  await expect(panel.getByText("Quorum queues 1–2 of 2")).toBeVisible();
+  const viewport = page.locator(".react-flow__viewport");
+  const transform = await viewport.evaluate((element) => element.style.transform);
+  await panel.locator("summary").filter({ hasText: /^Placement domains$/ }).press("Enter");
+  const field = (index: number) => panel.getByRole("group", { name: `Observation ${index}`, exact: true });
+  for (const [index, broker, value] of [[1, brokerA, "west"], [2, brokerB, "west"], [3, brokerC, "east"]] as const) {
+    await panel.getByRole("button", { name: "Add tag observation" }).press("Enter");
+    const brokerSelect = field(index).getByRole("combobox", { name: "Broker" });
+    await expect(brokerSelect).toBeFocused();
+    await brokerSelect.selectOption(broker);
+    await field(index).getByRole("textbox", { name: "Tag key", exact: true }).fill("az");
+    await field(index).getByRole("textbox", { name: "Tag value", exact: true }).fill(value);
+  }
+  expect(starts).toHaveLength(1);
+  const apply = panel.getByRole("button", { name: "Apply tag observations" });
+  const firstValue = field(1).getByRole("textbox", { name: "Tag value", exact: true });
+  const marker = "secret=fixture-tag-marker";
+  await firstValue.fill(marker);
+  const rejected = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/quorum-runs"));
+  await apply.press("Enter");
+  const rejection = await rejected;
+  expect(rejection.status()).toBe(422);
+  expect(await rejection.text()).not.toContain(marker);
+  await expect(panel.getByText("Use a displayable tag key and value, or mark the value unknown.")).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain(marker);
+  await firstValue.fill("west");
+  await apply.press("Enter");
+  const evaluated = panel.getByText("Evaluated tag observations", { exact: true });
+  await expect(evaluated).toBeVisible();
+  await expect(apply).toBeFocused();
+
+  const paymentsToggle = panel.getByText("Placement evidence for orders · vhost /payments", { exact: true });
+  await paymentsToggle.press("Enter");
+  const west = panel.getByRole("region", { name: "Domain west", exact: true });
+  const east = panel.getByRole("region", { name: "Domain east", exact: true });
+  const valueFor = (group: Locator, field: string) => group.getByText(field, { exact: true }).locator("..").locator("dd");
+  await expect(valueFor(west, "Replicas remaining after loss")).toHaveText("1");
+  await expect(valueFor(west, "Reported online remaining after loss")).toHaveText("1");
+  await expect(valueFor(west, "Reported online margin after loss")).toHaveText("−1");
+  await expect(west.getByText("Below required majority", { exact: true })).toHaveCount(2);
+  await expect(valueFor(east, "Replicas remaining after loss")).toHaveText("2");
+  await expect(valueFor(east, "Reported online margin after loss")).toHaveText("0");
+  await expect(east.getByText("Meets required majority", { exact: true })).toHaveCount(2);
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
+
+  await field(2).getByRole("checkbox", { name: "Value unknown" }).press("Space");
+  await expect(valueFor(west, "Replicas remaining after loss")).toHaveText("1");
+  let releaseReply!: () => void;
+  const holdReply = new Promise<void>((resolve) => { releaseReply = resolve; });
+  let forwardStart!: (forward: () => ReturnType<typeof page.request.post>) => void;
+  const interceptedStart = new Promise<() => ReturnType<typeof page.request.post>>((resolve) => { forwardStart = resolve; });
+  await page.route("**/api/quorum-runs", async (route) => {
+    const request = route.request();
+    const headers = await request.allHeaders();
+    const data = request.postDataJSON();
+    // Forward the original payload to FastAPI only after recovery has looked
+    // for its key. The browser never receives the admission response.
+    forwardStart(() => page.request.post("/api/quorum-runs", {
+      headers: { "Idempotency-Key": headers["idempotency-key"], "X-Session-Token": headers["x-session-token"] },
+      data,
+    }));
+    await holdReply;
+    await route.abort().catch(() => undefined);
+  });
+  const startsBeforeEdit = starts.length;
+  try {
+    await apply.press("Enter");
+    const forward = await interceptedStart;
+    const identifiers = await storedRecovery();
+    expect(identifiers).toEqual({
+      source: "static", analysisId: "quorum-resilience", snapshotRevision: expect.stringMatching(/^sha256:/),
+      idempotencyKey: expect.any(String), runId: null,
+    });
+    await expect(valueFor(west, "Replicas remaining after loss")).toHaveText("1");
+    const miss = page.waitForResponse((response) =>
+      isApiResponse(response, "GET", "/api/quorum-runs/by-key") && response.status() === 404);
+    await page.reload();
+    await miss;
+    expect(await storedRecovery()).toEqual(identifiers);
+    const lookup = page.waitForResponse((response) =>
+      isApiResponse(response, "GET", "/api/quorum-runs/by-key") && response.status() === 200);
+    const admitted = await forward();
+    expect(admitted.status()).toBe(202);
+    const admission = await admitted.json() as { runId: string };
+    const recovered = await lookup;
+    expect((await recovered.json()).runId).toBe(admission.runId);
+  } finally {
+    releaseReply();
+  }
+  await page.unroute("**/api/quorum-runs");
+  await expect(evaluated).toBeVisible();
+  expect(starts).toHaveLength(startsBeforeEdit + 1);
+  await paymentsToggle.press("Enter");
+  await expect(valueFor(west, "Replica majority after loss")).toHaveText("Unknown");
+  await expect(valueFor(west, "Reported online majority after loss")).toHaveText("Unknown");
+  await expect(panel.getByRole("list", { name: "Matching tag observations" }))
+    .toContainText(`${brokerB} · az · Value unknown`);
+
+  await panel.locator("summary").filter({ hasText: /^Placement domains$/ }).press("Enter");
+  await expect(field(2).getByRole("checkbox", { name: "Value unknown" })).toBeChecked();
+  const clear = panel.getByRole("button", { name: "Clear tag observations" });
+  await clear.press("Enter");
+  await expect(evaluated).toHaveCount(0);
+  await expect(clear).toBeFocused();
+  expect(JSON.parse(starts.at(-1)!)).toMatchObject({ nodeTags: [], failureDomains: [], failedDomains: [] });
 });
 
 test("reviews quorum placement and applies broker loss from the checkboxes", async ({ page }) => {
@@ -1273,8 +1399,9 @@ test("models simultaneous quorum domain and broker loss and recovers the exact a
   await expect.poll(() => page.evaluate(() => {
     const stored = sessionStorage.getItem("rabbitmq-topology-active-quorum-run");
     return stored ? JSON.parse(stored) : null;
-  })).toMatchObject({ runId: expect.any(String), failedNodes: [brokerA], failedDomains: ["zone 1"], failureDomains: assignments });
+  })).toMatchObject({ runId: expect.any(String), idempotencyKey: expect.any(String) });
   expect(starts).toHaveLength(startCount + 1);
+  expect(starts.at(-1)).toMatchObject({ failedNodes: [brokerA], failedDomains: ["zone 1"], failureDomains: assignments });
   holdPolls = false;
   await page.reload();
   await expect(panel.getByRole("heading", { name: `Hypothetical loss of ${brokerA} and domains zone 1` })).toBeVisible();
