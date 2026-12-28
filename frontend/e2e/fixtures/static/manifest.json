@@ -131,6 +131,11 @@
         "queuesPath": "declaration-compatibility.queues.json",
         "exchangesPath": "declaration-compatibility.exchanges.json"
       }]
+    },
+    {
+      "analysisId": "topic-binding-compatibility",
+      "label": "Topic binding redeclaration fixture",
+      "clusters": [{"definitionsPath": "topic-binding-compatibility.definitions.json"}]
     }
   ]
 }

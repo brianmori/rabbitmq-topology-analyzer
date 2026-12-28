@@ -5,8 +5,8 @@ from operator import itemgetter
 from typing import TYPE_CHECKING
 
 from rabbitmq_management_sdk import ClusterAuditor
-from rabbitmq_management_sdk.topology import ExchangeNode as SdkExchangeNode
 from rabbitmq_management_sdk.topology import (
+    EdgeKind,
     NodeId,
     NodeKind,
     PolicyExchangeReferenceKind,
@@ -18,6 +18,7 @@ from rabbitmq_management_sdk.topology import (
     edge_sort_key,
     node_sort_key,
 )
+from rabbitmq_management_sdk.topology import ExchangeNode as SdkExchangeNode
 from rabbitmq_management_sdk.topology import QueueNode as SdkQueueNode
 from rabbitmq_management_sdk.topology import ShovelNode as SdkShovelNode
 from rabbitmq_management_sdk.topology import TopologyNode as SdkTopologyNode
@@ -34,6 +35,7 @@ from topology.publication_rows import publication_page, publication_summary
 from topology.publication_schemas import PublicationResponse
 from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
+    DEFAULT_TOPIC_BINDING_TARGET,
     BindingDurabilityRow,
     CatchAllPolicyRow,
     ConfiguredVhostCap,
@@ -73,6 +75,9 @@ from topology.schemas import (
     SafeShovelEndpoint,
     ShovelEndpointResourceKind,
     ShovelNodeData,
+    TopicBindingCompatibilityPage,
+    TopicBindingCompatibilityRow,
+    TopicBindingFilter,
     TopicPermission,
     TopicPermissionPatterns,
     TopologyDirectReference,
@@ -585,6 +590,7 @@ def serialize_topology(snapshot: AnalysisSnapshot) -> TopologyResponse:
     }
     all_node_ids = sorted(known_node_ids | referenced_node_ids, key=node_sort_key)
     wire_ids = TopologyWireIds.from_topology(sdk_topology)
+    display = capture_display_policy(fingerprints=snapshot.capture_hash_fingerprints)
 
     nodes: list[TopologyNode] = []
     for node_id in all_node_ids:
@@ -611,7 +617,9 @@ def serialize_topology(snapshot: AnalysisSnapshot) -> TopologyResponse:
             type=TopologyEdgeKind(edge.kind.value),
             data=TopologyEdgeData(
                 kind=TopologyEdgeKind(edge.kind.value),
-                routing_key=edge.routing_key,
+                routing_key=(
+                    display(edge.routing_key) if edge.kind is EdgeKind.BINDING else edge.routing_key
+                ),
             ),
         )
         for edge in sorted(sdk_topology.edges, key=edge_sort_key)
@@ -773,11 +781,17 @@ def serialize_topology_findings(
 
 
 def serialize_declaration_compatibility(
-    topology: ClusterTopology, query: DeclarationCompatibilityQuery
-) -> DeclarationCompatibilityPage:
-    """Page SDK queue declaration or binding durability evidence in SDK order."""
+    topology: ClusterTopology,
+    query: DeclarationCompatibilityQuery,
+    capture_hash_fingerprints: CaptureHashFingerprints,
+) -> DeclarationCompatibilityPage | TopicBindingCompatibilityPage:
+    """Page the chosen SDK declaration compatibility report in SDK order."""
     auditor = ClusterAuditor.from_topology(topology)
     window = slice(query.offset, query.offset + query.limit)
+    if query.rule is DeclarationCompatibilityRule.TOPIC_BINDING_WILDCARD_LIMIT:
+        return _topic_binding_compatibility(
+            auditor, topology, query, window, capture_hash_fingerprints
+        )
     items: tuple[QueueDeclarationRow | BindingDurabilityRow, ...]
     if query.rule is DeclarationCompatibilityRule.QUEUE_DECLARATION:
         queues = auditor.queue_declaration_compatibility()
@@ -808,6 +822,51 @@ def serialize_declaration_compatibility(
         limit=query.limit,
         total=total,
         items=items,
+    )
+
+
+def _topic_binding_compatibility(
+    auditor: ClusterAuditor,
+    topology: ClusterTopology,
+    query: DeclarationCompatibilityQuery,
+    window: slice,
+    capture_hash_fingerprints: CaptureHashFingerprints,
+) -> TopicBindingCompatibilityPage:
+    report = auditor.topic_binding_compatibility(
+        target_version=query.target_version or DEFAULT_TOPIC_BINDING_TARGET
+    )
+    selected_filter = query.filter or TopicBindingFilter.ALL
+    match selected_filter:
+        case TopicBindingFilter.ALL:
+            bindings = report.bindings
+        case TopicBindingFilter.EXCEEDS_LIMIT:
+            bindings = report.incompatible_bindings
+        case TopicBindingFilter.INDETERMINATE:
+            bindings = report.indeterminate_bindings
+    wire_ids = TopologyWireIds.from_topology(topology)
+    display = capture_display_policy(fingerprints=capture_hash_fingerprints)
+    return TopicBindingCompatibilityPage(
+        snapshot_revision=query.snapshot_revision,
+        target_version=report.target_version,
+        target_verified=report.target_verified,
+        limit=report.limit,
+        bindings_captured=report.bindings_captured,
+        captured_broker_versions=tuple(
+            display(version) for version in report.captured_broker_versions
+        ),
+        filter=selected_filter,
+        offset=query.offset,
+        page_size=query.limit,
+        total=len(bindings),
+        items=tuple(
+            TopicBindingCompatibilityRow(
+                edge_id=wire_ids.edge_id(row.binding),
+                hash_wildcard_count=row.hash_wildcard_count,
+                limit=row.limit,
+                status=row.status,
+            )
+            for row in bindings[window]
+        ),
     )
 
 

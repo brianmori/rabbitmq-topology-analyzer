@@ -30,7 +30,7 @@ import type {
   DeadLetterCoveragePage,
   DeadLetterCoverageRunResponse,
   DeclarationCompatibilityPage,
-  DeclarationCompatibilityRule,
+  DeclarationCompatibilitySelection,
   NamedRoutingSelection,
   PolicyDeclaration,
   PolicyCheckParameters,
@@ -525,7 +525,7 @@ type SnapshotIdentity = Pick<TopologyResponse, "source" | "analysisId" | "snapsh
 /** Fetches one SDK compatibility results page for the exact displayed snapshot. */
 export async function fetchDeclarationCompatibility(
   snapshot: SnapshotIdentity,
-  rule: DeclarationCompatibilityRule,
+  selection: DeclarationCompatibilitySelection,
   offset: number,
   signal: AbortSignal,
 ): Promise<DeclarationCompatibilityPage> {
@@ -534,9 +534,13 @@ export async function fetchDeclarationCompatibility(
     source: snapshot.source,
     analysis_id: snapshot.analysisId,
     snapshot_revision: snapshot.snapshotRevision,
-    rule,
+    rule: selection.rule,
     offset: String(offset),
   });
+  if (selection.rule === "topic_binding_wildcard_limit") {
+    query.set("target_version", selection.targetVersion);
+    query.set("filter", selection.filter);
+  }
   const response = await apiFetch(`/api/topology/declaration-compatibility?${query}`, { signal }, { ownerScoped: true });
   if (!response.ok) throw await apiError(response, "declaration_compatibility_unavailable");
   const result = await response.json() as DeclarationCompatibilityPage;

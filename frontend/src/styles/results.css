@@ -207,6 +207,9 @@
 
 .routing-evidence button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 
+.topic-target-form { align-items: end; }
+.topic-target-form input { inline-size: min(100%, 11rem); }
+
 .quorum-controls {
   display: grid;
   gap: 0.5rem;
