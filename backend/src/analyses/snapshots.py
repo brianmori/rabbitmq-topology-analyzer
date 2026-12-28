@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import ClusterTopology
 
+    from analyses.validation import QuorumPlacementDefaultInput
     from core.capture_text import CaptureHashFingerprints
 
 # SDK 0.10.0 can change permission and quorum verdicts for identical captures.
@@ -51,6 +52,7 @@ def compute_snapshot_revision(
     queues_bytes: bytes | None,
     exchanges_bytes: bytes | None,
     in_cluster_amqp_hosts: tuple[str, ...],
+    quorum_placement_default: QuorumPlacementDefaultInput | None = None,
 ) -> str:
     """Hash every effective topology input with explicit role boundaries."""
     digest = hashlib.sha256()
@@ -65,31 +67,44 @@ def compute_snapshot_revision(
         ),
     )
     for role, value in inputs:
-        encoded_role = role.encode()
-        digest.update(len(encoded_role).to_bytes(4, "big"))
-        digest.update(encoded_role)
-        if value is None:
-            digest.update(b"\x00")
-            continue
-        digest.update(b"\x01")
-        digest.update(len(value).to_bytes(8, "big"))
-        digest.update(value)
+        _update_input(digest, role, value)
+    _update_placement_default(digest, quorum_placement_default)
     return f"sha256:{digest.hexdigest()}"
 
 
-def _update_file_input(digest: _DigestWriter, role: str, path: Path | None) -> None:
-    """Add one absent or streamed file input using the established wire hash."""
+def _update_input_header(digest: _DigestWriter, role: str, size: int | None) -> None:
     encoded_role = role.encode()
     digest.update(len(encoded_role).to_bytes(4, "big"))
     digest.update(encoded_role)
-    if path is None:
+    if size is None:
         digest.update(b"\x00")
-        return
-    digest.update(b"\x01")
-    digest.update(path.stat().st_size.to_bytes(8, "big"))
-    with path.open("rb") as input_file:
-        while chunk := input_file.read(_HASH_CHUNK_BYTES):
-            digest.update(chunk)
+    else:
+        digest.update(b"\x01")
+        digest.update(size.to_bytes(8, "big"))
+
+
+def _update_input(digest: _DigestWriter, role: str, value: bytes | None) -> None:
+    _update_input_header(digest, role, len(value) if value is not None else None)
+    if value is not None:
+        digest.update(value)
+
+
+def _update_file_input(digest: _DigestWriter, role: str, path: Path | None) -> None:
+    _update_input_header(digest, role, path.stat().st_size if path is not None else None)
+    if path is not None:
+        with path.open("rb") as input_file:
+            while chunk := input_file.read(_HASH_CHUNK_BYTES):
+                digest.update(chunk)
+
+
+def _update_placement_default(
+    digest: _DigestWriter, evidence: QuorumPlacementDefaultInput | None
+) -> None:
+    # Ending after hosts preserves the existing revision for absent evidence.
+    # A supplied role contains JSON null or the exact JSON string key.
+    if evidence is not None:
+        value = json.dumps(evidence.tag_key, ensure_ascii=False).encode()
+        _update_input(digest, "quorum_placement_default", value)
 
 
 def compute_snapshot_revision_from_files(
@@ -98,30 +113,20 @@ def compute_snapshot_revision_from_files(
     queues_path: Path | None,
     exchanges_path: Path | None,
     in_cluster_amqp_hosts: tuple[str, ...],
+    quorum_placement_default: QuorumPlacementDefaultInput | None = None,
 ) -> str:
     """Hash staged capture files without loading complete inputs into memory."""
     digest = hashlib.sha256()
-    contract_role = b"contract"
-    contract_value = _SNAPSHOT_CONTRACT_VERSION.encode()
-    digest.update(len(contract_role).to_bytes(4, "big"))
-    digest.update(contract_role)
-    digest.update(b"\x01")
-    digest.update(len(contract_value).to_bytes(8, "big"))
-    digest.update(contract_value)
+    _update_input(digest, "contract", _SNAPSHOT_CONTRACT_VERSION.encode())
     _update_file_input(digest, "definitions", definitions_path)
     _update_file_input(digest, "queues", queues_path)
     _update_file_input(digest, "exchanges", exchanges_path)
-    hosts_role = b"in_cluster_amqp_hosts"
-    hosts_value = json.dumps(
-        in_cluster_amqp_hosts,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode()
-    digest.update(len(hosts_role).to_bytes(4, "big"))
-    digest.update(hosts_role)
-    digest.update(b"\x01")
-    digest.update(len(hosts_value).to_bytes(8, "big"))
-    digest.update(hosts_value)
+    _update_input(
+        digest,
+        "in_cluster_amqp_hosts",
+        json.dumps(in_cluster_amqp_hosts, ensure_ascii=False, separators=(",", ":")).encode(),
+    )
+    _update_placement_default(digest, quorum_placement_default)
     return f"sha256:{digest.hexdigest()}"
 
 

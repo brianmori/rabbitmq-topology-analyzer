@@ -1,5 +1,6 @@
 """Session capture upload endpoint."""
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,8 +21,11 @@ from fastapi.responses import JSONResponse
 from analyses.schemas import UploadResponse, analysis_summary
 from analyses.snapshots import SnapshotMetadata, create_analysis_snapshot
 from analyses.validation import (
+    InvalidQuorumPlacementDefault,
+    QuorumPlacementDefaultInput,
     normalize_in_cluster_amqp_hosts,
     normalize_label,
+    unique_json_fields,
     validate_analysis_id,
 )
 from core.concurrency import run_blocking
@@ -70,6 +74,7 @@ class _UploadOptions:
     label: Annotated[str | None, Form()] = None
     in_cluster_amqp_host: Annotated[list[str] | None, Form()] = None
     upload_intent: Annotated[SessionUploadIntent | None, Form()] = None
+    quorum_placement_default: Annotated[str | None, Form()] = None
 
 
 def _validation_error(message: str) -> HTTPException:
@@ -134,6 +139,8 @@ async def _process_capture(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded files are not a valid RabbitMQ capture.",
         ) from exc
+    except InvalidQuorumPlacementDefault:
+        raise _validation_error("quorum_placement_default_invalid") from None
     except CaptureRequestDisconnectedError as exc:
         raise HTTPException(status_code=499, detail="upload_request_cancelled") from exc
     except CaptureProcessingError as exc:
@@ -193,6 +200,15 @@ async def upload_definitions(
     if (queues_file is None) != (exchanges_file is None):
         raise _validation_error("queues_file and exchanges_file must be supplied together")
 
+    placement_default = None
+    if options.quorum_placement_default is not None:
+        try:
+            placement_default = QuorumPlacementDefaultInput.model_validate(
+                json.loads(options.quorum_placement_default, object_pairs_hook=unique_json_fields)
+            )
+        except ValueError, RecursionError:
+            raise _validation_error("quorum_placement_default_invalid") from None
+
     reservation: SessionUploadReservation | None = None
 
     def reserve() -> None:
@@ -213,6 +229,7 @@ async def upload_definitions(
                     queues_file=queues_file,
                     exchanges_file=exchanges_file,
                     max_upload_bytes=get_capture_upload_settings().max_upload_bytes,
+                    quorum_placement_default=placement_default,
                 )
             except CaptureUploadTooLargeError as exc:
                 raise HTTPException(

@@ -1113,20 +1113,137 @@ test("reads current quorum placement tag evidence on the exact captured queue", 
   await expect(placement.getByText("Known", { exact: true })).toBeVisible();
   await expect(placement.locator("code").first()).toHaveText("az");
   const evidence = placement.getByRole("list", { name: "Current placement tag evidence" });
-  await expect(evidence.getByText("Queue argument · az", { exact: true })).toBeVisible();
-  await expect(evidence.getByText("Observed queue argument · az", { exact: true })).toBeVisible();
+  await expect(evidence.getByText("Broker default · az", { exact: true })).toBeVisible();
   await expect(placement).toContainText("west can be its value on a broker node");
   await expect(placement).toContainText("cannot establish intent at queue creation, actual replica distribution, or a policy violation");
 
   await ops.locator("summary").press("Enter");
-  await expect(expandedTag(ops).getByText("Unknown", { exact: true })).toBeVisible();
-  await expect(expandedTag(ops).getByText("broker_default_not_captured")).toBeVisible();
+  await expect(expandedTag(ops).getByText("Known", { exact: true })).toBeVisible();
+  await expect(expandedTag(ops).getByText("Broker default · az", { exact: true })).toBeVisible();
   await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
   await payments.getByRole("button", { name: "Reveal orders · vhost /payments", exact: true }).press("Enter");
   const details = page.getByRole("region", { name: "Resource details" });
   await expect(details.getByText("orders", { exact: true })).toBeVisible();
   await expect(details.getByText("/payments", { exact: true })).toBeVisible();
   await expect(paymentsVhost).toBeChecked();
+});
+
+test("uploads and replaces separately captured quorum defaults by keyboard", async ({ page }) => {
+  const fixture = (role: string) => resolve(import.meta.dirname, `fixtures/static/quorum-resilience.${role}.json`);
+  const uploadButton = page.getByRole("button", { name: "Manage captures", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
+  const mode = dialog.getByRole("combobox", { name: "Broker default for quorum placement" });
+  const tagKey = dialog.getByRole("textbox", { name: "Broker default tag key" });
+  const panel = page.getByRole("tabpanel", { name: "Quorum resilience" });
+  const orders = panel.getByRole("list", { name: "Quorum queue evidence" })
+    .locator(":scope > li").filter({ hasText: "vhost /payments" });
+  const toggle = orders.locator("summary");
+  const evidence = orders.getByText("Current placement tag", { exact: true }).locator("..");
+  const startPath = "/api/quorum-runs";
+  const uploadPath = "/api/definitions/upload";
+  const readPage = () => page.waitForResponse((response) =>
+    response.request().method() === "GET" && /\/api\/quorum-runs\/[^/]+\/queues$/.test(new URL(response.url()).pathname));
+
+  async function editCapture(replacing: boolean) {
+    await uploadButton.press("Enter");
+    if (replacing) {
+      await dialog.getByRole("radio", { name: "Replace a capture" }).press("Space");
+      await expect(dialog.getByLabel("Capture to replace")).toHaveValue("quorum-default-e2e");
+    } else {
+      await dialog.getByLabel("Analysis ID").fill("quorum-default-e2e");
+    }
+    await dialog.getByLabel("Definitions export").setInputFiles(fixture("definitions"));
+    await dialog.getByLabel("Queue observations").setInputFiles(fixture("queues"));
+    await dialog.getByLabel("Exchange observations").setInputFiles(fixture("exchanges"));
+    await expect(mode).toHaveValue("not_captured");
+  }
+
+  async function submit(replacing: boolean, status: number) {
+    const uploaded = page.waitForResponse((response) => isApiResponse(response, "POST", uploadPath));
+    await dialog.getByRole("button", { name: replacing ? "Replace capture" : "Upload capture", exact: true }).press("Enter");
+    const response = await uploaded;
+    expect(response.status()).toBe(status);
+    const payload = await response.json();
+    if (status < 300) {
+      expect(payload.analysis.captureCompleteness).toBe("complete");
+      await expect(dialog.getByText(replacing ? "Replaced quorum-default-e2e." : "Uploaded quorum-default-e2e.")).toBeVisible();
+      await dialog.getByRole("button", { name: "Close", exact: true }).press("Enter");
+      await expect(uploadButton).toBeFocused();
+    }
+    return payload;
+  }
+
+  async function readReport(status: string, detail: string) {
+    const pending = readPage();
+    await openResultsTab(page, "Quorum resilience");
+    const response = await pending;
+    expect(response.status()).toBe(200);
+    await toggle.press("Enter");
+    await expect(toggle).toBeFocused();
+    await expect(evidence.getByText(status, { exact: true })).toBeVisible();
+    await expect(evidence.getByText(detail, { exact: true })).toBeVisible();
+    return response;
+  }
+
+  async function focusCapturedKey() {
+    // Native select typeahead cycles through both options starting with C.
+    // Arrow keys and End can open a platform menu instead of committing a value.
+    await mode.press("c");
+    await mode.press("c");
+    await expect(mode).toHaveValue("key");
+    await page.keyboard.press("Tab");
+    await expect(tagKey).toBeFocused();
+  }
+
+  await page.goto("/");
+  await editCapture(false);
+  const upload = await submit(false, 201);
+  await expect(page.getByRole("combobox", { name: "Capture", exact: true })).toHaveValue("session:quorum-default-e2e");
+  const firstPage = await readReport("Unknown", "broker_default_not_captured");
+  const owner = { "X-Session-Token": (await firstPage.request().allHeaders())["x-session-token"] };
+
+  await editCapture(true);
+  const identical = await submit(true, 200);
+  expect(identical.analysis.snapshotRevision).toBe(upload.analysis.snapshotRevision);
+  await expect(evidence.getByText("broker_default_not_captured", { exact: true })).toBeVisible();
+  expect((await page.request.get(firstPage.url(), { headers: owner })).status()).toBe(200);
+
+  await editCapture(true);
+  await focusCapturedKey();
+  const unsafe = "amqps://fixture:private-marker@example.invalid";
+  await tagKey.fill(unsafe);
+  const rejected = await submit(true, 422);
+  expect(JSON.stringify(rejected)).not.toContain(unsafe);
+  await expect(dialog.getByRole("alert")).toContainText("Enter a displayable broker default tag key");
+  expect((await page.request.get(firstPage.url(), { headers: owner })).status()).toBe(200);
+
+  await mode.selectOption("unset");
+  await expect(mode).toHaveValue("unset");
+  await expect(tagKey).toHaveCount(0);
+  const unset = await submit(true, 200);
+  expect(unset.analysis.snapshotRevision).not.toBe(upload.analysis.snapshotRevision);
+  expect((await page.request.get(firstPage.url(), { headers: owner })).status()).toBe(404);
+  const staleStart = await page.request.post(startPath, {
+    headers: { ...owner, "Idempotency-Key": "94c96338-e2ca-4565-bc53-062b6409f450" },
+    data: {
+      source: "session", analysisId: "quorum-default-e2e", snapshotRevision: upload.analysis.snapshotRevision,
+    },
+  });
+  expect(staleStart.status()).toBe(409);
+  expect((await staleStart.json()).error.code).toBe("snapshot_revision_mismatch");
+  await readReport("Unset", "Broker default · Captured null");
+
+  await editCapture(true);
+  await focusCapturedKey();
+  await tagKey.fill("az");
+  const known = await submit(true, 200);
+  expect(known.analysis.snapshotRevision).not.toBe(unset.analysis.snapshotRevision);
+  const catalogue = await (await page.request.get("/api/analyses")).json();
+  expect(known.analysis.snapshotRevision).toBe(
+    catalogue.static.find(({ analysisId }: { analysisId: string }) => analysisId === "quorum-resilience").snapshotRevision,
+  );
+  await readReport("Known", "Broker default · az");
+  await expect(evidence.locator("code").first()).toHaveText("az");
 });
 
 test("recovers when the first quorum lookup beats admission without storing tag text", async ({ page }) => {

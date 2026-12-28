@@ -60,6 +60,9 @@ _CODE_MESSAGES: Mapping[str, str] = {
     "quorum_domain_assignment_duplicate": "Assign each broker to at most one failure domain.",
     "quorum_domain_invalid": "Use displayable domain names and select only assigned domains.",
     "quorum_node_tag_invalid": "Use a displayable tag key and value, or mark the value unknown.",
+    "quorum_placement_default_invalid": (
+        "Provide one displayable broker default tag key of up to 120 characters, or null for unset."
+    ),
     "quorum_run_not_succeeded": "Quorum resilience requires a successful run.",
     "routing_coverage_not_succeeded": "Exchange coverage is available only after a successful run.",
     "result_storage_full": "The completed-result storage quota is full.",

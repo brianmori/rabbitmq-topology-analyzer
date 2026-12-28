@@ -10,6 +10,8 @@ if TYPE_CHECKING:
 
     from fastapi import UploadFile
 
+    from analyses.validation import QuorumPlacementDefaultInput
+
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
@@ -25,6 +27,7 @@ class StagedCapture:
     queues_path: Path | None
     exchanges_path: Path | None
     total_bytes: int
+    quorum_placement_default: QuorumPlacementDefaultInput | None = None
 
 
 async def _stage_one(
@@ -51,6 +54,7 @@ async def stage_capture_files(
     queues_file: UploadFile | None,
     exchanges_file: UploadFile | None,
     max_upload_bytes: int,
+    quorum_placement_default: QuorumPlacementDefaultInput | None = None,
 ) -> StagedCapture:
     """Stream multipart file values into fixed confined staging paths.
 
@@ -94,4 +98,5 @@ async def stage_capture_files(
         queues_path=queues_path,
         exchanges_path=exchanges_path,
         total_bytes=total,
+        quorum_placement_default=quorum_placement_default,
     )

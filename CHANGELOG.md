@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Accept separately captured RabbitMQ quorum placement defaults in static
+  entries and Manage captures. Quorum resilience distinguishes an uncaptured
+  default, an explicitly unset default, and a captured tag key.
 - Group quorum replicas by offline broker tag observations and model each
   placement-domain loss independently of manual failure scenarios.
 - Show the SDK's current RabbitMQ 4.4 placement tag key in expanded Quorum

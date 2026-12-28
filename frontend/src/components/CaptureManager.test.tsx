@@ -84,9 +84,48 @@ describe("CaptureManager", () => {
     expect(screen.getByLabelText("Display label (optional)")).toHaveValue("Other capture");
     const file = new File(["definitions"], "definitions.json", { type: "application/json" });
     await user.upload(screen.getByLabelText("Definitions export"), file);
+    await user.selectOptions(screen.getByLabelText("Broker default for quorum placement"), "Captured as unset");
     await user.click(screen.getByRole("button", { name: "Replace capture" }));
-    expect(upload).toHaveBeenCalledWith(expect.objectContaining({ analysisId: "other-capture", uploadIntent: "replace", definitionsFile: file }));
+    expect(upload).toHaveBeenCalledWith(expect.objectContaining({
+      analysisId: "other-capture", uploadIntent: "replace", definitionsFile: file,
+      quorumPlacementDefault: { tagKey: null },
+    }));
     expect(await screen.findByText("Replaced Other capture.")).toBeVisible();
+  });
+
+  it("omits uncaptured evidence and preserves a key exactly after keyboard validation", async () => {
+    const user = userEvent.setup();
+    const upload = vi.fn().mockResolvedValue(uploadResponse);
+    render(<CaptureManager open selectedAnalysis={null}
+      sessionAnalyses={[]} operationActive={false}
+      onClose={vi.fn()} onUpload={upload} onDelete={vi.fn()} />);
+    const dialog = await prepareUpload(user);
+    const mode = within(dialog).getByRole("combobox", { name: "Broker default for quorum placement" });
+    const submit = within(dialog).getByRole("button", { name: "Upload capture" });
+    expect(mode).toHaveDisplayValue("Not captured");
+    expect(within(dialog).queryByLabelText("Broker default tag key")).toBeNull();
+    await user.click(submit);
+    await within(dialog).findByText("Uploaded Uploaded.");
+    expect(upload.mock.calls[0][0]).not.toHaveProperty("quorumPlacementDefault");
+    upload.mockClear();
+
+    await user.selectOptions(mode, "Captured key");
+    mode.focus();
+    await user.tab();
+    const key = within(dialog).getByLabelText("Broker default tag key");
+    expect(key).toHaveFocus();
+    await user.type(key, "  {Enter}");
+    expect(key).toHaveFocus();
+    expect(key).toHaveAccessibleDescription(/nonblank tag key/);
+    expect(upload).not.toHaveBeenCalled();
+    await user.clear(key);
+    await user.type(key, " ÅZ ");
+    await user.tab();
+    expect(submit).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(upload).toHaveBeenCalledWith(expect.objectContaining({
+      quorumPlacementDefault: { tagKey: " ÅZ " },
+    }));
   });
 
   it("associates an invalid trailing character with the ID, focuses it and retains files for correction", async () => {
@@ -309,6 +348,7 @@ describe("CaptureManager", () => {
     ],
     [new ApiError(409, "analysis_has_active_work", "", null), "has active upload or graph work"],
     [new ApiError(503, "analysis_capacity_unavailable", "", "2"), "Retry after 2 second(s)"],
+    [new ApiError(422, "quorum_placement_default_invalid", "private-marker", null), "displayable broker default tag key"],
   ])("renders an actionable safe upload error for %#", async (error, expected) => {
     const user = userEvent.setup();
     const upload = vi.fn().mockRejectedValue(error);

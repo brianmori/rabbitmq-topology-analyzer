@@ -95,6 +95,7 @@ export interface CaptureUploadInput extends CaptureFiles {
   analysisId: string;
   label?: string;
   uploadIntent?: "create" | "replace";
+  quorumPlacementDefault?: { tagKey: string | null };
 }
 
 export class ApiError extends Error {
@@ -1043,6 +1044,9 @@ export async function uploadCapture(input: CaptureUploadInput): Promise<UploadRe
   formData.append("analysis_id", input.analysisId);
   if (input.uploadIntent) formData.append("upload_intent", input.uploadIntent);
   if (input.label?.trim()) formData.append("label", input.label);
+  if (input.quorumPlacementDefault !== undefined) {
+    formData.append("quorum_placement_default", JSON.stringify(input.quorumPlacementDefault));
+  }
   appendCaptureFiles(formData, input);
 
   const response = await apiFetch(

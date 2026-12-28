@@ -21,6 +21,7 @@ type MutationState =
   | { kind: "success"; message: string };
 
 type CaptureAction = "create" | "replace" | "delete";
+type PlacementDefaultState = "not_captured" | "unset" | "key";
 
 const CAPTURE_ACTIONS = {
   create: "Upload a new capture",
@@ -31,7 +32,8 @@ const CAPTURE_ACTIONS = {
 const DUPLICATE_ANALYSIS_ID = "A session capture already uses this ID. Choose a new ID or select Replace a capture.";
 
 const ANALYSIS_ID_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
-type UploadField = "analysis_id" | "definitions_file" | "queues_file" | "exchanges_file";
+const PLACEMENT_TAG_KEY_LIMIT = 120;
+type UploadField = "analysis_id" | "definitions_file" | "queues_file" | "exchanges_file" | "placement_tag_key";
 type FieldErrors = Partial<Record<UploadField, string>>;
 const FOCUSABLE_SELECTOR = [
   "button:not([disabled])",
@@ -61,6 +63,10 @@ function uploadErrorMessage(error: unknown): string {
   }
   if (error.code === "analysis_has_active_work") {
     return "That analysis has active upload or graph work. Stop it before replacing the capture.";
+  }
+  if (error.code === "quorum_placement_default_invalid" ||
+    error.issues.some(({ field }) => field === "quorum_placement_default")) {
+    return "Enter a displayable broker default tag key of up to 120 characters, or choose Captured as unset.";
   }
   if (error.status === 400) {
     return "The SDK could not validate this RabbitMQ capture. Check that the files are matching exports.";
@@ -103,6 +109,8 @@ function CaptureDialog({
   const [queuesFile, setQueuesFile] = useState<File | null>(null);
   const [exchangesFile, setExchangesFile] = useState<File | null>(null);
   const [hostText, setHostText] = useState("");
+  const [placementDefault, setPlacementDefault] = useState<PlacementDefaultState>("not_captured");
+  const [placementTagKey, setPlacementTagKey] = useState("");
   const [mutation, setMutation] = useState<MutationState>({ kind: "idle" });
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const submitGeneration = useRef(0);
@@ -272,6 +280,10 @@ function CaptureDialog({
               errors[queuesFile === null ? "queues_file" : "exchanges_file"] =
                 "Queue and exchange observation files must be supplied together.";
             }
+            if (placementDefault === "key" &&
+              (!placementTagKey.trim() || Array.from(placementTagKey).length > PLACEMENT_TAG_KEY_LIMIT)) {
+              errors.placement_tag_key = "Enter a nonblank tag key of up to 120 characters.";
+            }
             setFieldErrors(errors);
             const firstInvalidField = Object.keys(errors)[0] as UploadField | undefined;
             if (firstInvalidField || !definitionsFile) {
@@ -298,6 +310,9 @@ function CaptureDialog({
               queuesFile: queuesFile ?? undefined,
               exchangesFile: exchangesFile ?? undefined,
               inClusterAmqpHosts,
+              ...(placementDefault === "not_captured" ? {} : {
+                quorumPlacementDefault: { tagKey: placementDefault === "unset" ? null : placementTagKey },
+              }),
             })
               .then((result) => {
                 if (generation !== submitGeneration.current) return;
@@ -445,9 +460,55 @@ function CaptureDialog({
             />
             <span>Enter one host per line or separate hosts with commas.</span>
           </label>
+          <div>
+            <label>
+              Broker default for quorum placement
+              <select
+                className="capture-placement-default"
+                value={placementDefault}
+                disabled={busy || operationActive}
+                aria-describedby="capture-placement-default-hint"
+                onChange={(event) => {
+                  setPlacementDefault(event.target.value as PlacementDefaultState);
+                  clearFieldError("placement_tag_key");
+                }}
+              >
+                <option value="not_captured">Not captured</option>
+                <option value="unset">Captured as unset</option>
+                <option value="key">Captured key</option>
+              </select>
+            </label>
+            <p id="capture-placement-default-hint" className="field-hint">
+              Use the quorum_queue_member_placement_tag setting recorded during this capture window.
+            </p>
+          </div>
+          {placementDefault === "key" && (
+            <div>
+              <label>
+                Broker default tag key
+                <input
+                  name="placement_tag_key"
+                  value={placementTagKey}
+                  disabled={busy || operationActive}
+                  required
+                  aria-invalid={Boolean(fieldErrors.placement_tag_key)}
+                  aria-describedby={fieldErrors.placement_tag_key ? "placement-tag-key-error" : undefined}
+                  onChange={(event) => {
+                    setPlacementTagKey(event.target.value);
+                    clearFieldError("placement_tag_key");
+                  }}
+                />
+              </label>
+              {fieldErrors.placement_tag_key && (
+                <p id="placement-tag-key-error" className="field-error" role="alert">
+                  {fieldErrors.placement_tag_key}
+                </p>
+              )}
+            </div>
+          )}
           {action === "replace" && (
             <p className="capture-upload-intent">
-              Changed files or host settings clear retained results. Identical inputs extend the capture’s expiry and keep its results.
+              Changed files or capture evidence clear retained results. Identical inputs extend the capture’s expiry and keep its results.
             </p>
           )}
           <button type="submit" className="primary-button" disabled={busy || operationActive || (action === "replace" && !replacement)}>
