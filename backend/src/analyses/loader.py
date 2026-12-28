@@ -1,5 +1,6 @@
 """Fail-fast loader for the configured static analysis catalogue."""
 
+import json
 import os
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from analyses.snapshots import (
     compute_snapshot_revision,
     create_analysis_snapshot,
 )
+from analyses.validation import InvalidQuorumPlacementDefault, unique_json_fields
 from core.state import (
     AnalysisSnapshot,
     AnalysisSource,
@@ -84,8 +86,10 @@ def _load_manifest(root: Path) -> StaticAnalysisManifest:
     manifest_path = root / "manifest.json"
     try:
         manifest_bytes = _read_bytes(manifest_path, "static manifest")
-        return StaticAnalysisManifest.model_validate_json(manifest_bytes)
-    except ValidationError:
+        return StaticAnalysisManifest.model_validate(
+            json.loads(manifest_bytes.decode("utf-8"), object_pairs_hook=unique_json_fields)
+        )
+    except ValueError, RecursionError:
         raise StaticCatalogueConfigurationError(
             "Invalid static analysis manifest",
         ) from None
@@ -145,7 +149,12 @@ def load_static_analyses() -> None:
                 exchanges_path=exchanges_path,
                 in_cluster_amqp_hosts=capture.in_cluster_amqp_hosts,
                 cluster_label=analysis.label,
+                quorum_placement_default=capture.quorum_placement_default,
             )
+        except InvalidQuorumPlacementDefault:
+            raise StaticCatalogueConfigurationError(
+                f"Invalid quorumPlacementDefault for static analysis {analysis.analysis_id!r}",
+            ) from None
         except StaticAnalysisLoadError:
             raise StaticCatalogueConfigurationError(
                 f"SDK validation failed for static analysis {analysis.analysis_id!r}",
@@ -168,6 +177,7 @@ def load_static_analyses() -> None:
                     queues_bytes=queues_bytes,
                     exchanges_bytes=exchanges_bytes,
                     in_cluster_amqp_hosts=capture.in_cluster_amqp_hosts,
+                    quorum_placement_default=capture.quorum_placement_default,
                 ),
                 cluster_tags=loaded.cluster_tags,
                 in_cluster_amqp_hosts=capture.in_cluster_amqp_hosts,

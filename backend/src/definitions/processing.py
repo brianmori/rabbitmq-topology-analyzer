@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 from analyses.snapshots import compute_snapshot_revision_from_files
+from analyses.validation import InvalidQuorumPlacementDefault
 from definitions.sdk_bridge import DefinitionsLoadError, LoadedDefinitions, load_definitions
 from jobs.immediate import (
     ImmediateCapacityUnavailableError,
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
     from multiprocessing.context import SpawnContext
     from pathlib import Path
 
+    from analyses.validation import QuorumPlacementDefaultInput
     from definitions.staging import StagedCapture
     from jobs.scheduler import JobScheduler
 
@@ -47,6 +49,7 @@ class _CaptureProcessRequest:
     exchanges_path: Path | None
     in_cluster_amqp_hosts: tuple[str, ...]
     cluster_label: str
+    quorum_placement_default: QuorumPlacementDefaultInput | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,14 +79,18 @@ def process_capture_child(
             exchanges_path=request.exchanges_path,
             in_cluster_amqp_hosts=request.in_cluster_amqp_hosts,
             cluster_label=request.cluster_label,
+            quorum_placement_default=request.quorum_placement_default,
         )
         revision = compute_snapshot_revision_from_files(
             definitions_path=request.definitions_path,
             queues_path=request.queues_path,
             exchanges_path=request.exchanges_path,
             in_cluster_amqp_hosts=request.in_cluster_amqp_hosts,
+            quorum_placement_default=request.quorum_placement_default,
         )
         connection.send(("success", loaded, revision))
+    except InvalidQuorumPlacementDefault:
+        connection.send(("invalid_placement_default",))
     except DefinitionsLoadError:
         connection.send(("validation",))
     except BaseException:
@@ -107,6 +114,8 @@ def _processed_message(message: object) -> ProcessedCapture:
         )
     if message == ("validation",):
         raise CaptureValidationError
+    if message == ("invalid_placement_default",):
+        raise InvalidQuorumPlacementDefault
     raise CaptureProcessingError
 
 
@@ -127,6 +136,7 @@ async def process_staged_capture(
         exchanges_path=staged.exchanges_path,
         in_cluster_amqp_hosts=in_cluster_amqp_hosts,
         cluster_label=cluster_label,
+        quorum_placement_default=staged.quorum_placement_default,
     )
     try:
         message = await run_immediate_process(

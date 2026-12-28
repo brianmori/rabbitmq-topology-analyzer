@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from rabbitmq_management_sdk import ClusterAuditor
 from rabbitmq_management_sdk.topology import QuorumNodeTag, QuorumPlacementDefault
 
+from core import state
 from core.security import AppRole, AuthMode, Principal, get_principal
 from core.state import AnalysisSource
 from jobs.indexed_rows import read_indexed_rows
@@ -38,33 +39,85 @@ _TAGS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def isolate_quorum_session_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    # TestClient lifespans share the module-level session store in one pytest process.
+    monkeypatch.setattr(state, "_session_store", {})
+
+
 @pytest.fixture
 def placement_variant() -> str:
     return "argument"
 
 
 @pytest.fixture
+def placement_default() -> dict[str, str | None] | None:
+    return None
+
+
+def _select_fixture_placement_policies(
+    definitions: dict[str, Any], orders: dict[str, Any], variant: str
+) -> None:
+    if variant in {"operator", "regular", "null_operator", "captured_hash"}:
+        orders["policy"] = "regular-placement"
+        definitions["policies"].append(
+            {
+                "vhost": "/payments",
+                "name": "regular-placement",
+                "pattern": "^orders$",
+                "apply-to": "quorum_queues",
+                "priority": 1,
+                "definition": {"member-placement-tag": "rack"},
+            }
+        )
+    if variant in {"operator", "null_operator", "captured_hash"}:
+        orders["operator_policy"] = "operator-placement"
+        definitions["parameters"].append(
+            {
+                "component": "operator_policy",
+                "vhost": "/payments",
+                "name": "operator-placement",
+                "value": {
+                    "pattern": "^orders$",
+                    "apply-to": "quorum_queues",
+                    "priority": 1,
+                    "definition": {"member-placement-tag": "region"},
+                },
+            }
+        )
+
+
+@pytest.fixture
 def client(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, placement_variant: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    placement_variant: str,
+    placement_default: dict[str, str | None] | None,
 ) -> Iterator[TestClient]:
     manifest = json.loads((_CAPTURES / "manifest.json").read_text())
     manifest["analyses"] = [
         entry for entry in manifest["analyses"] if entry["analysisId"] == "quorum-resilience"
     ]
+    capture = manifest["analyses"][0]["clusters"][0]
+    if placement_default is None:
+        del capture["quorumPlacementDefault"]
+    else:
+        capture["quorumPlacementDefault"] = placement_default
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     definitions = json.loads((_CAPTURES / "quorum-resilience.definitions.json").read_text())
     observations = json.loads((_CAPTURES / "quorum-resilience.queues.json").read_text())
     orders = observations[0]
     argument = "x-member-placement-tag"
     setting = "member-placement-tag"
-    operator = definitions["parameters"][0]
-    if placement_variant in {"operator", "regular", "null_operator", "captured_hash"}:
-        orders["policy"] = "regular-placement"
-    if placement_variant in {"operator", "null_operator", "captured_hash"}:
-        orders["operator_policy"] = "operator-placement"
+    _select_fixture_placement_policies(definitions, orders, placement_variant)
+    if placement_variant not in {"no_argument", "older_default"}:
+        default_argument = "rack" if placement_variant == "rack_default" else "az"
+        definitions["queues"][0]["arguments"][argument] = orders["arguments"][argument] = (
+            default_argument
+        )
     match placement_variant:
         case "null_operator":
-            operator["value"]["definition"][setting] = None
+            definitions["parameters"][0]["value"]["definition"][setting] = None
             orders["effective_policy_definition"] = {setting: "az"}
         case "contradictory":
             orders["arguments"][argument] = "rack"
@@ -74,6 +127,7 @@ def client(
             )
         case "captured_hash" | "unsafe_inputs":
             if placement_variant == "captured_hash":
+                operator = definitions["parameters"][0]
                 operator["name"] = orders["operator_policy"] = f"operator-{_SYNTHETIC_HASH}"
                 operator["value"]["definition"][setting] = f"tag-{_SYNTHETIC_HASH}"
             else:
@@ -88,7 +142,7 @@ def client(
                     "tags": [],
                 }
             ]
-        case "older_broker":
+        case "older_broker" | "older_default":
             definitions["rabbitmq_version"] = "4.3.9"
         case "missing_online":
             del orders["online"]
@@ -96,8 +150,9 @@ def client(
             orders["online"] = []
     (tmp_path / "quorum-resilience.definitions.json").write_text(json.dumps(definitions))
     (tmp_path / "quorum-resilience.queues.json").write_text(json.dumps(observations))
-    name = "quorum-resilience.exchanges.json"
-    (tmp_path / name).write_bytes((_CAPTURES / name).read_bytes())
+    (tmp_path / "quorum-resilience.exchanges.json").write_bytes(
+        (_CAPTURES / "quorum-resilience.exchanges.json").read_bytes()
+    )
     monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(tmp_path))
     monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
     monkeypatch.setenv("RABBITMQ_ANALYSIS_RESULTS_DIR", str(tmp_path / "results"))
@@ -298,6 +353,215 @@ def _snapshot(client: TestClient) -> dict[str, str]:
 
 def _query(snapshot: dict[str, str]) -> dict[str, str]:
     return {"snapshot_revision": snapshot["snapshotRevision"]}
+
+
+def _quorum_files(root: Path) -> dict[str, tuple[str, bytes, str]]:
+    return {
+        f"{role}_file": (
+            f"{role}.json",
+            (root / f"quorum-resilience.{role}.json").read_bytes(),
+            "application/json",
+        )
+        for role in ("definitions", "queues", "exchanges")
+    }
+
+
+@pytest.mark.parametrize(
+    ("placement_variant", "placement_default", "status", "key", "evidence"),
+    [
+        ("no_argument", None, "unknown", None, []),
+        ("no_argument", {"tagKey": None}, "unset", None, [("broker_default", None)]),
+        ("no_argument", {"tagKey": "az"}, "known", "az", [("broker_default", "az")]),
+        ("no_argument", {"tagKey": " ÅZ "}, "known", " ÅZ ", [("broker_default", " ÅZ ")]),
+        (
+            "rack_default",
+            {"tagKey": "az"},
+            "known",
+            "rack",
+            [
+                ("broker_default", "az"),
+                ("observed_queue_argument", "rack"),
+                ("queue_argument", "rack"),
+            ],
+        ),
+        ("older_default", {"tagKey": "az"}, "not_applicable", None, [("broker_default", "az")]),
+    ],
+)
+def test_captured_placement_default_has_static_upload_and_spawned_sdk_parity(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    placement_default: dict[str, str | None] | None,
+    status: str,
+    key: str | None,
+    evidence: list[tuple[str, str | None]],
+) -> None:
+    static = _snapshot(client)
+    headers = {"X-Session-Token": str(uuid4()), "Idempotency-Key": str(uuid4())}
+    fields = {"analysis_id": "same-inputs", "label": "Different label"}
+    if placement_default is not None:
+        fields["quorum_placement_default"] = json.dumps(placement_default, ensure_ascii=False)
+    files = _quorum_files(tmp_path)
+    assert (
+        client.post(
+            "/api/definitions/upload", headers=headers, data=fields, files=files
+        ).status_code
+        == 403
+    )
+    with monkeypatch.context() as analyst:
+        analyst.setitem(
+            app.dependency_overrides,
+            get_principal,
+            lambda: Principal("quorum-viewer", frozenset({AppRole.ANALYST}), AuthMode.NONE),
+        )
+        upload = client.post("/api/definitions/upload", headers=headers, data=fields, files=files)
+        definitions_only = client.post(
+            "/api/definitions/upload",
+            headers=headers,
+            data={**fields, "analysis_id": "definitions-only"},
+            files={"definitions_file": files["definitions_file"]},
+        )
+    assert upload.status_code == definitions_only.status_code == 201
+    analysis = upload.json()["analysis"]
+    assert analysis["captureCompleteness"] == "complete"
+    assert definitions_only.json()["analysis"]["captureCompleteness"] == "definitions_only"
+    assert analysis["snapshotRevision"] == static["snapshotRevision"]
+    session = {field: analysis[field] for field in static}
+    expected = {
+        "status": status,
+        "value": key,
+        "evidence": [
+            {"source": source, "policyName": None, "value": value, "valueOmitted": False}
+            for source, value in evidence
+        ],
+        "uncertainties": ["broker_default_not_captured"] if status == "unknown" else [],
+    }
+    for snapshot in (static, session):
+        headers["Idempotency-Key"] = str(uuid4())
+        path, _ = _completed(client, snapshot, headers, {})
+        page = client.get(f"{path}/queues", params=_query(snapshot), headers=headers)
+        assert page.status_code == 200
+        assert page.json()["items"][1]["memberPlacementTag"] == expected
+
+
+@pytest.mark.parametrize("placement_variant", ["no_argument"])
+def test_default_only_replacement_invalidates_run_and_rejects_unsafe_input_atomically(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("quorum-viewer", frozenset({AppRole.ANALYST}), AuthMode.NONE),
+    )
+    files = _quorum_files(tmp_path)
+    definitions = json.loads(files["definitions_file"][1])
+    definitions["users"] = [
+        {
+            "name": "fixture-user",
+            "password_hash": _SYNTHETIC_HASH,
+            "hashing_algorithm": "rabbit_password_hashing_sha256",
+            "tags": [],
+        }
+    ]
+    files["definitions_file"] = (
+        "definitions.json",
+        json.dumps(definitions).encode(),
+        "application/json",
+    )
+    headers = {"X-Session-Token": str(uuid4()), "Idempotency-Key": str(uuid4())}
+    field = "quorum_placement_default"
+    endpoint = "/api/definitions/upload"
+    fields = {"analysis_id": "one-capture", "upload_intent": "create"}
+    initial = client.post(endpoint, data=fields, files=files, headers=headers)
+    assert initial.status_code == 201
+    analysis = initial.json()["analysis"]
+    snapshot = {key: analysis[key] for key in ("source", "analysisId", "snapshotRevision")}
+    path, _ = _completed(client, snapshot, headers, {})
+    query = _query(snapshot)
+    result_file = tmp_path / "results" / f"{path.rsplit('/', 1)[1]}.json"
+    assert result_file.is_file()
+    fields["upload_intent"] = "replace"
+    identical = client.post(
+        endpoint, data={**fields, "label": "Renamed"}, files=files, headers=headers
+    )
+    assert identical.status_code == 200
+    assert identical.json()["analysis"]["snapshotRevision"] == snapshot["snapshotRevision"]
+
+    for malformed in (
+        "",
+        "null",
+        "{",
+        "{}",
+        '{"tagKey":true}',
+        '{"tagKey":" "}',
+        '{"tagKey":"az\\u0000"}',
+        '{"tagKey":"az\\u202e"}',
+        '{"tagKey":"az","tagKey":null}',
+        '{"tagKey":"az","private-extra-field":"private-extra-value"}',
+        json.dumps({"tagKey": _SYNTHETIC_URI}),
+        json.dumps({"tagKey": f"prefix-{_SYNTHETIC_HASH}"}),
+        json.dumps({"tagKey": "a" * 121}),
+        " " * 2048 + '{"tagKey":"az"}',
+    ):
+        failed = client.post(
+            endpoint, data={**fields, field: malformed}, files=files, headers=headers
+        )
+        assert failed.status_code == 422, failed.text
+        for marker in (_SYNTHETIC_HASH, _SYNTHETIC_URI, "private-extra"):
+            assert marker not in failed.text
+    duplicate = client.post(
+        endpoint,
+        data={**fields, field: ['{"tagKey":null}', '{"tagKey":"az"}']},
+        files=files,
+        headers=headers,
+    )
+    assert duplicate.status_code == 422
+    for filename, value in (("setting.json", b'{"tagKey":"az"}'), (None, b'{"tagKey":"\xff"}')):
+        rejected_part = client.post(
+            endpoint,
+            data=fields,
+            files={**files, field: (filename, value, "application/json")},
+            headers=headers,
+        )
+        assert rejected_part.status_code == 422
+    assert client.get(f"{path}/queues", params=query, headers=headers).status_code == 200
+    assert result_file.is_file()
+
+    unset = client.post(
+        endpoint, data={**fields, field: '{"tagKey":null}'}, files=files, headers=headers
+    )
+    known = client.post(
+        endpoint, data={**fields, field: '{"tagKey":"az"}'}, files=files, headers=headers
+    )
+    assert unset.status_code == known.status_code == 200
+    unset_revision = unset.json()["analysis"]["snapshotRevision"]
+    known_revision = known.json()["analysis"]["snapshotRevision"]
+    assert len({snapshot["snapshotRevision"], unset_revision, known_revision}) == 3
+    assert not result_file.exists()
+    assert client.get(f"{path}/queues", params=query, headers=headers).status_code == 404
+    stale = client.post(_RUNS, json=snapshot, headers={**headers, "Idempotency-Key": str(uuid4())})
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+
+    selection = {"source": "session", "analysis_id": fields["analysis_id"]}
+    for endpoint, params in (
+        ("/api/topology", selection),
+        ("/api/topology/export", {**selection, "snapshot_revision": known_revision}),
+    ):
+        response = client.get(
+            endpoint,
+            params=params,
+            headers=headers,
+        )
+        assert response.status_code == 200
+        assert "memberPlacementTag" not in response.text
+        assert "quorumPlacementDefault" not in response.text
+        assert _SYNTHETIC_HASH not in response.text
+    captured_output = "".join(capfd.readouterr())
+    assert _SYNTHETIC_URI not in captured_output and _SYNTHETIC_HASH not in captured_output
 
 
 def _fail_quorum_worker(topology: ClusterTopology, context: ResultEnvelopeContext) -> bytes:

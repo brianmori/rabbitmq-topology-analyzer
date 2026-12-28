@@ -83,6 +83,38 @@ def _write_manifest(root: Path, analyses: list[dict[str, object]]) -> None:
     _write_json(root / "manifest.json", {"schemaVersion": 1, "analyses": analyses})
 
 
+@pytest.mark.parametrize(
+    "setting_member",
+    [
+        '"quorumPlacementDefault":null',
+        '"quorumPlacementDefault":{}',
+        '"quorumPlacementDefault":{"tagKey":" "}',
+        '"quorumPlacementDefault":{"tagKey":"az","tagKey":null}',
+        '"quorumPlacementDefault":{"tagKey":"az","private-extra-field":true}',
+        '"quorumPlacementDefault":{"tagKey":"az"},"quorumPlacementDefault":{"tagKey":null}',
+        '"quorumPlacementDefault":{"tagKey":"amqps://fixture:private-marker@example.invalid"}',
+        '"quorumPlacementDefault":{"tagKey":"' + "a" * 121 + '"}',
+    ],
+)
+def test_bad_static_broker_default_fails_fast_without_echoing_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting_member: str
+) -> None:
+    _write_json(tmp_path / "payments.json", _definitions())
+    _write_manifest(tmp_path, [_manifest_entry(metadataPath=None)])
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        manifest.read_text().replace('"payments.json"}', f'"payments.json", {setting_member}}}')
+    )
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(tmp_path))
+    with pytest.raises(
+        StaticCatalogueConfigurationError, match="Invalid static analysis manifest"
+    ) as exc:
+        load_static_analyses()
+    assert "private" not in str(exc.value)
+    assert exc.value.__suppress_context__
+    assert list_static_analyses() == ()
+
+
 def _snapshot(
     analysis_id: str,
     revision: str,

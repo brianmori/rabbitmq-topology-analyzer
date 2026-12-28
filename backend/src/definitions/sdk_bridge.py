@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from rabbitmq_management_sdk import ClusterAuditor, TopologyError
 
+from analyses.sdk_bridge import placement_default_argument
 from core.capture_text import capture_hash_fingerprints
 
 if TYPE_CHECKING:
@@ -12,6 +13,7 @@ if TYPE_CHECKING:
 
     from rabbitmq_management_sdk.topology import ClusterTopology
 
+    from analyses.validation import QuorumPlacementDefaultInput
     from core.capture_text import CaptureHashFingerprints
 
 
@@ -36,6 +38,7 @@ def load_definitions(
     exchanges_path: Path | None = None,
     in_cluster_amqp_hosts: tuple[str, ...] = (),
     cluster_label: str | None = None,
+    quorum_placement_default: QuorumPlacementDefaultInput | None = None,
 ) -> LoadedDefinitions:
     """Load an uploaded capture through the SDK's public facade.
 
@@ -45,6 +48,7 @@ def load_definitions(
         exchanges_path: Optional complete exchange observation capture.
         in_cluster_amqp_hosts: Normalized local shovel-host evidence.
         cluster_label: Optional application presentation label.
+        quorum_placement_default: Optional captured broker placement tag setting.
 
     Returns:
         The SDK's immutable topology graph and the export's vhost count.
@@ -56,15 +60,19 @@ def load_definitions(
             exchanges_path=exchanges_path,
             in_cluster_amqp_hosts=in_cluster_amqp_hosts,
             cluster_label=cluster_label,
+            **placement_default_argument(quorum_placement_default),
         )
     except TopologyError as exc:
         raise DefinitionsLoadError("Could not load the RabbitMQ definitions export.") from exc
 
+    fingerprints = capture_hash_fingerprints(
+        user.password_hash for user in auditor.definitions.users
+    )
+    if quorum_placement_default is not None:
+        quorum_placement_default.check_captured_hashes(fingerprints)
     return LoadedDefinitions(
         topology=auditor.topology,
         vhost_count=len(auditor.definitions.vhosts),
         cluster_tags=dict(auditor.definitions.cluster_tags or {}),
-        capture_hash_fingerprints=capture_hash_fingerprints(
-            user.password_hash for user in auditor.definitions.users
-        ),
+        capture_hash_fingerprints=fingerprints,
     )

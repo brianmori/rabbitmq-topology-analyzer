@@ -593,9 +593,27 @@ describe("session capture API", () => {
     expect(form.get("queues_file")).toBe(queuesFile);
     expect(form.get("exchanges_file")).toBe(exchangesFile);
     expect(form.getAll("in_cluster_amqp_host")).toEqual(["rabbit-a", "rabbit-b"]);
+    expect(form.has("quorum_placement_default")).toBe(false);
     expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/analyses/uploaded");
     expect(requestOptions(fetchMock, 1).method).toBe("DELETE");
     expect(requestHeaders(fetchMock, 1).get("X-Session-Token")).toBe(TEST_SESSION_TOKEN);
+  });
+
+  it.each([null, " ÅZ "])("encodes broker-default evidence %j as one multipart text part", async (tagKey) => {
+    const fetchMock = installApiFixtures({
+      "/api/definitions/upload": {
+        body: { analysis: catalogueFixture.static[0], replaced: true },
+      },
+    });
+    await uploadCapture({
+      analysisId: "uploaded",
+      uploadIntent: "replace",
+      definitionsFile: new File(["definitions"], "definitions.json"),
+      inClusterAmqpHosts: [],
+      quorumPlacementDefault: { tagKey },
+    });
+    const form = requestOptions(fetchMock).body as FormData;
+    expect(form.getAll("quorum_placement_default")).toEqual([JSON.stringify({ tagKey })]);
   });
 
   it.each(["SCC", "cycle"])(

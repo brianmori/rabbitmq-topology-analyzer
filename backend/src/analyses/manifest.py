@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from pydantic.alias_generators import to_camel
 
 from analyses.validation import (
+    QuorumPlacementDefaultInput,
     normalize_in_cluster_amqp_hosts,
     normalize_label,
     validate_analysis_id,
@@ -23,6 +24,17 @@ class StaticClusterCapture(_ManifestModel):
     queues_path: str | None = None
     exchanges_path: str | None = None
     in_cluster_amqp_hosts: tuple[str, ...] = ()
+    quorum_placement_default: QuorumPlacementDefaultInput | None = None
+
+    @field_validator("quorum_placement_default")
+    @classmethod
+    def validate_placement_default(
+        cls, value: QuorumPlacementDefaultInput | None
+    ) -> QuorumPlacementDefaultInput:
+        """A supplied default must be an object, even when the key is unset."""
+        if value is None:
+            raise ValueError("quorumPlacementDefault must be an object")
+        return value
 
     @field_validator("definitions_path", "queues_path", "exchanges_path")
     @classmethod

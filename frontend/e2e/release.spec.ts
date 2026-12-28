@@ -1108,7 +1108,7 @@ test("uploads both evidence modes, preserves an identical refresh, replaces, and
   await dialog.getByRole("radio", { name: "Replace a capture" }).check();
   await expect(dialog.getByRole("button", { name: "Replace capture" })).toBeEnabled();
   await expect(dialog.getByLabel("Capture to replace")).toHaveValue("session-demo");
-  await expect(dialog.getByText(/Changed files or host settings clear retained results/)).toBeVisible();
+  await expect(dialog.getByText(/Changed files or capture evidence clear retained results/)).toBeVisible();
   await dialog.getByLabel("Definitions export").setInputFiles({
     name: "definitions.json",
     mimeType: "application/json",

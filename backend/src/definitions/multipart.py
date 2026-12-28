@@ -21,6 +21,10 @@ if TYPE_CHECKING:
     from starlette.types import Receive, Scope
 
 
+_PLACEMENT_DEFAULT_FIELD = "quorum_placement_default"
+_MAX_PLACEMENT_DEFAULT_PART_BYTES = 2048
+
+
 class _InvalidMultipartField(Exception):
     """Carry only trusted validation metadata, never a submitted field name."""
 
@@ -75,6 +79,8 @@ class _CaptureMultiPartParser(MultiPartParser):
                 raise _InvalidMultipartField(code="extra_forbidden")
             if name in self._seen_fields and name not in self._repeatable_fields:
                 raise _InvalidMultipartField(code="duplicate_field", field=name)
+            if name == _PLACEMENT_DEFAULT_FIELD and b"filename" in options:
+                raise _InvalidMultipartField(code="string_type", field=name)
             self._seen_fields.add(name)
         super().on_headers_finished()
 
@@ -85,7 +91,23 @@ class _CaptureMultiPartParser(MultiPartParser):
             self._total_file_bytes += end - start
             if self._total_file_bytes > self._max_upload_bytes:
                 raise CaptureUploadTooLargeError
+        elif self._current_part.field_name == _PLACEMENT_DEFAULT_FIELD and (
+            len(self._current_part.data) + end - start > _MAX_PLACEMENT_DEFAULT_PART_BYTES
+        ):
+            raise _InvalidMultipartField(code="string_too_long", field=_PLACEMENT_DEFAULT_FIELD)
         super().on_part_data(data, start, end)
+
+    def on_part_end(self) -> None:
+        """Require UTF-8 and distinguish an empty part from an absent part."""
+        if self._current_part.field_name == _PLACEMENT_DEFAULT_FIELD:
+            try:
+                if not self._current_part.data.decode("utf-8"):
+                    raise ValueError
+            except ValueError:
+                raise _InvalidMultipartField(
+                    code="json_invalid", field=_PLACEMENT_DEFAULT_FIELD
+                ) from None
+        super().on_part_end()
 
     def close_files(self) -> None:
         """Close even unfinished spools after disconnects or task cancellation."""

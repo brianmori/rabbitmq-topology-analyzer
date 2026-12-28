@@ -120,7 +120,8 @@
       "clusters": [{
         "definitionsPath": "quorum-resilience.definitions.json",
         "queuesPath": "quorum-resilience.queues.json",
-        "exchangesPath": "quorum-resilience.exchanges.json"
+        "exchangesPath": "quorum-resilience.exchanges.json",
+        "quorumPlacementDefault": {"tagKey": "az"}
       }]
     },
     {

@@ -379,7 +379,8 @@
 }
 
 .capture-form input,
-.capture-form textarea {
+.capture-form textarea,
+.capture-form .capture-placement-default {
   width: 100%;
   min-height: 38px;
   padding: 0.45rem 0.55rem;
@@ -388,6 +389,8 @@
   border: 1px solid var(--line-strong);
   border-radius: 5px;
 }
+
+.capture-form .capture-placement-default { width: fit-content; max-width: 100%; }
 
 .capture-form input[type="file"] {
   padding: 0.38rem;
