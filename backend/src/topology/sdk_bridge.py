@@ -76,8 +76,11 @@ from topology.schemas import (
     QuorumDeliverySettings,
     RedundantTopicBindingFinding,
     SafeShovelEndpoint,
+    ShovelAcknowledgementEvidence,
     ShovelEndpointResourceKind,
     ShovelNodeData,
+    ShovelSafetyFinding,
+    ShovelTransportEvidence,
     TopicBindingCompatibilityPage,
     TopicBindingCompatibilityRow,
     TopicBindingFilter,
@@ -708,6 +711,34 @@ def serialize_topology_direct_references(
     )
 
 
+def _finding_matches_vhost(node: SdkTopologyNode, vhost: str | None) -> bool:
+    return (
+        vhost is None
+        or vhost == node.id.vhost
+        or (
+            isinstance(node, SdkShovelNode) and vhost in (node.source.vhost, node.destination.vhost)
+        )
+    )
+
+
+def _shovel_safety_findings(
+    topology: ClusterTopology, vhost: str | None
+) -> Iterator[ShovelSafetyFinding]:
+    for row in ClusterAuditor.from_topology(topology).shovel_safety():
+        if not _finding_matches_vhost(topology.nodes_by_id[row.shovel], vhost):
+            continue
+        yield ShovelSafetyFinding(
+            node_id=node_wire_id(row.shovel),
+            acknowledgement=ShovelAcknowledgementEvidence(
+                mode=row.acknowledgement.mode,
+                source=row.acknowledgement.source,
+                timing=row.acknowledgement.timing,
+            ),
+            source_transport=ShovelTransportEvidence(kind=row.source_transport.kind),
+            destination_transport=ShovelTransportEvidence(kind=row.destination_transport.kind),
+        )
+
+
 def _topology_findings(
     topology: ClusterTopology, query: TopologyFindingsQuery
 ) -> Iterator[TopologyFinding]:
@@ -743,14 +774,7 @@ def _topology_findings(
         if query.kind is not None and query.kind is not kind:
             continue
         for node in check():
-            if (
-                vhost is None
-                or vhost == node.id.vhost
-                or (
-                    isinstance(node, SdkShovelNode)
-                    and vhost in (node.source.vhost, node.destination.vhost)
-                )
-            ):
+            if _finding_matches_vhost(node, vhost):
                 yield TopologyNodeFinding(kind=kind, node_id=node_wire_id(node.id))
 
     if query.kind in (None, TopologyFindingKind.REDUNDANT_TOPIC_BINDING):
@@ -770,9 +794,14 @@ def serialize_topology_findings(
     topology: ClusterTopology, query: TopologyFindingsQuery
 ) -> TopologyFindingsPage:
     """Page the SDK findings in stable category and SDK order."""
+    findings = (
+        _shovel_safety_findings(topology, query.vhost)
+        if query.kind is TopologyFindingKind.SHOVEL_SAFETY
+        else _topology_findings(topology, query)
+    )
     items: list[TopologyFinding] = []
     total = 0
-    for total, finding in enumerate(_topology_findings(topology, query), start=1):
+    for total, finding in enumerate(findings, start=1):
         if query.offset < total <= query.offset + query.limit:
             items.append(finding)
     return TopologyFindingsPage(

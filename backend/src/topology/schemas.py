@@ -17,6 +17,10 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
     PolicySelectionStatus,
     QueueDeclarationStatus,
     QuorumConfigurationIssue,
+    ShovelAckMode,
+    ShovelAckSource,
+    ShovelAckTiming,
+    ShovelTransport,
     StreamRetentionStatus,
     TopicBindingCompatibilityStatus,
     VhostLimitStatus,
@@ -310,6 +314,7 @@ class TopologyFindingKind(StrEnum):
     SHOVEL_UNCONFIRMED_ENDPOINT = "shovel_unconfirmed_endpoint"
     CROSS_VHOST_SHOVEL = "cross_vhost_shovel"
     REDUNDANT_TOPIC_BINDING = "redundant_topic_binding"
+    SHOVEL_SAFETY = "shovel_safety"
 
 
 type TopologyNodeFindingKind = Literal[
@@ -355,11 +360,37 @@ class RedundantTopicBindingFinding(CamelModel):
     wildcard_edge_id: str
 
 
-type TopologyFinding = TopologyEdgeFinding | TopologyNodeFinding | RedundantTopicBindingFinding
+class ShovelAcknowledgementEvidence(CamelModel):
+    """The SDK's closed acknowledgement configuration vocabulary."""
+
+    mode: ShovelAckMode
+    source: ShovelAckSource
+    timing: ShovelAckTiming
+
+
+class ShovelTransportEvidence(CamelModel):
+    """One leg's classification across captured transport candidates."""
+
+    kind: ShovelTransport
+
+
+class ShovelSafetyFinding(CamelModel):
+    """Allowlisted configuration evidence for one captured dynamic shovel."""
+
+    kind: Literal[TopologyFindingKind.SHOVEL_SAFETY] = TopologyFindingKind.SHOVEL_SAFETY
+    node_id: str
+    acknowledgement: ShovelAcknowledgementEvidence
+    source_transport: ShovelTransportEvidence
+    destination_transport: ShovelTransportEvidence
+
+
+type TopologyFinding = (
+    TopologyEdgeFinding | TopologyNodeFinding | RedundantTopicBindingFinding | ShovelSafetyFinding
+)
 
 
 class TopologyFindingsPage(CamelModel):
-    """Bounded findings. Display evidence already lives in the safe graph."""
+    """Bounded SDK findings with graph IDs and allowlisted setting evidence."""
 
     snapshot_revision: str
     offset: int

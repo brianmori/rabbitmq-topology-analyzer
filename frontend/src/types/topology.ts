@@ -193,11 +193,27 @@ export type TopologyNodeFindingKind =
   | "shovel_unconfirmed_endpoint"
   | "cross_vhost_shovel";
 
-export type TopologyFindingKind = "dangling_edge" | "redundant_topic_binding" | TopologyNodeFindingKind;
+export type TopologyFindingKind =
+  | "dangling_edge" | "redundant_topic_binding" | "shovel_safety" | TopologyNodeFindingKind;
+
+export type ShovelTransportKind = "local" | "network_amqp" | "network_amqps" | "mixed" | "unknown";
+
+export interface ShovelSafetyFinding {
+  kind: "shovel_safety";
+  nodeId: string;
+  acknowledgement: {
+    mode: "on-confirm" | "on-publish" | "no-ack" | "unknown";
+    source: "explicit" | "broker_default" | "invalid_value" | "unknown";
+    timing: "after_destination_confirm" | "after_destination_publish" | "automatic" | "unknown";
+  };
+  sourceTransport: { kind: ShovelTransportKind };
+  destinationTransport: { kind: ShovelTransportKind };
+}
 
 export type TopologyFinding =
   | { kind: "dangling_edge"; edgeId: string }
   | { kind: "redundant_topic_binding"; literalEdgeId: string; wildcardEdgeId: string }
+  | ShovelSafetyFinding
   | { kind: TopologyNodeFindingKind; nodeId: string };
 
 export interface TopologyFindingFilters {
