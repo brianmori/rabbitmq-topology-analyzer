@@ -972,6 +972,11 @@ def _queue_limits_row(
             else limits.stream_max_length_bytes,
             display,
         ),
+        stream_max_segment_size_bytes=(
+            _numeric_queue_setting(stream.stream_max_segment_size_bytes, display)
+            if stream is not None
+            else None
+        ),
         stream_retention_status=stream.status if stream is not None else None,
         quorum_delivery=_quorum_delivery(quorum, display) if quorum is not None else None,
     )

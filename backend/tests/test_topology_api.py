@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from multiprocessing.process import BaseProcess
 
+    from httpx import Response
+
     from jobs.scheduler import ComputeSlotLease
 
 
@@ -864,12 +866,11 @@ def queue_limits_capture_dir(tmp_path: Path) -> Path:
         if entry["analysisId"] in {"queue-limits", "queue-limits-definitions"}
     ]
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    definitions = json.loads((captures / "queue-limits.definitions.json").read_text())
-    definitions["rabbitmq_version"] = "4.4.2"
-    (tmp_path / "queue-limits.definitions.json").write_text(json.dumps(definitions))
-    for role in ("queues", "exchanges"):
-        name = f"queue-limits.{role}.json"
-        (tmp_path / name).write_bytes((captures / name).read_bytes())
+    for role in ("definitions", "queues", "exchanges"):
+        fixture = "queue-limits" if role == "exchanges" else "stream-segment-size"
+        (tmp_path / f"queue-limits.{role}.json").write_bytes(
+            (captures / f"{fixture}.{role}.json").read_bytes()
+        )
     return tmp_path
 
 
@@ -923,6 +924,7 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
             "overflow",
             "streamMaxAgeMs",
             "streamMaxLengthBytes",
+            "streamMaxSegmentSizeBytes",
             "streamRetentionStatus",
             "quorumDelivery",
         }
@@ -957,12 +959,14 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
         assert classic["queueExpiryMs"]["status"] == "unset"
         assert classic["overflow"]["evidence"][0]["source"] == "broker_default"
         assert classic["streamMaxAgeMs"]["status"] == "not_applicable"
+        assert classic["streamMaxSegmentSizeBytes"] is None
 
         quorum = rows["/ops", "events"]
         assert quorum["queueType"] == "quorum"
         assert quorum["queueExpiryMs"]["value"] == "30000"
         assert quorum["maxLengthBytes"]["value"] == "8192"
         assert quorum["overflow"]["value"] == "reject-publish"
+        assert quorum["streamMaxSegmentSizeBytes"] is None
         stream = rows["/payments", "events-archive"]
         assert stream["queueType"] == "stream"
         assert stream["quorumDelivery"] is None
@@ -971,7 +975,28 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
         assert stream["streamMaxAgeMs"]["value"] == "7200000"
         assert [item["value"] for item in stream["streamMaxAgeMs"]["evidence"]] == ["7200000", "2h"]
         assert stream["streamMaxLengthBytes"]["value"] == "9007199254740993"
-        assert rows["/ops", "unbounded"]["streamRetentionStatus"] == "missing"
+        segment = stream["streamMaxSegmentSizeBytes"]
+        assert segment == {
+            "status": "unknown",
+            "value": None,
+            "evidence": [
+                {
+                    "source": "queue_argument",
+                    "policyName": None,
+                    "value": "1048576",
+                    "valueOmitted": False,
+                }
+            ],
+            "uncertainties": ["stream_creation_configuration_not_captured"],
+        }
+        unbounded = rows["/ops", "unbounded"]
+        assert unbounded["streamRetentionStatus"] == "missing"
+        assert unbounded["streamMaxAgeMs"]["status"] == "unset"
+        assert unbounded["streamMaxLengthBytes"]["status"] == "unset"
+        assert unbounded["streamMaxSegmentSizeBytes"] == {
+            **segment,
+            "evidence": [{**segment["evidence"][0], "value": "4194304"}],
+        }
         opaque = rows["/ops", "opaque-retention"]
         assert opaque["streamRetentionStatus"] == "indeterminate"
         assert opaque["streamMaxAgeMs"] == {
@@ -1043,6 +1068,160 @@ def test_queue_limits_search_filters_before_paging(monkeypatch: pytest.MonkeyPat
 
 
 _QUEUE_LIMITS = "/api/topology/queue-limits"
+
+
+def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guards(
+    queue_limits_capture_dir: Path,
+) -> None:
+    definitions = json.loads(
+        (queue_limits_capture_dir / "queue-limits.definitions.json").read_text()
+    )
+    observations = json.loads((queue_limits_capture_dir / "queue-limits.queues.json").read_text())
+    key = "stream-max-segment-size-bytes"
+    opaque_hash = "synthetic-opaque-segment-hash"
+    opaque_argument = "amqp://fixture:private-segment-value@fixture.invalid"
+    definitions["users"] = [
+        {
+            "name": "captured-user",
+            "password_hash": opaque_hash,
+            "hashing_algorithm": "rabbit_password_hashing_sha256",
+            "tags": [],
+        }
+    ]
+    for row in (*definitions["queues"], *observations):
+        if row["name"] == "unbounded":
+            row["name"] = "events-archive"
+    opaque_declaration = next(
+        row for row in definitions["queues"] if row["name"] == "opaque-retention"
+    )
+    opaque_declaration["arguments"][f"x-{key}"] = opaque_argument
+    for vhost, policy, value in (
+        ("/payments", "segment-size", 9007199254740995),
+        ("/ops", f"segment-{opaque_hash}", 8388608),
+    ):
+        definitions["policies"].append(
+            {
+                "name": policy,
+                "vhost": vhost,
+                "pattern": "^events-archive$",
+                "apply-to": "streams",
+                "priority": 1,
+                "definition": {key: value},
+            }
+        )
+        observed = next(
+            row for row in observations if (row["vhost"], row["name"]) == (vhost, "events-archive")
+        )
+        observed["policy"] = policy
+        observed["effective_policy_definition"] = {key: value}
+
+    def upload(client: TestClient) -> Response:
+        return client.post(
+            "/api/definitions/upload",
+            data={"analysis_id": source["analysis_id"]},
+            files={
+                "definitions_file": ("definitions.json", json.dumps(definitions)),
+                "queues_file": ("queues.json", json.dumps(observations)),
+                "exchanges_file": (
+                    "exchanges.json",
+                    (queue_limits_capture_dir / "queue-limits.exchanges.json").read_bytes(),
+                ),
+            },
+            headers=owner,
+        )
+
+    owner = {"X-Session-Token": str(uuid4())}
+    source = {"source": "session", "analysis_id": "stream-segment-size"}
+    with TestClient(app) as client:
+        created = upload(client)
+        assert created.status_code == 201, created.text
+        query = {
+            **source,
+            "snapshot_revision": created.json()["analysis"]["snapshotRevision"],
+            "name": "EVENTS-ARCHIVE",
+            "limit": 1,
+        }
+        first = client.get(_QUEUE_LIMITS, params=query, headers=owner)
+        second = client.get(_QUEUE_LIMITS, params={**query, "offset": 1}, headers=owner)
+        assert first.status_code == second.status_code == 200
+        assert first.json()["total"] == second.json()["total"] == 2
+        (ops,), (payments,) = first.json()["items"], second.json()["items"]
+        assert (ops["vhost"], ops["streamRetentionStatus"]) == ("/ops", "missing")
+        assert (payments["vhost"], payments["streamRetentionStatus"]) == ("/payments", "configured")
+        assert ops["nodeId"] != payments["nodeId"]
+        for row, expected in (
+            (
+                ops,
+                [
+                    ("effective_policy", None, "8388608"),
+                    ("queue_argument", None, "4194304"),
+                    ("regular_policy", None, "8388608"),
+                ],
+            ),
+            (
+                payments,
+                [
+                    ("effective_policy", None, "9007199254740995"),
+                    ("queue_argument", None, "1048576"),
+                    ("regular_policy", "segment-size", "9007199254740995"),
+                ],
+            ),
+        ):
+            setting = row["streamMaxSegmentSizeBytes"]
+            assert setting == {
+                "status": "unknown",
+                "value": None,
+                "evidence": [
+                    {"source": origin, "policyName": name, "value": value, "valueOmitted": False}
+                    for origin, name, value in expected
+                ],
+                "uncertainties": ["stream_creation_configuration_not_captured"],
+            }
+        opaque = client.get(_QUEUE_LIMITS, params={**query, "name": "opaque"}, headers=owner)
+        assert opaque.status_code == 200, opaque.text
+        (row,) = opaque.json()["items"]
+        assert row["streamRetentionStatus"] == "indeterminate"
+        assert row["streamMaxSegmentSizeBytes"]["evidence"] == [
+            {"source": "queue_argument", "policyName": None, "value": None, "valueOmitted": True}
+        ]
+        assert opaque_hash not in first.text and opaque_argument not in opaque.text
+        foreign = client.get(_QUEUE_LIMITS, params=query, headers={"X-Session-Token": str(uuid4())})
+        assert foreign.status_code == 404
+
+        observed = next(
+            row
+            for row in observations
+            if row["name"] == "events-archive" and row["vhost"] == "/payments"
+        )
+        del observed["policy"], observed["effective_policy_definition"]
+        replaced = upload(client)
+        assert replaced.status_code == 200, replaced.text
+        stale = client.get(_QUEUE_LIMITS, params=query, headers=owner)
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+        partial = client.get(
+            _QUEUE_LIMITS,
+            params={
+                **query,
+                "vhost": "PAY",
+                "snapshot_revision": replaced.json()["analysis"]["snapshotRevision"],
+            },
+            headers=owner,
+        )
+        assert partial.status_code == 200, partial.text
+        (row,) = partial.json()["items"]
+        assert row["streamRetentionStatus"] == "configured"
+        assert row["streamMaxSegmentSizeBytes"] == {
+            "status": "unknown",
+            "value": None,
+            "evidence": [payments["streamMaxSegmentSizeBytes"]["evidence"][1]],
+            "uncertainties": [
+                "policy_selection_not_captured",
+                "stream_creation_configuration_not_captured",
+            ],
+        }
+
+
 _QUORUM_CAPTURE = (
     Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static/quorum-resilience"
 )
