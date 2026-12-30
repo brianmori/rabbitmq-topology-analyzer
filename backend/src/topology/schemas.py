@@ -16,6 +16,7 @@ from rabbitmq_management_sdk.topology import (  # noqa: TC002 - Pydantic enums.
     PolicyKind,
     PolicySelectionStatus,
     QueueDeclarationStatus,
+    QuorumConfigurationIssue,
     StreamRetentionStatus,
     TopicBindingCompatibilityStatus,
     VhostLimitStatus,
@@ -384,7 +385,7 @@ class TopicBindingFilter(StrEnum):
 
 
 DEFAULT_TOPIC_BINDING_TARGET = "4.4.2"
-_EXACT_RELEASE = (
+RABBITMQ_RELEASE_PATTERN = (
     r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"
 )
@@ -394,7 +395,9 @@ class DeclarationCompatibilityQuery(TopologySnapshotQuery):
     """Select one compatibility check and page on the exact capture."""
 
     rule: DeclarationCompatibilityRule = DeclarationCompatibilityRule.QUEUE_DECLARATION
-    target_version: str | None = Field(default=None, max_length=64, pattern=_EXACT_RELEASE)
+    target_version: str | None = Field(
+        default=None, max_length=64, pattern=RABBITMQ_RELEASE_PATTERN
+    )
     filter: TopicBindingFilter | None = None
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=20, ge=1, le=100)
@@ -503,6 +506,22 @@ class QueueLimitSetting[T: str](CamelModel):
     uncertainties: tuple[ConfigurationUncertainty, ...]
 
 
+class QuorumDeliverySettings(CamelModel):
+    """Captured quorum delivery settings and SDK configuration issues."""
+
+    broker_version: str | None
+    delivery_limit: QueueLimitSetting[str]
+    delivery_count_basis: QueueLimitSetting[str]
+    configured_retry_type: QueueLimitSetting[str]
+    delayed_retry_type: QueueLimitSetting[str]
+    delayed_retry_min: QueueLimitSetting[str]
+    delayed_retry_max: QueueLimitSetting[str]
+    dead_letter_strategy: QueueLimitSetting[str]
+    effective_dead_letter_strategy: QueueLimitSetting[str]
+    overflow: QueueLimitSetting[str]
+    issues: tuple[QuorumConfigurationIssue, ...]
+
+
 class QueueLimitsRow(CamelModel):
     """Allowlisted queue settings and stream age and byte retention."""
 
@@ -518,6 +537,7 @@ class QueueLimitsRow(CamelModel):
     stream_max_age_ms: QueueLimitSetting[str]
     stream_max_length_bytes: QueueLimitSetting[str]
     stream_retention_status: StreamRetentionStatus | None
+    quorum_delivery: QuorumDeliverySettings | None
 
 
 class QueueLimitsPage(CamelModel):

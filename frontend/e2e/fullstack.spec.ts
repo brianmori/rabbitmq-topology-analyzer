@@ -1803,11 +1803,13 @@ test("searches queue limits and shows the evidence available in each capture", a
   await panel.getByRole("button", { name: "Search queues" }).click();
   await expect(panel.getByRole("status")).toHaveText("Queues 1–1 of 1");
   const quorum = row("events", "/ops");
-  await quorum.locator("summary").click();
-  await expect(quorum.getByText("30000 ms", { exact: true })).toBeVisible();
-  await expect(quorum.getByText("8192 bytes", { exact: true })).toBeVisible();
-  await expect(quorum.getByText("reject-publish", { exact: true })).toBeVisible();
-  await expect(quorum.getByText("Unset", { exact: true }).first()).toBeVisible();
+  const limitsToggle = quorum.getByText("Limits and evidence for events · vhost /ops", { exact: true });
+  const limits = limitsToggle.locator("..");
+  await limitsToggle.click();
+  await expect(limits.getByText("30000 ms", { exact: true })).toBeVisible();
+  await expect(limits.getByText("8192 bytes", { exact: true })).toBeVisible();
+  await expect(limits.getByText("reject-publish", { exact: true })).toBeVisible();
+  await expect(limits.getByText("Unset", { exact: true }).first()).toBeVisible();
   await quorum.getByRole("button", { name: "Reveal events · vhost /ops", exact: true }).press("Enter");
   const inspector = page.getByRole("region", { name: "Resource details" });
   await expect(inspector.getByText("/ops", { exact: true })).toBeVisible();
@@ -1830,6 +1832,63 @@ test("searches queue limits and shows the evidence available in each capture", a
     expect(field.x).toBeGreaterThanOrEqual(0);
     expect(field.x + field.width).toBeLessThanOrEqual(390);
   }
+});
+
+test("reads quorum delivery evidence by keyboard and reveals the exact captured queue", async ({ page }) => {
+  const fixture = (role: string) => resolve(import.meta.dirname, `fixtures/static/quorum-resilience.${role}.json`);
+  const definitions = JSON.parse(await readFile(fixture("definitions"), "utf8"));
+  const observations = JSON.parse(await readFile(fixture("queues"), "utf8"));
+  definitions.queues[0].arguments["x-delayed-retry-type"] = "all";
+  observations[0].arguments["x-delayed-retry-type"] = "all";
+  const jsonFile = (name: string, value: unknown) =>
+    ({ name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(value)) });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Manage captures", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
+  await dialog.getByLabel("Analysis ID").fill("quorum-delivery");
+  await dialog.getByLabel("Definitions export").setInputFiles(jsonFile("definitions.json", definitions));
+  await dialog.getByLabel("Queue observations").setInputFiles(jsonFile("queues.json", observations));
+  await dialog.getByLabel("Exchange observations").setInputFiles(fixture("exchanges"));
+  await dialog.getByRole("button", { name: "Upload capture" }).press("Enter");
+  await expect(dialog.getByText("Uploaded quorum-delivery.", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  await layoutReady(page);
+  const scope = page.getByRole("group", { name: "Vhost scope" });
+  const paymentsVhost = scope.getByRole("checkbox", { name: "/payments", exact: true });
+  await paymentsVhost.uncheck();
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const transform = await viewport.evaluate((element) => element.style.transform);
+
+  await openResultsTab(page, "Queue limits and stream retention");
+  const panel = page.getByRole("tabpanel", { name: "Queue limits and stream retention" });
+  const rows = panel.getByRole("list", { name: "Captured queue limits" }).locator(":scope > li");
+  const findRow = (queue: string, vhost: string) =>
+    rows.filter({ has: page.getByText(`Limits and evidence for ${queue} · vhost ${vhost}`, { exact: true }) });
+  const payments = findRow("orders", "/payments");
+  const ops = findRow("orders", "/ops");
+  const paymentsDelivery = payments.getByLabel("Quorum delivery for orders · vhost /payments", { exact: true });
+  const opsDelivery = ops.getByLabel("Quorum delivery for orders · vhost /ops", { exact: true });
+  const value = (row: Locator, field: string) =>
+    row.getByText(field, { exact: true }).locator("..").locator("dd > strong");
+  await expect(findRow("classic-orders", "/ops").getByText("Quorum delivery", { exact: true })).toHaveCount(0);
+  await paymentsDelivery.press("Enter");
+  await expect(paymentsDelivery).toBeFocused();
+  await expect(value(payments, "Delivery limit")).toHaveText("20");
+  await expect(value(payments, "Delivery count basis")).toHaveText("failed");
+  await expect(value(payments, "Configured retry type")).toHaveText("all");
+  await expect(value(payments, "Effective retry type")).toHaveText("Disabled");
+  await expect(payments.getByText("retry_disabled_without_minimum", { exact: true })).toBeVisible();
+  await opsDelivery.press("Enter");
+  await expect(value(ops, "Configured retry type")).toHaveText("Disabled");
+  await expect(ops.getByText("retry_disabled_without_minimum", { exact: true })).toHaveCount(0);
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
+
+  await payments.getByRole("button", { name: "Reveal orders · vhost /payments", exact: true }).press("Enter");
+  const details = page.getByRole("region", { name: "Resource details" });
+  await expect(details.getByText("orders", { exact: true })).toBeVisible();
+  await expect(details.getByText("/payments", { exact: true })).toBeVisible();
+  await expect(paymentsVhost).toBeChecked();
 });
 
 test("inspects policy declarations and broker selections independently", async ({ page }) => {

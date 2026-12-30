@@ -7,6 +7,8 @@ import type {
   QueueLimitsPage,
   QueueLimitsRow,
   QueueLimitStatus,
+  QuorumDeliveryIssue,
+  QuorumDeliverySettings,
   StreamRetentionStatus,
   TopologyResponse,
 } from "../types/topology";
@@ -26,14 +28,63 @@ const RETENTION_LABELS: Record<StreamRetentionStatus, string> = {
   indeterminate: "Stream retention unknown",
 };
 
-function QueueSetting({ label, setting, unit = "" }: { label: string; setting: QueueLimitSetting; unit?: string }) {
+const QUORUM_ISSUE_LABELS: Record<QuorumDeliveryIssue, string> = {
+  retry_disabled_without_minimum: "Delayed retry is disabled without a positive minimum.",
+  at_least_once_fallback: "At-least-once dead lettering falls back under the captured settings.",
+  finite_delivery_limit_without_dlx: "The capture establishes a finite delivery limit and no dead-letter exchange.",
+};
+
+function QueueSetting({
+  label, setting, unit = "", valueLabel, showUncertaintyCodes = false,
+}: {
+  label: string; setting: QueueLimitSetting; unit?: string;
+  valueLabel?: string; showUncertaintyCodes?: boolean;
+}) {
   return <div>
     <dt>{label}</dt>
     <dd>
-      <strong>{setting.value === null ? STATUS_LABELS[setting.status] : `${setting.value}${unit}`}</strong>
-      <QueueSettingEvidence label={label} setting={setting} />
+      <strong>{valueLabel ?? (setting.value === null ? STATUS_LABELS[setting.status] : `${setting.value}${unit}`)}</strong>
+      <QueueSettingEvidence label={label} setting={setting} showUncertaintyCodes={showUncertaintyCodes} />
     </dd>
   </div>;
+}
+
+function QuorumDelivery({ settings, queueLabel }: {
+  settings: QuorumDeliverySettings;
+  queueLabel: string;
+}) {
+  const rows = [
+    { label: "Delivery limit", setting: settings.deliveryLimit,
+      unlimited: settings.deliveryLimit.value?.startsWith("-") },
+    { label: "Delivery count basis", setting: settings.deliveryCountBasis },
+    { label: "Configured retry type", setting: settings.configuredRetryType },
+    { label: "Effective retry type", setting: settings.delayedRetryType },
+    { label: "Minimum retry delay", setting: settings.delayedRetryMin, unit: " ms" },
+    { label: "Maximum retry delay", setting: settings.delayedRetryMax, unit: " ms" },
+    { label: "Requested dead-letter strategy", setting: settings.deadLetterStrategy },
+    { label: "Effective dead-letter strategy", setting: settings.effectiveDeadLetterStrategy },
+    { label: "Overflow used for dead-letter strategy", setting: settings.overflow },
+  ];
+  return <details>
+    <summary aria-label={`Quorum delivery for ${queueLabel}`}>Quorum delivery</summary>
+    <p className="field-hint">
+      Captured configuration. The fate of a particular message and whether a cycle terminates depend on runtime behavior.
+    </p>
+    <dl className="details-list queue-limits-settings">
+      {settings.brokerVersion !== null && <div><dt>Captured RabbitMQ version</dt><dd>{settings.brokerVersion}</dd></div>}
+      {rows.map(({ label, setting, unit, unlimited }) => {
+        let valueLabel: string | undefined;
+        if (unlimited) valueLabel = `Unlimited (${setting.value})`;
+        else if (setting.value === "disabled") valueLabel = "Disabled";
+        else if (setting.status === "known" && setting.value === null) valueLabel = "Value withheld";
+        return <QueueSetting key={label} label={label} setting={setting} unit={unit}
+          valueLabel={valueLabel} showUncertaintyCodes />;
+      })}
+    </dl>
+    {settings.issues.length > 0 && <ul aria-label="Quorum delivery issues" className="queue-limit-evidence">
+      {settings.issues.map((issue) => <li key={issue}>{QUORUM_ISSUE_LABELS[issue]} <code>{issue}</code></li>)}
+    </ul>}
+  </details>;
 }
 
 function QueueSettings({ row }: { row: QueueLimitsRow }) {
@@ -148,14 +199,18 @@ export function QueueLimitsPanel({
         <p role="status">{page.total === 0 ? "No captured queues match this search."
           : `Queues ${page.offset + 1}–${page.offset + page.items.length} of ${page.total}`}</p>
         {page.items.length > 0 && <ul className="routing-coverage-list" aria-label="Captured queue limits">
-          {page.items.map((row) => <li key={row.nodeId}>
-            <div className="routing-coverage-row">
-              <ResourceNavigation label={`${row.name} · vhost ${row.vhost || "(empty)"}`}
-                visibility={resourceVisibility(row.nodeId)} onNavigate={() => onNavigateResource(row.nodeId)} />
-              <strong>{row.queueType}{row.streamRetentionStatus && ` · ${RETENTION_LABELS[row.streamRetentionStatus]}`}</strong>
-            </div>
-            <QueueSettings row={row} />
-          </li>)}
+          {page.items.map((row) => {
+            const queueLabel = `${row.name} · vhost ${row.vhost || "(empty)"}`;
+            return <li key={row.nodeId}>
+              <div className="routing-coverage-row">
+                <ResourceNavigation label={queueLabel}
+                  visibility={resourceVisibility(row.nodeId)} onNavigate={() => onNavigateResource(row.nodeId)} />
+                <strong>{row.queueType}{row.streamRetentionStatus && ` · ${RETENTION_LABELS[row.streamRetentionStatus]}`}</strong>
+              </div>
+              <QueueSettings row={row} />
+              {row.quorumDelivery && <QuorumDelivery settings={row.quorumDelivery} queueLabel={queueLabel} />}
+            </li>;
+          })}
         </ul>}
       </>}
       {page && page.total > page.limit && <div className="trace-membership__pages" role="group" aria-label="Queue limits pages">

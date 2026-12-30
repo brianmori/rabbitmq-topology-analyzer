@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -23,6 +24,8 @@ from core.state import (
 )
 from jobs.runtime import get_job_scheduler
 from main import app
+from topology.schemas import QueueLimitsQuery
+from topology.sdk_bridge import serialize_queue_limits
 from topology.wire_ids import TopologyWireIds, decode_node_wire_id, node_wire_id
 
 if TYPE_CHECKING:
@@ -777,8 +780,10 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
             "streamMaxAgeMs",
             "streamMaxLengthBytes",
             "streamRetentionStatus",
+            "quorumDelivery",
         }
         assert classic["queueType"] == "classic"
+        assert classic["quorumDelivery"] is None
         assert classic["messageTtlMs"] == {
             "status": "known",
             "value": "1000",
@@ -816,6 +821,7 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
         assert quorum["overflow"]["value"] == "reject-publish"
         stream = rows["/payments", "events-archive"]
         assert stream["queueType"] == "stream"
+        assert stream["quorumDelivery"] is None
         assert stream["streamRetentionStatus"] == "configured"
         assert stream["messageTtlMs"]["status"] == "not_applicable"
         assert stream["streamMaxAgeMs"]["value"] == "7200000"
@@ -890,6 +896,350 @@ def test_queue_limits_search_filters_before_paging(monkeypatch: pytest.MonkeyPat
         ]
         assert second["total"] == 2
         assert client.get(path, params={**search, "limit": 101}).status_code == 422
+
+
+_QUEUE_LIMITS = "/api/topology/queue-limits"
+_QUORUM_CAPTURE = (
+    Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static/quorum-resilience"
+)
+
+
+@pytest.fixture
+def quorum_delivery_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    files = {role: tmp_path / f"{role}.json" for role in ("definitions", "queues", "exchanges")}
+    for role, destination in files.items():
+        destination.write_bytes(_QUORUM_CAPTURE.with_suffix(f".{role}.json").read_bytes())
+    manifest = {
+        "schemaVersion": 1,
+        "analyses": [
+            {
+                "analysisId": "quorum-delivery",
+                "label": "Quorum delivery",
+                "clusters": [{f"{role}Path": path.name for role, path in files.items()}],
+            }
+        ],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(tmp_path))
+    return files
+
+
+def _static_quorum_delivery(client: TestClient) -> dict[str, dict[str, object]]:
+    source = {"source": "static", "analysis_id": "quorum-delivery"}
+    graph = client.get("/api/topology", params=source).json()
+    response = client.get(
+        _QUEUE_LIMITS, params={**source, "snapshot_revision": graph["snapshotRevision"]}
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    rows = response.json()["items"]
+    assert [(row["vhost"], row["name"]) for row in rows] == [
+        ("/ops", "classic-orders"),
+        ("/ops", "orders"),
+        ("/payments", "orders"),
+    ]
+    assert rows[0]["quorumDelivery"] is None
+    assert rows[1]["nodeId"] != rows[2]["nodeId"]
+    return {row["vhost"]: row["quorumDelivery"] for row in rows[1:]}
+
+
+def test_queue_limits_calls_quorum_delivery_once_on_the_full_topology() -> None:
+    auditor = ClusterAuditor.from_files(
+        _QUORUM_CAPTURE.with_suffix(".definitions.json"),
+        queues_path=_QUORUM_CAPTURE.with_suffix(".queues.json"),
+        exchanges_path=_QUORUM_CAPTURE.with_suffix(".exchanges.json"),
+    )
+    topology = auditor.topology
+    quorum_ids = [
+        node_wire_id(row.queue) for row in auditor.queue_limits() if row.queue_type == "quorum"
+    ]
+    query = QueueLimitsQuery(
+        source=AnalysisSource.STATIC,
+        analysis_id="quorum-resilience",
+        snapshot_revision=f"sha256:{'a' * 64}",
+        name="ORDERS",
+        limit=1,
+    )
+
+    with patch.object(
+        ClusterAuditor,
+        "quorum_delivery_configuration",
+        autospec=True,
+        side_effect=ClusterAuditor.quorum_delivery_configuration,
+    ) as delivery:
+        classic_page = serialize_queue_limits(topology, query, frozenset())
+        delivery.assert_not_called()
+        assert classic_page.total == 3
+        assert len(classic_page.items) == 1 and classic_page.items[0].quorum_delivery is None
+
+        quorum_page = serialize_queue_limits(
+            topology, query.model_copy(update={"offset": 1, "limit": 2}), frozenset()
+        )
+        delivery.assert_called_once()
+        assert delivery.call_args.args[0].topology is topology
+        assert quorum_page.total == 3
+        assert [row.node_id for row in quorum_page.items] == quorum_ids
+        assert all(row.quorum_delivery is not None for row in quorum_page.items)
+
+
+@pytest.mark.parametrize(
+    ("version", "basis", "retry_status"),
+    [
+        ("4.2.9", "acquired", "not_applicable"),
+        ("4.3.9", "failed", "known"),
+        ("4.4.2", "failed", "known"),
+        (None, None, "unknown"),
+    ],
+)
+def test_quorum_delivery_defaults_follow_captured_broker_version(
+    quorum_delivery_files: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    version: str | None,
+    basis: str | None,
+    retry_status: str,
+) -> None:
+    path = quorum_delivery_files["definitions"]
+    definitions = json.loads(path.read_text())
+    if version is None:
+        del definitions["rabbitmq_version"]
+    else:
+        definitions["rabbitmq_version"] = version
+    path.write_text(json.dumps(definitions))
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("delivery-viewer", frozenset({AppRole.VIEWER}), AuthMode.NONE),
+    )
+    with TestClient(app) as client:
+        rows = _static_quorum_delivery(client)
+    for row in rows.values():
+        assert row["brokerVersion"] == version
+        assert row["deliveryLimit"]["value"] == ("20" if version else None)
+        assert row["deliveryCountBasis"]["value"] == basis
+        assert row["configuredRetryType"]["status"] == retry_status
+        assert row["delayedRetryType"]["value"] == ("disabled" if retry_status == "known" else None)
+        assert row["delayedRetryMin"]["status"] == (
+            "unknown" if version is None else "not_applicable"
+        )
+        if version:
+            assert row["deliveryLimit"]["evidence"][0]["source"] == "broker_default"
+            assert row["deliveryCountBasis"]["evidence"][0]["value"] == basis
+            assert row["issues"] == ["finite_delivery_limit_without_dlx"]
+        else:
+            assert row["deliveryLimit"]["uncertainties"] == ["broker_version_not_captured"]
+            assert row["delayedRetryType"]["uncertainties"] == ["broker_version_not_captured"]
+
+
+@pytest.mark.parametrize(
+    ("captured_version", "display_version"),
+    [("amqp:opaque", None), ("4.5.0-rc.1+build", "4.5.0-rc.1+build")],
+)
+def test_quorum_delivery_displays_only_release_shaped_broker_versions(
+    quorum_delivery_files: dict[str, Path], captured_version: str, display_version: str | None
+) -> None:
+    path = quorum_delivery_files["definitions"]
+    definitions = json.loads(path.read_text())
+    definitions["rabbitmq_version"] = captured_version
+    path.write_text(json.dumps(definitions))
+
+    with TestClient(app) as client:
+        rows = _static_quorum_delivery(client)
+
+    for row in rows.values():
+        assert row["brokerVersion"] == display_version
+        assert row["deliveryLimit"]["uncertainties"] == ["unsupported_broker_version"]
+
+
+@pytest.mark.parametrize("withheld", [False, True])
+def test_quorum_delivery_preserves_policy_selection_gaps_and_safe_evidence(
+    quorum_delivery_files: dict[str, Path], withheld: bool
+) -> None:
+    opaque_hash = "synthetic-opaque-delivery-hash"
+    name = f"delivery-{opaque_hash}" if withheld else "delivery-policy"
+    definitions = json.loads(quorum_delivery_files["definitions"].read_text())
+    observations = json.loads(quorum_delivery_files["queues"].read_text())
+    definitions["users"] = [
+        {
+            "name": "captured-user",
+            "password_hash": opaque_hash,
+            "hashing_algorithm": "rabbit_password_hashing_sha256",
+            "tags": [],
+        }
+    ]
+    definitions["policies"] = [
+        {
+            "vhost": vhost,
+            "name": name,
+            "pattern": "^orders$",
+            "apply-to": "quorum_queues",
+            "priority": 1,
+            "definition": {"delivery-limit": 7},
+        }
+        for vhost in ("/payments", "/ops")
+    ]
+    observations[0]["policy"] = name
+    del observations[1]["policy"]
+    quorum_delivery_files["definitions"].write_text(json.dumps(definitions))
+    quorum_delivery_files["queues"].write_text(json.dumps(observations))
+    with TestClient(app) as client:
+        rows = _static_quorum_delivery(client)
+    assert opaque_hash not in json.dumps(rows)
+    assert rows["/payments"]["deliveryLimit"]["value"] == "7"
+    assert rows["/payments"]["deliveryLimit"]["evidence"] == [
+        {
+            "source": "regular_policy",
+            "policyName": None if withheld else name,
+            "value": "7",
+            "valueOmitted": False,
+        }
+    ]
+    assert rows["/ops"]["deliveryLimit"]["status"] == "unknown"
+    assert rows["/ops"]["deliveryLimit"]["uncertainties"] == ["policy_selection_not_captured"]
+    assert rows["/ops"]["deliveryCountBasis"]["value"] == "failed"
+
+
+def test_owned_quorum_delivery_pages_distinguish_configured_retry_and_fallback(
+    quorum_delivery_files: dict[str, Path],
+) -> None:
+    definitions = json.loads(quorum_delivery_files["definitions"].read_text())
+    observations = json.loads(quorum_delivery_files["queues"].read_text())
+    payments = {
+        "x-delayed-retry-type": "all",
+        "x-delivery-limit": -1,
+        "x-dead-letter-strategy": "at-least-once",
+        "x-dead-letter-exchange": "unrouted-dlx",
+        "x-overflow": "reject-publish-dlx",
+    }
+    ops = {
+        "x-delayed-retry-type": "returned",
+        "x-delayed-retry-min": 25,
+        "x-delayed-retry-max": 9007199254740993,
+    }
+    for index, arguments in enumerate((payments, ops)):
+        definitions["queues"][index]["arguments"].update(arguments)
+        observations[index]["arguments"].update(arguments)
+    quorum_delivery_files["definitions"].write_text(json.dumps(definitions))
+    quorum_delivery_files["queues"].write_text(json.dumps(observations))
+    files = {
+        f"{role}_file": (path.name, path.read_bytes(), "application/json")
+        for role, path in quorum_delivery_files.items()
+    }
+    owner = {"X-Session-Token": str(uuid4())}
+    source = {"source": "session", "analysis_id": "owned-delivery"}
+    with TestClient(app) as client:
+        upload = client.post(
+            "/api/definitions/upload",
+            data={"analysis_id": source["analysis_id"]},
+            files=files,
+            headers=owner,
+        )
+        assert upload.status_code == 201, upload.text
+        revision = upload.json()["analysis"]["snapshotRevision"]
+        query = {**source, "snapshot_revision": revision, "name": "ORDERS", "limit": 1}
+        response = client.get(_QUEUE_LIMITS, params={**query, "vhost": "PAY"}, headers=owner)
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == 1
+        payment_row = response.json()["items"][0]
+        assert payment_row["vhost"] == "/payments"
+        delivery = payment_row["quorumDelivery"]
+        assert delivery["deliveryLimit"]["value"] == "-1"
+        assert delivery["configuredRetryType"]["value"] == "all"
+        assert delivery["delayedRetryType"]["value"] == "disabled"
+        assert delivery["delayedRetryMin"]["status"] == "not_applicable"
+        assert delivery["deadLetterStrategy"]["value"] == "at-least-once"
+        assert delivery["effectiveDeadLetterStrategy"]["value"] == "at-most-once"
+        assert delivery["overflow"]["value"] == "drop-head"
+        assert [e["value"] for e in delivery["effectiveDeadLetterStrategy"]["evidence"]] == [
+            "at-most-once",
+            "drop-head",
+            "at-least-once",
+            "reject-publish-dlx",
+        ]
+        assert delivery["issues"] == ["at_least_once_fallback", "retry_disabled_without_minimum"]
+        assert all(text not in response.text for text in ("unrouted-dlx", "fixture-private"))
+        row = client.get(
+            _QUEUE_LIMITS, params={**query, "vhost": "OPS", "offset": 1}, headers=owner
+        )
+        assert row.status_code == 200 and row.json()["total"] == 2
+        ops_delivery = row.json()["items"][0]["quorumDelivery"]
+        assert ops_delivery["delayedRetryType"]["value"] == "returned"
+        assert ops_delivery["delayedRetryMin"]["value"] == "25"
+        assert ops_delivery["delayedRetryMax"]["value"] == "9007199254740993"
+
+        assert (
+            client.get(
+                _QUEUE_LIMITS, params=query, headers={"X-Session-Token": str(uuid4())}
+            ).status_code
+            == 404
+        )
+        replacement = client.post(
+            "/api/definitions/upload",
+            data={"analysis_id": source["analysis_id"], "upload_intent": "replace"},
+            files={
+                f"{role}_file": (
+                    f"{role}.json",
+                    _QUORUM_CAPTURE.with_suffix(f".{role}.json").read_bytes(),
+                    "application/json",
+                )
+                for role in quorum_delivery_files
+            },
+            headers=owner,
+        )
+        assert replacement.status_code == 200, replacement.text
+        replacement_revision = replacement.json()["analysis"]["snapshotRevision"]
+        assert replacement_revision != revision
+        stale = client.get(_QUEUE_LIMITS, params=query, headers=owner)
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+        assert "quorumDelivery" not in stale.text
+        updated = client.get(
+            _QUEUE_LIMITS,
+            params={**query, "snapshot_revision": replacement_revision, "vhost": "PAY"},
+            headers=owner,
+        )
+        assert updated.status_code == 200
+        assert updated.json()["items"][0]["quorumDelivery"]["deliveryLimit"]["value"] == "20"
+
+
+def test_dead_letter_strategy_evidence_withholds_exchange_names_matching_setting_tokens(
+    quorum_delivery_files: dict[str, Path],
+) -> None:
+    definitions = json.loads(quorum_delivery_files["definitions"].read_text())
+    observations = json.loads(quorum_delivery_files["queues"].read_text())
+    definitions["policies"] = [
+        {
+            "vhost": "/payments",
+            "name": "delivery-policy",
+            "pattern": "^orders$",
+            "apply-to": "quorum_queues",
+            "priority": 1,
+            "definition": {"dead-letter-exchange": "at-least-once"},
+        }
+    ]
+    observations[0]["policy"] = "delivery-policy"
+    observations[0]["effective_policy_definition"] = {"dead-letter-exchange": "at-most-once"}
+    quorum_delivery_files["definitions"].write_text(json.dumps(definitions))
+    quorum_delivery_files["queues"].write_text(json.dumps(observations))
+    with TestClient(app) as client:
+        rows = _static_quorum_delivery(client)
+    strategy = rows["/payments"]["effectiveDeadLetterStrategy"]
+    assert strategy["status"] == "unknown"
+    assert strategy["uncertainties"] == ["conflicting_evidence"]
+    assert strategy["evidence"] == [
+        {
+            "source": "broker_default",
+            "policyName": None,
+            "value": "at-most-once",
+            "valueOmitted": False,
+        },
+        {"source": "effective_policy", "policyName": None, "value": None, "valueOmitted": True},
+        {
+            "source": "regular_policy",
+            "policyName": "delivery-policy",
+            "value": None,
+            "valueOmitted": True,
+        },
+    ]
 
 
 def test_policy_inventory_preserves_sdk_identity_and_confirmed_resources(

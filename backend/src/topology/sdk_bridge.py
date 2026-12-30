@@ -1,5 +1,6 @@
 """Adapt public SDK topology values to explicit safe graph DTOs."""
 
+import re
 from itertools import groupby, islice
 from operator import itemgetter
 from typing import TYPE_CHECKING
@@ -36,6 +37,7 @@ from topology.publication_schemas import PublicationResponse
 from topology.queue_settings import serialize_queue_setting
 from topology.schemas import (
     DEFAULT_TOPIC_BINDING_TARGET,
+    RABBITMQ_RELEASE_PATTERN,
     BindingDurabilityRow,
     CatchAllPolicyRow,
     ConfiguredVhostCap,
@@ -71,6 +73,7 @@ from topology.schemas import (
     QueueLimitsRow,
     QueueNodeData,
     QueueOverflowMode,
+    QuorumDeliverySettings,
     RedundantTopicBindingFinding,
     SafeShovelEndpoint,
     ShovelEndpointResourceKind,
@@ -120,12 +123,13 @@ if TYPE_CHECKING:
         PolicyShadowing,
         PrincipalPermissionExposure,
         QueueLimits,
+        QuorumQueueConfiguration,
         StreamRetention,
         VhostLimit,
         VhostTopicPermission,
     )
 
-    from core.capture_text import CaptureHashFingerprints
+    from core.capture_text import CaptureDisplay, CaptureHashFingerprints
     from core.state import AnalysisSnapshot
     from topology.schemas import (
         DeclarationCompatibilityQuery,
@@ -870,11 +874,47 @@ def _topic_binding_compatibility(
     )
 
 
-def _numeric_queue_setting(setting: ConfigurationValue[int]) -> QueueLimitSetting[str]:
-    return serialize_queue_setting(setting, None if setting.value is None else str(setting.value))
+def _numeric_queue_setting(
+    setting: ConfigurationValue[int], display: CaptureDisplay
+) -> QueueLimitSetting[str]:
+    value = None if setting.value is None else str(setting.value)
+    return serialize_queue_setting(setting, value, display_text=display)
 
 
-def _queue_limits_row(item: QueueLimits, stream: StreamRetention | None) -> QueueLimitsRow:
+def _quorum_delivery(
+    item: QuorumQueueConfiguration, display: CaptureDisplay
+) -> QuorumDeliverySettings:
+    settings = item.configuration
+    broker_version = display(settings.broker_version)
+    if broker_version is not None and not re.fullmatch(RABBITMQ_RELEASE_PATTERN, broker_version):
+        broker_version = None
+
+    def text_setting(setting: ConfigurationValue[str]) -> QueueLimitSetting[str]:
+        return serialize_queue_setting(
+            setting, display(setting.value), quorum_delivery=True, display_text=display
+        )
+
+    return QuorumDeliverySettings(
+        broker_version=broker_version,
+        delivery_limit=_numeric_queue_setting(settings.delivery_limit, display),
+        delivery_count_basis=text_setting(settings.delivery_count_basis),
+        configured_retry_type=text_setting(settings.configured_retry_type),
+        delayed_retry_type=text_setting(settings.delayed_retry_type),
+        delayed_retry_min=_numeric_queue_setting(settings.delayed_retry_min, display),
+        delayed_retry_max=_numeric_queue_setting(settings.delayed_retry_max, display),
+        dead_letter_strategy=text_setting(settings.dead_letter_strategy),
+        effective_dead_letter_strategy=text_setting(settings.effective_dead_letter_strategy),
+        overflow=text_setting(settings.overflow),
+        issues=item.issues,
+    )
+
+
+def _queue_limits_row(
+    item: QueueLimits,
+    stream: StreamRetention | None,
+    quorum: QuorumQueueConfiguration | None,
+    display: CaptureDisplay,
+) -> QueueLimitsRow:
     limits = item.configuration
     overflow = limits.overflow.value
     return QueueLimitsRow(
@@ -882,28 +922,38 @@ def _queue_limits_row(item: QueueLimits, stream: StreamRetention | None) -> Queu
         name=item.queue.name,
         vhost=item.queue.vhost,
         queue_type=item.queue_type,
-        message_ttl_ms=_numeric_queue_setting(limits.message_ttl_ms),
-        queue_expiry_ms=_numeric_queue_setting(limits.queue_expiry_ms),
-        max_length=_numeric_queue_setting(limits.max_length),
-        max_length_bytes=_numeric_queue_setting(limits.max_length_bytes),
+        message_ttl_ms=_numeric_queue_setting(limits.message_ttl_ms, display),
+        queue_expiry_ms=_numeric_queue_setting(limits.queue_expiry_ms, display),
+        max_length=_numeric_queue_setting(limits.max_length, display),
+        max_length_bytes=_numeric_queue_setting(limits.max_length_bytes, display),
         overflow=serialize_queue_setting(
             limits.overflow,
             QueueOverflowMode(overflow)
             if overflow is not None and overflow in QueueOverflowMode
             else None,
+            display_text=display,
         ),
         stream_max_age_ms=_numeric_queue_setting(
-            stream.stream_max_age_ms if stream is not None else limits.stream_max_age_ms
+            stream.stream_max_age_ms if stream is not None else limits.stream_max_age_ms,
+            display,
         ),
         stream_max_length_bytes=_numeric_queue_setting(
-            stream.stream_max_length_bytes if stream is not None else limits.stream_max_length_bytes
+            stream.stream_max_length_bytes
+            if stream is not None
+            else limits.stream_max_length_bytes,
+            display,
         ),
         stream_retention_status=stream.status if stream is not None else None,
+        quorum_delivery=_quorum_delivery(quorum, display) if quorum is not None else None,
     )
 
 
-def serialize_queue_limits(topology: ClusterTopology, query: QueueLimitsQuery) -> QueueLimitsPage:
-    """Page SDK limits and join stream retention by the canonical queue identity."""
+def serialize_queue_limits(
+    topology: ClusterTopology,
+    query: QueueLimitsQuery,
+    capture_hash_fingerprints: CaptureHashFingerprints,
+) -> QueueLimitsPage:
+    """Page SDK limits and join the configuration reports by full queue identity."""
     auditor = ClusterAuditor.from_topology(topology)
     limits = auditor.queue_limits()
     streams = {item.queue: item for item in auditor.stream_retention()}
@@ -914,14 +964,21 @@ def serialize_queue_limits(topology: ClusterTopology, query: QueueLimitsQuery) -
         for item in limits
         if name in item.queue.name.casefold() and vhost in item.queue.vhost.casefold()
     ]
+    page = matches[query.offset : query.offset + query.limit]
+    quorum = (
+        {item.queue: item for item in auditor.quorum_delivery_configuration()}
+        if any(item.queue_type == "quorum" for item in page)
+        else {}
+    )
+    display = capture_display_policy(fingerprints=capture_hash_fingerprints)
     return QueueLimitsPage(
         snapshot_revision=query.snapshot_revision,
         offset=query.offset,
         limit=query.limit,
         total=len(matches),
         items=tuple(
-            _queue_limits_row(item, streams.get(item.queue))
-            for item in matches[query.offset : query.offset + query.limit]
+            _queue_limits_row(item, streams.get(item.queue), quorum.get(item.queue), display)
+            for item in page
         ),
     )
 
