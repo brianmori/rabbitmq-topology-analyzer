@@ -1826,11 +1826,18 @@ test("searches queue limits and shows the evidence available in each capture", a
   await expect(stream.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const [narrowHost, narrowName] = await Promise.all([vhost.boundingBox(), name.boundingBox()]);
-  expect(narrowName!.y).toBeGreaterThanOrEqual(narrowHost!.y + narrowHost!.height);
-  for (const field of [narrowHost!, narrowName!]) {
-    expect(field.x).toBeGreaterThanOrEqual(0);
-    expect(field.x + field.width).toBeLessThanOrEqual(390);
+  const searchFields = vhost.or(name);
+  await expect(searchFields.first()).toHaveAccessibleName("Virtual Host");
+  // Compare both fields at the same scroll position after resizing.
+  const [narrowHost, narrowName] = await searchFields.evaluateAll((fields) =>
+    fields.map((field) => {
+      const { top, bottom, left, right } = field.getBoundingClientRect();
+      return { top, bottom, left, right };
+    }));
+  expect(narrowName.top).toBeGreaterThanOrEqual(narrowHost.bottom);
+  for (const field of [narrowHost, narrowName]) {
+    expect(field.left).toBeGreaterThanOrEqual(0);
+    expect(field.right).toBeLessThanOrEqual(390);
   }
 });
 
