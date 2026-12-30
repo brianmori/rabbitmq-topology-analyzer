@@ -12,7 +12,7 @@ export const gapLabels: Record<ComparisonGap, string> = {
   bindings_not_captured: "The definitions export is missing the bindings section.",
   binding_arguments_unavailable: "Some bindings have unavailable arguments, which limits which changes can be confirmed.",
   ambiguous_declaration: "The export gives conflicting declarations for the same identity.",
-  observations_not_captured: "The queue and exchange observation files were omitted. Add both files to compare observed policy selections.",
+  observations_not_captured: "The queue and exchange observation files were omitted. Add both files to compare observed evidence.",
   observation_scope_incomplete: "The observation files cover only part of this capture.",
   users_not_captured: "The definitions export is missing the users section.",
   user_not_declared: "The supplied users section has no declaration for this principal.",

@@ -79,6 +79,303 @@ def _headers() -> dict[str, str]:
     return {"X-Session-Token": str(uuid4())}
 
 
+_STREAM_GROUPS = (
+    "stream_evidence_changed",
+    "stream_evidence_conflicts",
+    "stream_evidence_unavailable",
+)
+_STREAM_OFFSET = "x-stream-initial-offset"
+
+
+def _stream_capture() -> tuple[dict, list[dict]]:
+    definitions = _definitions("stream-initial-offset")
+    definitions["queues"] = [
+        row
+        for row in definitions["queues"]
+        if row["name"] == "events-archive" and row["vhost"] == "/payments"
+    ]
+    observations = json.loads((_FIXTURES / "stream-initial-offset.queues.json").read_bytes())
+    return definitions, [
+        row
+        for row in observations
+        if row["name"] == "events-archive" and row["vhost"] == "/payments"
+    ]
+
+
+def _stream_files(
+    before: dict, after: dict, observed_before: list[dict] | None, observed_after: list[dict] | None
+) -> dict:
+    files = _files(before, after)
+    exchanges = (_FIXTURES / "queue-limits.exchanges.json").read_bytes()
+    for side, observations in (("before", observed_before), ("after", observed_after)):
+        if observations is not None:
+            files[f"{side}_queues_file"] = _part(observations)
+            files[f"{side}_exchanges_file"] = ("exchanges.json", exchanges, "application/json")
+    return files
+
+
+@pytest.mark.parametrize(
+    ("observed_before", "observed_after", "counts", "after_status"),
+    [
+        (0, 42, (1, 1, 0), "known"),
+        (42, 42, (0, 1, 0), "known"),
+        (0, None, (1, 1, 1), "unknown"),
+        (0, "omitted", (1, 0, 0), "unset"),
+        (0, "unobserved", (2, 0, 2), "unknown"),
+    ],
+)
+def test_stream_comparison_pages_exact_overlapping_sdk_memberships(
+    test_app: TestClient,
+    observed_before: int,
+    observed_after: int | str | None,
+    counts: tuple[int, int, int],
+    after_status: str,
+) -> None:
+    before, before_queues = _stream_capture()
+    after, after_queues = _stream_capture()
+    before_queues[0]["arguments"][_STREAM_OFFSET] = observed_before
+    if observed_after == "omitted":
+        del after_queues[0]["arguments"][_STREAM_OFFSET]
+    elif observed_after != "unobserved":
+        after_queues[0]["arguments"][_STREAM_OFFSET] = observed_after
+    files = _stream_files(
+        before, after, before_queues, None if observed_after == "unobserved" else after_queues
+    )
+    owner = _headers()
+    response = test_app.post(_API, headers=owner, files=files)
+    assert response.status_code == 201, response.text
+    report = response.json()
+    summaries = {entry["category"]: entry for entry in report["categories"]}
+    assert summaries["effective_queue_settings"]["count"] == 0
+    path = f"{_API}/{report['comparisonId']}/changes"
+    for category, count in zip(_STREAM_GROUPS, counts, strict=True):
+        assert summaries[category] == {
+            "category": category,
+            "count": count,
+            "indeterminate": bool(counts[1] or counts[2]),
+            "beforeGaps": [],
+            "afterGaps": [],
+        }
+        page = test_app.get(path, params={"category": category}, headers=owner)
+        assert page.status_code == 200, page.text
+        assert page.json()["total"] == count
+        items = page.json()["items"]
+        assert len(items) == count
+        if not count:
+            continue
+        row = items[0]
+        assert row["type"] == "stream_evidence"
+        assert row["queue"] == {"name": "events-archive", "vhost": "/payments"}
+        assert row["setting"] == "stream_initial_offset"
+        assert row["before"]["observedArgument"]["value"] == str(observed_before)
+        for side in (row["before"], row["after"]):
+            assert side["declaredArgument"]["value"] == "0"
+            assert side["status"] == "unknown" and side["value"] is None
+            assert "stream_creation_configuration_not_captured" in side["uncertainties"]
+        right = row["after"]
+        assert right["argumentsConflict"] is (observed_after in (42, None))
+        argument = right["observedArgument"]
+        assert argument["status"] == after_status
+        assert argument["value"] == (
+            str(observed_after) if isinstance(observed_after, int) else None
+        )
+        if observed_after is None:
+            assert argument["uncertainties"] == ["captured_null"]
+            assert argument["evidence"] == [
+                {
+                    "source": "observed_queue_argument",
+                    "policyName": None,
+                    "value": None,
+                    "valueOmitted": False,
+                }
+            ]
+        elif observed_after == "omitted":
+            assert argument["evidence"] == argument["uncertainties"] == []
+        elif observed_after == "unobserved":
+            assert argument["uncertainties"] == ["observations_not_captured"]
+            assert items[1]["setting"] == "stream_max_segment_size_bytes"
+            assert items[1]["after"]["observedArgument"]["uncertainties"] == [
+                "observations_not_captured"
+            ]
+
+
+def test_empty_stream_comparison_keeps_capture_gaps(test_app: TestClient) -> None:
+    before, observations = _stream_capture()
+    after = _definitions("stream-initial-offset")
+    del after["queues"]
+    owner = _headers()
+    response = test_app.post(
+        _API, headers=owner, files=_stream_files(before, after, observations, None)
+    )
+    assert response.status_code == 201, response.text
+    summary = response.json()
+    assert [
+        category for category in summary["categories"] if category["category"] in _STREAM_GROUPS
+    ] == [
+        {
+            "category": category,
+            "count": 0,
+            "indeterminate": True,
+            "beforeGaps": [],
+            "afterGaps": ["queues_not_captured"],
+        }
+        for category in _STREAM_GROUPS
+    ]
+    for category in _STREAM_GROUPS:
+        page = test_app.get(
+            f"{_API}/{summary['comparisonId']}/changes",
+            params={"category": category},
+            headers=owner,
+        )
+        assert page.status_code == 200, page.text
+        assert page.json()["items"] == [] and page.json()["total"] == 0
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_stream_comparison_redacts_policy_text_and_keeps_other_sources(
+    test_app: TestClient, malformed: bool, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    before, before_queues = _stream_capture()
+    after, after_queues = _stream_capture()
+    key = "stream-max-segment-size-bytes"
+    private_hash = "synthetic-stream-policy-hash"
+    private_uri = "amqp://fixture:private-segment@invalid.example"
+    marker = "private-stream-policy-map"
+    after["users"] = [
+        {
+            "name": "fixture",
+            "password_hash": private_hash,
+            "hashing_algorithm": "rabbit_password_hashing_sha256",
+            "tags": [],
+        }
+    ]
+    for definitions, observations, name, effective in (
+        (before, before_queues, f"segment-{private_hash}", 8192),
+        (after, after_queues, "current-segment-size", 16384),
+    ):
+        definitions["policies"] = [
+            {
+                "name": name,
+                "vhost": "/payments",
+                "pattern": "^events-archive$",
+                "apply-to": "streams",
+                "priority": 1,
+                "definition": {
+                    key: private_uri if malformed and definitions is after else effective,
+                    marker: "withheld",
+                },
+            }
+        ]
+        observations[0]["policy"] = name
+        observations[0]["effective_policy_definition"] = {key: effective}
+        observations[0]["arguments"][_STREAM_OFFSET] = 0
+    after["queues"][0]["arguments"].update(
+        {"x-max-age": "3h", "x-max-length-bytes": 9007199254740995}
+    )
+    owner = _headers()
+    response = test_app.post(
+        _API, headers=owner, files=_stream_files(before, after, before_queues, after_queues)
+    )
+    assert response.status_code == 201, response.text
+    report = response.json()
+    path = f"{_API}/{report['comparisonId']}/changes"
+    for index, category in enumerate(_STREAM_GROUPS):
+        page = test_app.get(path, params={"category": category}, headers=owner)
+        assert page.status_code == 200, page.text
+        assert page.json()["total"] == int(index == 0 or malformed)
+        if not page.json()["items"]:
+            continue
+        (row,) = page.json()["items"]
+        assert row["setting"] == "stream_max_segment_size_bytes"
+        assert row["before"]["status"] == row["after"]["status"] == "unknown"
+        assert row["before"]["argumentsConflict"] is row["after"]["argumentsConflict"] is False
+        for side in (row["before"], row["after"]):
+            assert (
+                side["declaredArgument"]["value"] == side["observedArgument"]["value"] == "1048576"
+            )
+        assert [
+            (entry["source"], entry["value"], entry["policyName"])
+            for entry in row["before"]["evidence"]
+        ] == [
+            ("effective_policy", "8192", None),
+            ("observed_queue_argument", "1048576", None),
+            ("queue_argument", "1048576", None),
+            ("regular_policy", "8192", None),
+        ]
+        assert row["after"]["evidence"][0]["value"] == "16384"
+        if malformed:
+            assert "invalid_value" in row["after"]["uncertainties"]
+        else:
+            assert row["after"]["evidence"][-1]["policyName"] == "current-segment-size"
+    retention = test_app.get(path, params={"category": "effective_queue_settings"}, headers=owner)
+    assert retention.status_code == 200, retention.text
+    assert [(row["setting"], row["after"]["value"]) for row in retention.json()["items"]] == [
+        ("stream_max_age_ms", "10800000"),
+        ("stream_max_length_bytes", "9007199254740995"),
+    ]
+    policies = test_app.get(path, params={"category": "regular_policies"}, headers=owner)
+    assert policies.status_code == 200, policies.text
+    assert [(row["change"], row["vhost"], row["name"]) for row in policies.json()["items"]] == [
+        ("added", "/payments", "current-segment-size"),
+        ("removed", "/payments", None),
+    ]
+    (retained,) = (tmp_path / "results").glob("*.json")
+    data = retained.read_bytes()
+    for private in (private_hash, private_uri, marker):
+        assert private.encode() not in data and private not in caplog.text
+
+
+def test_stream_comparison_pages_same_named_queues_in_sdk_order_and_is_private(
+    test_app: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    definitions, observations = _stream_capture()
+    template = definitions["queues"][0]
+    observed = observations[0]
+    identities = [("/ops", f"events-{number:02}") for number in range(19)]
+    identities += [("/ops", "events-archive"), ("/payments", "events-archive")]
+    definitions["queues"] = [
+        {**template, "name": name, "vhost": vhost} for vhost, name in reversed(identities)
+    ]
+    before = [
+        {
+            **observed,
+            "name": name,
+            "vhost": vhost,
+            "arguments": {**observed["arguments"], _STREAM_OFFSET: 0},
+        }
+        for vhost, name in reversed(identities)
+    ]
+    after = [{**row, "arguments": {**row["arguments"], _STREAM_OFFSET: 42}} for row in before]
+    after[0]["arguments"][_STREAM_OFFSET] = 4611686018427387903
+    files = _stream_files(definitions, definitions, before, after)
+    owner = _headers()
+    response = test_app.post(_API, headers=owner, files=files)
+    assert response.status_code == 201, response.text
+    path = f"{_API}/{response.json()['comparisonId']}/changes"
+    for category in _STREAM_GROUPS[:2]:
+        page = test_app.get(path, params={"category": category}, headers=owner)
+        assert page.status_code == 200, page.text
+        assert page.json()["total"] == 21
+        assert [
+            (row["queue"]["vhost"], row["queue"]["name"]) for row in page.json()["items"]
+        ] == identities[:20]
+        last = test_app.get(path, params={"category": category, "offset": 20}, headers=owner)
+        assert last.status_code == 200, last.text
+        (row,) = last.json()["items"]
+        assert row["queue"] == {"vhost": "/payments", "name": "events-archive"}
+        assert row["after"]["observedArgument"]["value"] == "4611686018427387903"
+
+    query = {"category": _STREAM_GROUPS[0]}
+    assert test_app.get(path, params=query, headers=_headers()).status_code == 404
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("viewer", frozenset({AppRole.VIEWER}), AuthMode.NONE),
+    )
+    assert test_app.get(path, params=query, headers=owner).status_code == 403
+    assert test_app.post(_API, headers=owner, files=files).status_code == 403
+
+
 def _with_policy_observations(before: dict, after: dict) -> dict:
     files = _files(before, after)
     for side in ("before", "after"):

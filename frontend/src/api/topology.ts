@@ -9,9 +9,10 @@
  */
 
 import { browserUuid } from "../browserUuid";
-import type {
-  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage, ComparisonPolicyCheck, ComparisonQuorumRequest,
-  PrincipalComparisonPage, PrincipalDetailKind,
+import {
+  COMPARISON_PAGE_SIZE, type CaptureComparison, type ComparisonCategory, type ComparisonExpectation,
+  type ComparisonPage, type ComparisonPolicyCheck, type ComparisonQuorumRequest,
+  type PrincipalComparisonPage, type PrincipalDetailKind,
 } from "../types/comparisons";
 import type { PermissionExample, PermissionExplanationResponse, PublishExample } from "../types/permissionOperations";
 import type { PublicationRequest, PublicationResponse } from "../types/publication";
@@ -1101,7 +1102,7 @@ export async function fetchComparisonPage(
   comparisonId: string, category: ComparisonCategory, offset: number, signal: AbortSignal,
 ): Promise<ComparisonPage> {
   const authentication = authenticationGeneration;
-  const query = new URLSearchParams({ category, offset: String(offset) });
+  const query = new URLSearchParams({ category, offset: String(offset), limit: String(COMPARISON_PAGE_SIZE) });
   const response = await apiFetch(
     `/api/capture-comparisons/${encodeURIComponent(comparisonId)}/changes?${query}`,
     { signal }, { ownerScoped: true },

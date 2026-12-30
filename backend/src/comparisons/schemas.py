@@ -23,7 +23,7 @@ from core.schemas import CamelModel
 from policy_checks.schemas import PolicyCheckConditions, PolicyConditionEvidence  # noqa: TC001 - Pydantic resolves at runtime.
 from topology.permission_operation_schemas import PermissionExampleComparison  # noqa: TC001 - Pydantic resolves at runtime.
 from topology.publication_schemas import PublicationIssueRow
-from topology.schemas import ConfiguredVhostCap, QueueLimitSetting  # noqa: TC001 - Pydantic resolves at runtime.
+from topology.schemas import ConfiguredVhostCap, QueueLimitSetting, StreamCreationSetting  # noqa: TC001 - Pydantic resolves at runtime.
 
 
 class ComparisonCategory(StrEnum):
@@ -38,6 +38,9 @@ class ComparisonCategory(StrEnum):
     BINDINGS = "bindings"
     POLICY_SELECTIONS = "policy_selections"
     EFFECTIVE_QUEUE_SETTINGS = "effective_queue_settings"
+    STREAM_EVIDENCE_CHANGED = "stream_evidence_changed"
+    STREAM_EVIDENCE_CONFLICTS = "stream_evidence_conflicts"
+    STREAM_EVIDENCE_UNAVAILABLE = "stream_evidence_unavailable"
     VHOST_CAPACITY = "vhost_capacity"
     QUORUM_PLACEMENT = "quorum_placement"
     QUORUM_DOMAINS = "quorum_domains"
@@ -100,8 +103,8 @@ class PolicyCheckInput(CamelModel):
 class ResourceIdentity(CamelModel):
     """Safe resource label independent of a workbench graph."""
 
-    vhost: str
-    name: str
+    vhost: str | None
+    name: str | None
     kind: NodeKind
 
 
@@ -110,7 +113,7 @@ class DeclarationRow(CamelModel):
 
     type: Literal["declaration"] = "declaration"
     change: Literal["added", "removed", "attributes"]
-    vhost: str
+    vhost: str | None
     name: str | None
     changed_fields: tuple[str, ...] = ()
     indeterminate_fields: tuple[str, ...] = ()
@@ -160,6 +163,16 @@ class QueueSettingRow(CamelModel):
     setting: QueueSettingName
     before: QueueLimitSetting[str]
     after: QueueLimitSetting[str]
+
+
+class StreamEvidenceRow(CamelModel):
+    """One shared stream setting's evidence before and after the capture."""
+
+    type: Literal["stream_evidence"] = "stream_evidence"
+    queue: QueueSettingIdentity
+    setting: Literal["stream_initial_offset", "stream_max_segment_size_bytes"]
+    before: StreamCreationSetting
+    after: StreamCreationSetting
 
 
 type VhostCapacityField = Literal["max_queues", "max_connections", "captured_queue_count"]
@@ -238,6 +251,7 @@ type ComparisonRow = (
     | BindingRow
     | PolicySelectionRow
     | QueueSettingRow
+    | StreamEvidenceRow
     | VhostCapacityRow
     | QuorumPlacementRow
     | QuorumDomainRow

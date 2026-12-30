@@ -4,12 +4,13 @@ import { fetchComparisonPage } from "../api/topology";
 import { comparisonPageError, comparisonPageStatus, gapLabels, type ComparisonPageState } from "../operations/comparisons";
 import { ROUTING_EXPECTATIONS, ROUTING_OPEN_BRANCH_MESSAGE, ROUTING_UNCERTAINTY_LABELS, routingKeyLabel } from "../operations/routing";
 import type {
-  CaptureComparison, ComparisonCategory, ComparisonExpectation, ComparisonPage,
+  CaptureComparison, ComparisonCategory, ComparisonCategorySummary, ComparisonExpectation, ComparisonPage,
   ComparisonPolicyCheck,
-  ComparisonRoutingOutcome, ComparisonRow, EffectiveQueueSetting, PrincipalComparisonRow, SelectionObservation,
+  ComparisonResource, ComparisonRoutingOutcome, ComparisonRow, EffectiveQueueSetting, PrincipalComparisonRow,
+  SelectionObservation, StreamEvidenceCategory, StreamEvidenceSetting,
 } from "../types/comparisons";
 import type { QueueLimitSetting, QueueLimitStatus } from "../types/topology";
-import { QueueSettingEvidence } from "./QueueSettingEvidence";
+import { QueueSettingEvidence, StreamCreationEvidence } from "./QueueSettingEvidence";
 import { ComparisonGaps, ComparisonPager } from "./ComparisonEvidence";
 import { ComparisonPublication, PublicationChange } from "./ComparisonPublication";
 import { ComparePermissionExplanation } from "./PermissionExplanation";
@@ -19,6 +20,20 @@ import { PolicyCheckComparison } from "./PolicyCheckComparison";
 import { QuorumComparison } from "./QuorumComparison";
 import { PublicationIssue } from "./PublicationEvidence";
 
+const streamEvidenceLabels: Record<StreamEvidenceCategory, string> = {
+  stream_evidence_changed: "Changed inputs",
+  stream_evidence_conflicts: "Conflicts",
+  stream_evidence_unavailable: "Unavailable inputs",
+};
+const streamEvidenceEmpty: Record<StreamEvidenceCategory, string> = {
+  stream_evidence_changed: "No changed stream inputs were reported.",
+  stream_evidence_conflicts: "No stream conflicts were reported.",
+  stream_evidence_unavailable: "No unavailable stream inputs were reported.",
+};
+const streamSettings: Record<StreamEvidenceSetting, { label: string; unit?: string }> = {
+  stream_initial_offset: { label: "Stream initial offset (log position)" },
+  stream_max_segment_size_bytes: { label: "Maximum stream segment size", unit: " bytes" },
+};
 const categoryLabels: Record<ComparisonCategory, string> = {
   vhosts: "Virtual hosts",
   queues: "Queues",
@@ -37,6 +52,7 @@ const categoryLabels: Record<ComparisonCategory, string> = {
   publication_before_issues: "Before publication routing issues",
   publication_after_issues: "After publication routing issues",
   principals: "Grants and management tags",
+  ...streamEvidenceLabels,
 };
 const queueSettings: Record<EffectiveQueueSetting, { label: string; unit: string }> = {
   message_ttl_ms: { label: "Message TTL", unit: " ms" },
@@ -67,12 +83,21 @@ function words(code: string) {
   return code.replaceAll("_", " ");
 }
 
-function nameLabel(name: string) {
+function nameLabel(name: string | null) {
+  if (name === null) return "(name withheld)";
   return name === "" ? "Unnamed default exchange" : `“${name}”`;
 }
 
+function queueLabel({ name, vhost }: { name: string | null; vhost: string | null }) {
+  return `Queue ${name === null ? "(name withheld)" : `“${name}”`} in vhost ${vhost === null ? "(name withheld)" : `“${vhost}”`}`;
+}
+
+function resourceLabel({ kind, name, vhost }: ComparisonResource) {
+  return `${kind} ${nameLabel(name)} in ${vhost ?? "(vhost withheld)"}`;
+}
+
 function selectionLabel(selection: SelectionObservation) {
-  if (selection.status === "selected") return selection.policyName;
+  if (selection.status === "selected") return selection.policyName ?? "Policy name withheld";
   return selection.status === "no_selection" ? "No policy selected" : "Selection evidence unavailable";
 }
 
@@ -97,8 +122,9 @@ function QueueSettingSide({ side, name, setting }: {
   </div>;
 }
 
-function ChangeRow({ row, onOpenPrincipal }: {
+function ChangeRow({ row, category, onOpenPrincipal }: {
   row: ComparisonRow;
+  category: ComparisonCategory;
   onOpenPrincipal: (principal: PrincipalComparisonRow, opener: HTMLButtonElement) => void;
 }) {
   switch (row.type) {
@@ -117,14 +143,13 @@ function ChangeRow({ row, onOpenPrincipal }: {
     case "binding":
       return <>
         <strong>{row.change === "added" ? "Added binding" : "Removed binding"}:</strong>{" "}
-        {row.source.kind} {nameLabel(row.source.name)} in {row.source.vhost} →{" "}
-        {row.target.kind} {nameLabel(row.target.name)} in {row.target.vhost}
+        {resourceLabel(row.source)} → {resourceLabel(row.target)}
         <span>Routing key: {row.routingKey === null ? "Unavailable" : routingKeyLabel(row.routingKey)}</span>
       </>;
     case "policy_selection":
       return <>
         <strong>{row.change === "changed" ? "Changed" : "Evidence unavailable"}</strong>{" "}
-        {row.resource.kind} {nameLabel(row.resource.name)} in {row.resource.vhost} · {row.policyKind} policy
+        {resourceLabel(row.resource)} · {row.policyKind} policy
         {row.before.status === "not_captured" && row.after.status === "not_captured"
           ? <span>Selection unavailable in both captures.</span>
           : <span>Before: {selectionLabel(row.before)} · After: {selectionLabel(row.after)}</span>}
@@ -133,20 +158,49 @@ function ChangeRow({ row, onOpenPrincipal }: {
       return <>
         <strong>{queueSettings[row.setting].label}</strong>{" · "}
         {row.change === "changed" ? "Confirmed change" : "Evidence unavailable"}
-        <span>Queue {row.queue.name === null ? "(name withheld)" : `“${row.queue.name}”`} in vhost {row.queue.vhost === null ? "(name withheld)" : `“${row.queue.vhost}”`}</span>
+        <span>{queueLabel(row.queue)}</span>
         <dl className="comparison-columns comparison-setting-values">
           <QueueSettingSide side="Before" name={row.setting} setting={row.before} />
           <QueueSettingSide side="After" name={row.setting} setting={row.after} />
         </dl>
       </>;
-    case "declaration":
+    case "stream_evidence": {
+      const { label, unit } = streamSettings[row.setting];
+      return <>
+        <strong>{label}</strong>
+        <span>{queueLabel(row.queue)}</span>
+        <dl className="comparison-columns comparison-setting-values">
+          <div>
+            <dt>Before</dt>
+            <dd><StreamCreationEvidence label="Before" setting={row.before} unit={unit} /></dd>
+          </div>
+          <div>
+            <dt>After</dt>
+            <dd><StreamCreationEvidence label="After" setting={row.after} unit={unit} /></dd>
+          </div>
+        </dl>
+      </>;
+    }
+    case "declaration": {
+      const vhost = row.vhost ?? "(vhost withheld)";
       return <>
         <strong>{{ added: "Added", removed: "Removed", attributes: "Declaration fields" }[row.change]}</strong>{" "}
-        {row.name === null ? row.vhost : `${nameLabel(row.name)} in ${row.vhost}`}
+        {category === "vhosts" ? vhost : `${nameLabel(row.name)} in ${vhost}`}
         {row.changedFields.length > 0 && <span>Changed: {row.changedFields.map(words).join(", ")}</span>}
         {row.indeterminateFields.length > 0 && <span>Unavailable: {row.indeterminateFields.map(words).join(", ")}</span>}
       </>;
+    }
   }
+}
+
+function isStreamEvidence(category: ComparisonCategory): category is StreamEvidenceCategory {
+  return Object.hasOwn(streamEvidenceLabels, category);
+}
+
+function categoryOption(item: ComparisonCategorySummary) {
+  return <option key={item.category} value={item.category}>
+    {categoryLabels[item.category]} ({item.count} {item.count === 1 ? "row" : "rows"})
+  </option>;
 }
 
 function Verdict({ side, outcome }: { side: string; outcome: ComparisonRoutingOutcome }) {
@@ -175,6 +229,8 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
   const [state, setState] = useState<ComparisonPageState<ComparisonPage>>({ kind: "loading" });
   const [principal, setPrincipal] = useState<PrincipalComparisonRow>();
   const summary = result.categories.find((item) => item.category === category);
+  const streamCategories = result.categories.filter((item) => isStreamEvidence(item.category));
+  const streamEvidence = isStreamEvidence(category);
   const heading = useRef<HTMLHeadingElement>(null);
   const principalOpener = useRef<HTMLButtonElement | null>(null);
 
@@ -200,7 +256,8 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
   }, [result.comparisonId, category, offset, retry]);
 
   const page = state.kind === "ready" ? state.page : null;
-  const empty = category === "publication_queues" ? "No queue destinations were reported."
+  const empty = streamEvidence ? streamEvidenceEmpty[category]
+    : category === "publication_queues" ? "No queue destinations were reported."
     : category === "publication_before_issues" || category === "publication_after_issues" ? "No routing issues reported."
     : summary?.indeterminate ? "No differences could be confirmed." : "No differences found.";
 
@@ -232,21 +289,27 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
         setCategory(event.target.value as ComparisonCategory);
         setOffset(0);
       }}>
-        {result.categories.map((item) => <option key={item.category} value={item.category}>
-          {categoryLabels[item.category]} ({item.count} {item.count === 1 ? "row" : "rows"})
-        </option>)}
+        {result.categories.filter((item) => !isStreamEvidence(item.category)).map(categoryOption)}
+        {streamCategories.length > 0 && <optgroup label="Stream evidence">{streamCategories.map(categoryOption)}</optgroup>}
       </select>
     </label>
     {principal && <PrincipalComparisonDetails key={principal.principalIndex} result={result}
       principal={principal} onBack={() => setPrincipal(undefined)} />}
     <div hidden={!!principal}>
+    {streamEvidence && <>
+      <h4>Stream evidence</h4>
+      <p>A stream can be recreated under the same name. Matching inputs cannot establish the value used at creation.
+        A row can appear in more than one view.</p>
+    </>}
     {category === "quorum_scenario" && <p>Both captures use the same hypothetical losses and their own domain assignments.</p>}
     {category === "vhost_capacity" && <p>Queue counts describe captured declarations, including streams.
       Live connection usage and available broker capacity require live evidence.</p>}
     {category === "principals" ? <PermissionSectionGaps evidence={result.permissionEvidence} />
       : summary?.indeterminate && <div className="capture-dialog__notice comparison-limitations">
       <strong>Incomplete evidence</strong>
-      {summary.beforeGaps.length === 0 && summary.afterGaps.length === 0 && <p>Some rows show details that could not be compared.</p>}
+      {summary.beforeGaps.length === 0 && summary.afterGaps.length === 0 && <p>{streamEvidence
+        ? "Some stream evidence disagrees or is unavailable."
+        : "Some rows show details that could not be compared."}</p>}
       <ComparisonGaps {...summary} />
     </div>}
     {state.kind === "error" && <>
@@ -261,7 +324,7 @@ export function ComparisonResults({ result, expectation, policyCheck }: {
       ? "Loading result rows…" : page ? comparisonPageStatus(page, empty) : undefined}
       onPage={(next) => { setState({ kind: "loading" }); setOffset(next); }} />
     {page && page.items.length > 0 && <ol className="comparison-changes" start={page.offset + 1}>
-      {page.items.map((row, index) => <li key={page.offset + index}><ChangeRow row={row}
+      {page.items.map((row, index) => <li key={page.offset + index}><ChangeRow row={row} category={page.category}
         onOpenPrincipal={(selected, opener) => {
           principalOpener.current = opener;
           setPrincipal(selected);
