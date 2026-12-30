@@ -119,8 +119,9 @@ test: backend-test frontend-test
 ci: check test e2e
 
 # Run the production-build browser acceptance suite.
-e2e:
-    cd frontend && pnpm test:e2e
+[positional-arguments]
+e2e *args:
+    cd frontend && pnpm test:e2e "$@"
 
 # Check the shared dependency lock before any check can install dependencies.
 backend-lock-check:
@@ -235,8 +236,9 @@ backend-typecheck:
     cd backend && uv run mypy src
 
 # Run backend tests.
-backend-test:
-    cd backend && uv run pytest
+[positional-arguments]
+backend-test *args:
+    cd backend && uv run pytest "$@"
 
 # Type-check and run frontend unit/component tests.
 frontend-test:
