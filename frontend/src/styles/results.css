@@ -149,6 +149,9 @@
 
 .queue-limit-evidence { color: var(--muted); }
 
+.stream-creation-evidence { margin: 0.5rem 0 0; }
+.stream-creation-evidence dt:not(:first-child) { margin-top: 0.5rem; }
+
 .quorum-placement-tag { grid-column: 1 / -1; }
 .quorum-placement-key,
 .quorum-placement-tag .queue-limit-evidence { white-space: break-spaces; }

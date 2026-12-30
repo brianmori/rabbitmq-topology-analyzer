@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Inspect stream initial log offsets in Queue limits and stream retention.
+  See separate declared and observed arguments, applied status, and conflicts
+  for stream initial offsets and segment sizes.
 - Compare quorum delivery limits, counting basis, delayed retry, consumer
   timeouts, and effective dead-letter strategy in Effective queue settings.
 - Inspect stream segment size at creation in Queue limits and stream

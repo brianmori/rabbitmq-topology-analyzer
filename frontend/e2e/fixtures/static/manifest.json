@@ -96,6 +96,15 @@
       }]
     },
     {
+      "analysisId": "stream-initial-offset",
+      "label": "Stream initial offset (RabbitMQ 4.4.2)",
+      "clusters": [{
+        "definitionsPath": "stream-initial-offset.definitions.json",
+        "queuesPath": "stream-initial-offset.queues.json",
+        "exchangesPath": "queue-limits.exchanges.json"
+      }]
+    },
+    {
       "analysisId": "policy-inventory",
       "label": "Policy inventory fixture",
       "clusters": [{

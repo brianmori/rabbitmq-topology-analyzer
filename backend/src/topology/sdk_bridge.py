@@ -34,7 +34,7 @@ from topology.permission_operation_schemas import PermissionExplanationResponse
 from topology.permission_operations import build_permission_batch, project_permission_explanation
 from topology.publication_rows import publication_page, publication_summary
 from topology.publication_schemas import PublicationResponse
-from topology.queue_settings import serialize_queue_setting
+from topology.queue_settings import serialize_queue_setting, serialize_stream_creation_setting
 from topology.schemas import (
     DEFAULT_TOPIC_BINDING_TARGET,
     RABBITMQ_RELEASE_PATTERN,
@@ -973,7 +973,12 @@ def _queue_limits_row(
             display,
         ),
         stream_max_segment_size_bytes=(
-            _numeric_queue_setting(stream.stream_max_segment_size_bytes, display)
+            serialize_stream_creation_setting(stream.stream_max_segment_size_bytes, display)
+            if stream is not None
+            else None
+        ),
+        stream_initial_offset=(
+            serialize_stream_creation_setting(stream.stream_initial_offset, display)
             if stream is not None
             else None
         ),
