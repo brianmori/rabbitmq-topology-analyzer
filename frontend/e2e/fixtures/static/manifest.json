@@ -143,6 +143,15 @@
       }]
     },
     {
+      "analysisId": "quorum-policy",
+      "label": "Quorum policy fixture",
+      "clusters": [{
+        "definitionsPath": "quorum-policy.definitions.json",
+        "queuesPath": "quorum-policy.queues.json",
+        "exchangesPath": "quorum-resilience.exchanges.json"
+      }]
+    },
+    {
       "analysisId": "rabbitmq-43-compatibility",
       "label": "Declaration compatibility fixture",
       "clusters": [{

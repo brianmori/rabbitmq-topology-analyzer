@@ -10,7 +10,8 @@ export function PolicyCheckPanel({ queue, initialConditions, run, computeRunActi
   run: ReturnType<typeof usePolicyCheckRun>;
   computeRunActive: boolean;
 }) {
-  const { draft, setDraft, conditions, valid } = usePolicyCheckDraft(initialConditions);
+  const policyDraft = usePolicyCheckDraft(initialConditions);
+  const { conditions, valid } = policyDraft;
   const result = run.result?.queueNodeId === queue.id ? run.result : null;
 
   return <section className="routing-evidence" aria-labelledby="policy-check-heading">
@@ -20,7 +21,7 @@ export function PolicyCheckPanel({ queue, initialConditions, run, computeRunActi
       event.preventDefault();
       if (valid && !computeRunActive) run.start({ queueNodeId: queue.id, conditions });
     }}>
-      <PolicyCheckFields draft={draft} setDraft={setDraft} disabled={run.active} />
+      <PolicyCheckFields {...policyDraft} disabled={run.active} />
       <div className="routing-actions">
         <button type="submit" className="secondary-button" disabled={!valid || computeRunActive}>Run policy check</button>
         {run.canCancel && <button type="button" className="secondary-button" onClick={run.cancel}>Cancel policy check</button>}

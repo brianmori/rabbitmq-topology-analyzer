@@ -55,6 +55,7 @@ _CODE_MESSAGES: Mapping[str, str] = {
     "idempotency_key_reused": "The idempotency key was already used for another request.",
     "owner_has_active_run": "This browser session already has an active analysis run.",
     "policy_declaration_not_found": "This capture has no unique declaration for the policy.",
+    "policy_check_name_invalid": "Use a displayable policy or exchange name.",
     "policy_check_queue_invalid": "Select a captured queue from the current topology.",
     "quorum_broker_invalid": "Select broker nodes from captured quorum placement evidence.",
     "quorum_domain_assignment_duplicate": "Assign each broker to at most one failure domain.",

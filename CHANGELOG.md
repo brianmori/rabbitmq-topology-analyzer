@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Check effective quorum delivery limits, delayed retry, consumer acknowledgement
+  timeouts, and dead-letter strategy on a captured queue or in Compare captures.
 - Inspect captured consumer acknowledgement and disconnected consumer
   timeouts in the Quorum delivery disclosure in Queue limits and stream retention.
 - Compare captured initial offset and maximum segment size evidence for shared

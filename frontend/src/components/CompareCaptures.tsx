@@ -309,7 +309,7 @@ export function CompareCaptures({ onClose }: { onClose: () => void }) {
             <label>Virtual host for policy check<input name="policy-vhost" defaultValue="/" /></label>
             <label>Queue to check<input name="policy-queue" required /></label>
           </div>
-          <PolicyCheckFields draft={policyDraft.draft} setDraft={policyDraft.setDraft} />
+          <PolicyCheckFields {...policyDraft} />
         </fieldset>
         <label className="comparison-check">
           <input type="checkbox" checked={includeQuorum} onChange={(event) => setIncludeQuorum(event.target.checked)} />

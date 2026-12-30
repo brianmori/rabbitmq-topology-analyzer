@@ -598,6 +598,53 @@ test("compares virtual host capacity with exact values, keyboard paging, and mis
   await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(originalTransform);
 });
 
+test("compares an effective quorum delivery ceiling with the same selected policy", async ({ page }) => {
+  const fixtures = resolve(import.meta.dirname, "fixtures/static");
+  const definitions = await readFile(resolve(fixtures, "quorum-policy.definitions.json"), "utf8");
+  await page.route("**/api/analyses", (route) => route.fulfill({ json: { static: [], session: [] } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
+  await page.getByRole("button", { name: "Compare captures", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  for (const [side, limit] of [["Before", 5], ["After", -1]] as const) {
+    const capture = JSON.parse(definitions);
+    capture.policies[0].definition["delivery-limit"] = limit;
+    await dialog.getByLabel(`${side} definitions export`).setInputFiles({
+      name: `${side}.json`, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(capture)),
+    });
+    await dialog.getByRole("group", { name: side, exact: true }).getByText("Optional observations and hosts").press("Enter");
+    await dialog.getByLabel(`${side} queue observations`).setInputFiles(resolve(fixtures, "quorum-policy.queues.json"));
+    await dialog.getByLabel(`${side} exchange observations`).setInputFiles(resolve(fixtures, "quorum-resilience.exchanges.json"));
+  }
+  await dialog.getByRole("checkbox", { name: "Check policy", exact: true }).check();
+  await dialog.getByLabel("Virtual host for policy check").fill("/payments");
+  await dialog.getByLabel("Queue to check").fill("orders");
+  await dialog.getByRole("checkbox", { name: "Require regular policy" }).check();
+  await dialog.getByLabel("Regular policy name").fill("budget");
+  await dialog.getByRole("checkbox", { name: "Check effective delivery limit" }).check();
+  const ceiling = dialog.getByLabel("Maximum deliveries");
+  await ceiling.fill("5");
+  await dialog.getByRole("checkbox", { name: "Check consumer acknowledgement timeout" }).check();
+  await dialog.getByLabel("Maximum acknowledgement timeout (ms)").fill("120000");
+  await dialog.getByRole("checkbox", { name: "Check effective dead-letter strategy" }).check();
+  await dialog.getByLabel("Expected dead-letter strategy").selectOption("at-most-once");
+  await expect(dialog.getByText("4 of 4 conditions selected")).toBeVisible();
+  await expect(dialog.getByRole("checkbox", { name: "Check effective delayed retry type" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
+  const before = dialog.getByRole("region", { name: "Before policy check" });
+  const after = dialog.getByRole("region", { name: "After policy check" });
+  await expect(before.getByRole("heading")).toHaveText(/overall verdict · satisfied/);
+  await expect(after.getByRole("heading")).toHaveText(/overall verdict · violated/);
+  await expect(after.getByText(/Selects regular policy “budget”/).locator("..")).toContainText("satisfied");
+  await expect(after.getByText("Effective delivery limit · Unlimited (-1)")).toBeVisible();
+  await expect(after.getByText("Consumer acknowledgement timeout · 120000 ms", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Edit inputs" }).press("Enter");
+  await expect(ceiling).toHaveValue("5");
+  await expect(dialog.getByLabel("Expected dead-letter strategy")).toHaveValue("at-most-once");
+  await dialog.getByRole("checkbox", { name: "Check effective dead-letter strategy" }).uncheck();
+  await expect(dialog.getByRole("checkbox", { name: "Check effective delayed retry type" })).toBeEnabled();
+});
+
 test("compares queue policy with no selected capture and combines it with a routing expectation", async ({ page }) => {
   const fixtures = resolve(import.meta.dirname, "fixtures/static");
   const [definitions, queues, exchanges] = await Promise.all([

@@ -16,6 +16,10 @@ from jobs.models import OperationKind  # noqa: TC001 - Pydantic resolves at runt
 from jobs.schemas import RunResponse
 from topology.schemas import QueueLimitSetting  # noqa: TC001 - Pydantic resolves at runtime.
 
+type NonnegativeDecimal = Annotated[
+    str, StringConstraints(strict=True, pattern=r"^(0|[1-9][0-9]*)$", max_length=4300)
+]
+
 
 class _Condition(CamelModel):
     model_config = ConfigDict(extra="forbid")
@@ -33,9 +37,7 @@ class ByteLimitAtMost(_Condition):
     """Use an exact decimal string for the byte ceiling across JSON clients."""
 
     kind: Literal[PolicyConditionKind.BYTE_LIMIT_AT_MOST]
-    max_bytes: Annotated[
-        str, StringConstraints(strict=True, pattern=r"^(0|[1-9][0-9]*)$", max_length=4300)
-    ]
+    max_bytes: NonnegativeDecimal
 
 
 class DeadLetterExchangeIs(_Condition):
@@ -45,8 +47,43 @@ class DeadLetterExchangeIs(_Condition):
     exchange_name: str
 
 
+class DeliveryLimitAtMost(_Condition):
+    """Require a finite effective quorum delivery limit within the ceiling."""
+
+    kind: Literal[PolicyConditionKind.DELIVERY_LIMIT_AT_MOST]
+    max_deliveries: NonnegativeDecimal
+
+
+class DelayedRetryTypeIs(_Condition):
+    """Require an effective quorum delayed retry type."""
+
+    kind: Literal[PolicyConditionKind.DELAYED_RETRY_TYPE_IS]
+    retry_type: Literal["disabled", "all", "failed", "returned"]
+
+
+class ConsumerTimeoutAtMost(_Condition):
+    """Require a quorum acknowledgement timeout within the millisecond ceiling."""
+
+    kind: Literal[PolicyConditionKind.CONSUMER_TIMEOUT_AT_MOST]
+    timeout_ms: NonnegativeDecimal
+
+
+class DeadLetterStrategyIs(_Condition):
+    """Require an effective quorum dead-letter strategy."""
+
+    kind: Literal[PolicyConditionKind.DEAD_LETTER_STRATEGY_IS]
+    strategy: Literal["disabled", "at-most-once", "at-least-once"]
+
+
 type PolicyCheckCondition = Annotated[
-    SelectsPolicy | ByteLimitAtMost | DeadLetterExchangeIs, Field(discriminator="kind")
+    SelectsPolicy
+    | ByteLimitAtMost
+    | DeadLetterExchangeIs
+    | DeliveryLimitAtMost
+    | DelayedRetryTypeIs
+    | ConsumerTimeoutAtMost
+    | DeadLetterStrategyIs,
+    Field(discriminator="kind"),
 ]
 type PolicyCheckConditions = Annotated[
     tuple[PolicyCheckCondition, ...], Field(min_length=1, max_length=4)

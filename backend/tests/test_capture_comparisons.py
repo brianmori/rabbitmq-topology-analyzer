@@ -1024,6 +1024,52 @@ def test_comparison_checks_one_queue_policy_on_both_sides(
     assert test_app.get(page, headers=owner, params=query).status_code == 403
 
 
+def test_comparison_checks_quorum_effective_settings_with_a_stable_selected_policy(
+    test_app: TestClient,
+) -> None:
+    before, after = (_definitions("quorum-policy") for _ in range(2))
+    after["policies"][0]["definition"]["delivery-limit"] = -1
+    observations = json.loads((_FIXTURES / "quorum-policy.queues.json").read_text())
+    conditions = [
+        {**_REGULAR_SHARED, "policyName": "budget"},
+        {"kind": "delivery_limit_at_most", "maxDeliveries": "5"},
+        {"kind": "delayed_retry_type_is", "retryType": "disabled"},
+        {"kind": "dead_letter_strategy_is", "strategy": "at-most-once"},
+    ]
+    owner = _headers()
+    creation = test_app.post(
+        _API,
+        headers=owner,
+        files=_quorum_files(before, after, observations, observations),
+        data={
+            "policy_check": json.dumps(
+                {"vhost": "/payments", "queueName": "orders", "conditions": conditions}
+            )
+        },
+    )
+    assert creation.status_code == 201, creation.text
+    report = creation.json()
+    for side, verdict, limit in (("before", "satisfied", "5"), ("after", "violated", "-1")):
+        result = report["policyCheck"][side]
+        assert result["verdict"] == verdict and result["gaps"] == []
+        selection, delivery, retry, strategy = result["conditions"]
+        assert selection["verdict"] == "satisfied"
+        assert selection["selection"] == {"status": "selected", "policyName": "budget"}
+        assert delivery["verdict"] == verdict and delivery["setting"]["value"] == limit
+        assert retry["verdict"] == strategy["verdict"] == "satisfied"
+        assert retry["setting"]["value"] == "disabled"
+        assert strategy["setting"]["value"] == "at-most-once"
+    assert "targetInGraph" not in creation.text
+    assert (
+        test_app.get(
+            f"{_API}/{report['comparisonId']}/changes",
+            headers=_headers(),
+            params={"category": "effective_queue_settings"},
+        ).status_code
+        == 404
+    )
+
+
 @pytest.mark.parametrize("after_queue_exists", [False, True])
 def test_comparison_policy_check_keeps_missing_evidence_and_exact_byte_limits(
     test_app: TestClient, after_queue_exists: bool
@@ -1090,6 +1136,8 @@ def test_comparison_policy_check_keeps_missing_evidence_and_exact_byte_limits(
         [{"kind": "selects_policy", "policyKind": "invalid-secret", "policyName": "shared"}],
         [{"kind": "dead_letter_exchange_is", "exchangeName": None}],
         [{**_DEFAULT_DLX, "private": "invalid-secret"}],
+        [{"kind": "consumer_timeout_at_most", "timeoutMs": False}],
+        [{"kind": "dead_letter_strategy_is", "strategy": "invalid-secret"}],
     ],
 )
 def test_comparison_policy_rejects_invalid_conditions_before_staging(
