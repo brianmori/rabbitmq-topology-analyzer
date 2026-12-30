@@ -35,16 +35,16 @@ const QUORUM_ISSUE_LABELS: Record<QuorumDeliveryIssue, string> = {
 };
 
 function QueueSetting({
-  label, setting, unit = "", valueLabel, showUncertaintyCodes = false,
+  label, setting, unit = "", valueLabel, showUncertaintyCodes = false, evidenceUnit,
 }: {
   label: string; setting: QueueLimitSetting; unit?: string;
-  valueLabel?: string; showUncertaintyCodes?: boolean;
+  valueLabel?: string; showUncertaintyCodes?: boolean; evidenceUnit?: string;
 }) {
   return <div>
     <dt>{label}</dt>
     <dd>
       <strong>{valueLabel ?? (setting.value === null ? STATUS_LABELS[setting.status] : `${setting.value}${unit}`)}</strong>
-      <QueueSettingEvidence label={label} setting={setting} showUncertaintyCodes={showUncertaintyCodes} />
+      <QueueSettingEvidence label={label} setting={setting} showUncertaintyCodes={showUncertaintyCodes} unit={evidenceUnit} />
     </dd>
   </div>;
 }
@@ -88,6 +88,7 @@ function QuorumDelivery({ settings, queueLabel }: {
 }
 
 function QueueSettings({ row }: { row: QueueLimitsRow }) {
+  const segmentSize = row.streamMaxSegmentSizeBytes;
   return <details>
     <summary>Limits and evidence for {row.name} · vhost {row.vhost || "(empty)"}</summary>
     <dl className="details-list queue-limits-settings">
@@ -98,6 +99,9 @@ function QueueSettings({ row }: { row: QueueLimitsRow }) {
       <QueueSetting label="Overflow mode" setting={row.overflow} />
       <QueueSetting label="Stream age retention" setting={row.streamMaxAgeMs} unit=" ms" />
       <QueueSetting label="Stream byte retention" setting={row.streamMaxLengthBytes} unit=" bytes" />
+      {segmentSize && <QueueSetting label="Stream segment size at creation" setting={segmentSize}
+        unit=" bytes" evidenceUnit=" bytes" showUncertaintyCodes
+        valueLabel={segmentSize.status === "unknown" ? "Applied size unknown" : undefined} />}
     </dl>
   </details>;
 }

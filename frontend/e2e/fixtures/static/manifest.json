@@ -87,6 +87,15 @@
       "clusters": [{"definitionsPath": "queue-limits.definitions.json"}]
     },
     {
+      "analysisId": "stream-segment-size",
+      "label": "Stream segment size (RabbitMQ 4.4.2)",
+      "clusters": [{
+        "definitionsPath": "stream-segment-size.definitions.json",
+        "queuesPath": "stream-segment-size.queues.json",
+        "exchangesPath": "queue-limits.exchanges.json"
+      }]
+    },
+    {
       "analysisId": "policy-inventory",
       "label": "Policy inventory fixture",
       "clusters": [{

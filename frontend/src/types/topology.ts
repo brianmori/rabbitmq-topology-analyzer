@@ -346,6 +346,7 @@ export interface QueueLimitsRow {
   overflow: QueueLimitSetting<QueueOverflowMode>;
   streamMaxAgeMs: QueueLimitSetting<`${bigint}`>;
   streamMaxLengthBytes: QueueLimitSetting<`${bigint}`>;
+  streamMaxSegmentSizeBytes: QueueLimitSetting<`${bigint}`> | null;
   streamRetentionStatus: StreamRetentionStatus | null;
   quorumDelivery: QuorumDeliverySettings | null;
 }

@@ -1841,6 +1841,47 @@ test("searches queue limits and shows the evidence available in each capture", a
   }
 });
 
+test("reads stream segment size evidence separately from retention through FastAPI", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:stream-segment-size");
+  await layoutReady(page);
+  const payments = page.getByRole("group", { name: "Vhost scope" })
+    .getByRole("checkbox", { name: "/payments", exact: true });
+  await payments.uncheck();
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const transform = await viewport.evaluate((element) => element.style.transform);
+
+  await openResultsTab(page, "Queue limits and stream retention");
+  const panel = page.getByRole("tabpanel", { name: "Queue limits and stream retention" });
+  const rows = panel.getByRole("list", { name: "Captured queue limits" }).locator(":scope > li");
+  const archiveToggle = page.getByText("Limits and evidence for events-archive · vhost /payments", { exact: true });
+  const archive = rows.filter({ has: archiveToggle });
+  await archiveToggle.press("Enter");
+  await expect(archiveToggle).toBeFocused();
+  await expect(archive.getByText(/Stream retention configured/)).toBeVisible();
+  await expect(archive.getByText("7200000 ms", { exact: true })).toBeVisible();
+  await expect(archive.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
+  const segment = archive.getByText("Stream segment size at creation", { exact: true }).locator("..");
+  await expect(segment.locator("dd > strong")).toHaveText("Applied size unknown");
+  await expect(segment.getByText("Queue argument · 1048576 bytes", { exact: true })).toBeVisible();
+  await expect(segment.getByText(/configuration RabbitMQ used when it created this stream is missing/)).toBeVisible();
+
+  const unboundedToggle = page.getByText("Limits and evidence for unbounded · vhost /ops", { exact: true });
+  const unbounded = rows.filter({ has: unboundedToggle });
+  await unboundedToggle.press("Enter");
+  await expect(unbounded.getByText(/Stream retention unset/)).toBeVisible();
+  await expect(unbounded.getByText("Applied size unknown", { exact: true })).toBeVisible();
+  await expect(unbounded.getByText("Queue argument · 4194304 bytes", { exact: true })).toBeVisible();
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
+
+  await archive.getByRole("button", { name: "Reveal events-archive · vhost /payments", exact: true }).press("Enter");
+  const details = page.getByRole("region", { name: "Resource details" });
+  await expect(details.getByText("events-archive", { exact: true })).toBeVisible();
+  await expect(details.getByText("/payments", { exact: true })).toBeVisible();
+  await expect(payments).toBeChecked();
+});
+
 test("reads quorum delivery evidence by keyboard and reveals the exact captured queue", async ({ page }) => {
   const fixture = (role: string) => resolve(import.meta.dirname, `fixtures/static/quorum-resilience.${role}.json`);
   const definitions = JSON.parse(await readFile(fixture("definitions"), "utf8"));

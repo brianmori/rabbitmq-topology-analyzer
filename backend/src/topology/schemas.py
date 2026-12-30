@@ -554,7 +554,7 @@ class QuorumDeliverySettings(CamelModel):
 
 
 class QueueLimitsRow(CamelModel):
-    """Allowlisted queue settings and stream age and byte retention."""
+    """Allowlisted queue settings, stream retention, and stream creation evidence."""
 
     node_id: str
     name: str
@@ -567,6 +567,7 @@ class QueueLimitsRow(CamelModel):
     overflow: QueueLimitSetting[QueueOverflowMode]
     stream_max_age_ms: QueueLimitSetting[str]
     stream_max_length_bytes: QueueLimitSetting[str]
+    stream_max_segment_size_bytes: QueueLimitSetting[str] | None
     stream_retention_status: StreamRetentionStatus | None
     quorum_delivery: QuorumDeliverySettings | None
 

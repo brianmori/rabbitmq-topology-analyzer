@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Inspect stream segment size at creation in Queue limits and stream
+  retention, with applied size status and captured argument or policy evidence.
 - Inspect captured shovel acknowledgement timing and per-leg TLS configuration
   in an explicit Topology findings category.
 - Expand captured quorum delivery limits, configured and effective retry,
