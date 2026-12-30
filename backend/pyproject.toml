@@ -8,7 +8,7 @@ dependencies = [
     "uvicorn[standard]>=0.58.0",
     "pydantic>=2.14.4",
     "python-multipart>=0.0.37",
-    "rabbitmq-management-sdk==0.10.0",
+    "rabbitmq-management-sdk==0.11.0",
     "joserfc>=1.8.0,<2",
     "argon2-cffi>=25.1,<26",
     "httpx2>=2.18.0,<3",

@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from rabbitmq_management_sdk.topology import ClusterTopology
 from starlette import formparsers
 
+import analyses.snapshots as snapshots_module
 import definitions.router as definitions_router
 from analyses.snapshots import (
     SnapshotMetadata,
@@ -23,6 +24,7 @@ from analyses.snapshots import (
     compute_snapshot_revision_from_files,
     create_analysis_snapshot,
 )
+from analyses.validation import QuorumPlacementDefaultInput
 from capture_envelopes import (
     CAPTURE_PRIVATE_MARKER,
     INVALID_CAPTURE_ENVELOPES,
@@ -328,17 +330,125 @@ def test_file_revision_hash_matches_existing_byte_contract(tmp_path: Path, compl
     queues_path.write_bytes(queues)
     exchanges_path.write_bytes(exchanges)
 
-    assert compute_snapshot_revision_from_files(
-        definitions_path=definitions_path,
-        queues_path=queues_path if complete else None,
-        exchanges_path=exchanges_path if complete else None,
-        in_cluster_amqp_hosts=("rabbit-a", "rabbit-b"),
-    ) == compute_snapshot_revision(
-        definitions_bytes=definitions,
-        queues_bytes=queues if complete else None,
-        exchanges_bytes=exchanges if complete else None,
-        in_cluster_amqp_hosts=("rabbit-a", "rabbit-b"),
-    )
+    revisions = set()
+    for placement in (
+        None,
+        QuorumPlacementDefaultInput.model_validate({"tagKey": None}),
+        QuorumPlacementDefaultInput.model_validate({"tagKey": " ÅZ "}),
+    ):
+        revision = compute_snapshot_revision_from_files(
+            definitions_path=definitions_path,
+            queues_path=queues_path if complete else None,
+            exchanges_path=exchanges_path if complete else None,
+            in_cluster_amqp_hosts=("rabbit-a", "rabbit-b"),
+            quorum_placement_default=placement,
+        )
+        assert revision == compute_snapshot_revision(
+            definitions_bytes=definitions,
+            queues_bytes=queues if complete else None,
+            exchanges_bytes=exchanges if complete else None,
+            in_cluster_amqp_hosts=("rabbit-a", "rabbit-b"),
+            quorum_placement_default=placement,
+        )
+        revisions.add(revision)
+    assert len(revisions) == 3
+
+
+def test_v5_stream_dead_letter_correction_rejects_v4_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capture = {
+        "rabbitmq_version": "4.4.2",
+        "vhosts": [{"name": "/"}],
+        "policies": [],
+        "parameters": [],
+        "exchanges": [
+            {
+                "name": "handoff",
+                "vhost": "/",
+                "type": "direct",
+                "durable": True,
+                "auto_delete": False,
+                "internal": False,
+                "arguments": {},
+            }
+        ],
+        "queues": [
+            {
+                "name": queue_type,
+                "vhost": "/",
+                "durable": True,
+                "auto_delete": False,
+                "arguments": {"x-queue-type": queue_type, "x-dead-letter-exchange": "handoff"},
+            }
+            for queue_type in ("classic", "stream")
+        ],
+        "bindings": [
+            {
+                "source": "handoff",
+                "vhost": "/",
+                "destination": queue_type,
+                "destination_type": "queue",
+                "routing_key": queue_type,
+                "arguments": {},
+            }
+            for queue_type in ("classic", "stream")
+        ],
+    }
+    data = json.dumps(capture).encode()
+    with monkeypatch.context() as previous:
+        previous.setattr(
+            snapshots_module, "_SNAPSHOT_CONTRACT_VERSION", "rabbitmq-topology-analyzer-snapshot-v4"
+        )
+        v4_revision = compute_snapshot_revision(
+            definitions_bytes=data,
+            queues_bytes=None,
+            exchanges_bytes=None,
+            in_cluster_amqp_hosts=(),
+        )
+
+    owner = {"X-Session-Token": str(uuid4())}
+    query = {"source": "session", "analysis_id": "stream-dead-letter"}
+    upload_fields = {"analysis_id": query["analysis_id"]}
+    files = {"definitions_file": ("definitions.json", data, "application/json")}
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/definitions/upload", headers=owner, data=upload_fields, files=files
+        )
+        assert created.status_code == 201, created.text
+        revision = created.json()["analysis"]["snapshotRevision"]
+        assert revision != v4_revision
+        assert revision == compute_snapshot_revision(
+            definitions_bytes=data,
+            queues_bytes=None,
+            exchanges_bytes=None,
+            in_cluster_amqp_hosts=(),
+        )
+        graph = client.get("/api/topology", params=query, headers=owner)
+        assert graph.status_code == 200, graph.text
+        nodes = {node["id"]: node["data"]["name"] for node in graph.json()["nodes"]}
+        edges = graph.json()["edges"]
+        assert {nodes[edge["target"]] for edge in edges if edge["type"] == "binding"} == {
+            "classic",
+            "stream",
+        }
+        assert [
+            (nodes[edge["source"]], nodes[edge["target"]])
+            for edge in edges
+            if edge["type"] == "dead_letter"
+        ] == [("classic", "handoff")]
+
+        path = "/api/topology/queue-limits"
+        stale = client.get(path, params={**query, "snapshot_revision": v4_revision}, headers=owner)
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+        current = client.get(path, params={**query, "snapshot_revision": revision}, headers=owner)
+        assert current.status_code == 200, current.text
+        refreshed = client.post(
+            "/api/definitions/upload", headers=owner, data=upload_fields, files=files
+        )
+        assert refreshed.status_code == 200, refreshed.text
+        assert refreshed.json()["analysis"]["snapshotRevision"] == revision
 
 
 @pytest.mark.parametrize("content_length", [None, "1", "999999"])

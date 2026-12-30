@@ -20,8 +20,15 @@ _PLACEMENT_TAG_KEYS = frozenset(
 )
 _RETRY_TYPES = ("disabled", "all", "failed", "returned")
 _DEAD_LETTER_STRATEGIES = ("at-most-once", "at-least-once")
+_DELIVERY_COUNT_BASES = ("acquired", "failed")
+_SETTING_TOKENS: dict[str, tuple[str, ...]] = {
+    "overflow": tuple(QueueOverflowMode),
+    "delivery_count_basis": _DELIVERY_COUNT_BASES,
+    "delayed_retry_type": _RETRY_TYPES,
+    "effective_dead_letter_strategy": (*_DEAD_LETTER_STRATEGIES, "disabled"),
+}
 _QUORUM_DELIVERY_TEXT: dict[str, tuple[str, ...]] = {
-    "delivery_count_basis": ("acquired", "failed"),
+    "delivery_count_basis": _DELIVERY_COUNT_BASES,
     "delayed-retry-type": _RETRY_TYPES,
     "x-delayed-retry-type": _RETRY_TYPES,
     "retry_without_positive_minimum": ("disabled",),
@@ -38,6 +45,11 @@ def display_exchange_name(value: str) -> str | None:
     return None if "://" in value else value
 
 
+def display_queue_setting_token(name: str, value: str) -> str | None:
+    """Expose only the closed tokens of a named effective queue setting."""
+    return value if value in _SETTING_TOKENS.get(name, ()) else None
+
+
 def _evidence_value(
     item: ConfigurationEvidence, *, exchange_name: bool, quorum_delivery: bool
 ) -> str | None:
@@ -50,8 +62,8 @@ def _evidence_value(
         return display_exchange_name(value)
     if item.key in {"max-age", "x-max-age"} and _CAPTURED_STREAM_AGE.fullmatch(value):
         return value
-    if item.key in {"overflow", "x-overflow"} and value in QueueOverflowMode:
-        return value
+    if item.key in {"overflow", "x-overflow"}:
+        return display_queue_setting_token("overflow", value)
     return value if quorum_delivery and value in _QUORUM_DELIVERY_TEXT.get(item.key, ()) else None
 
 

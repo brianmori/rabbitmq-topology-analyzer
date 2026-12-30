@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 
 import * as api from "../api/topology";
 import type {
-  CaptureComparison, ComparisonPage, PrincipalComparisonPage, PrincipalComparisonRow,
+  CaptureComparison, ComparisonPage, ComparisonRow, PrincipalComparisonPage, PrincipalComparisonRow,
   QuorumPlacementRow, QuorumScenarioRow, VhostCapacityRow,
 } from "../types/comparisons";
 import { ComparisonResults } from "./ComparisonResults";
@@ -62,6 +62,49 @@ const ordinary: PrincipalComparisonPage = {
     }],
   }],
 };
+
+it("shows exact quorum setting changes alongside unavailable timeout evidence", async () => {
+  const queue = { name: "orders", vhost: "/ops" };
+  const base = { type: "effective_queue_setting", queue, change: "changed" } as const;
+  const known = (value: string) => ({ status: "known", value, evidence: [], uncertainties: [] } as const);
+  const items: ComparisonRow[] = [
+    { ...base, setting: "delivery_limit", before: known("5"), after: known("-1") },
+    { ...base, setting: "delivery_count_basis", before: known("acquired"), after: known("failed") },
+    { ...base, setting: "delayed_retry_min", before: known("20"), after: known("9007199254740993") },
+    { ...base, setting: "effective_dead_letter_strategy", before: known("disabled"), after: known("at-least-once") },
+    { ...base, setting: "dead_letter_exchange", before: known(""), after: known("retry-dlx") },
+    {
+      ...base, change: "unavailable", setting: "consumer_disconnected_timeout",
+      before: { status: "not_applicable", value: null, evidence: [], uncertainties: [] },
+      after: { status: "unknown", value: null, evidence: [], uncertainties: ["broker_default_not_captured"] },
+    },
+    { ...base, setting: "consumer_timeout", before: known("1000"), after: known("2000") },
+  ];
+  vi.spyOn(api, "fetchComparisonPage").mockResolvedValue({
+    comparisonId, expiresAt, category: "effective_queue_settings", offset: 0, limit: 20,
+    total: items.length, items,
+  });
+  render(<ComparisonResults expectation={null} result={{ ...result, categories: [
+    { ...noGaps, category: "effective_queue_settings", count: items.length, indeterminate: true },
+  ] }} />);
+  expect(await screen.findByText("Unlimited (-1)", { exact: true })).toBeVisible();
+  expect(screen.getByText("Incomplete evidence")).toBeVisible();
+  for (const [label, before, after] of [
+    ["Delivery count basis", "acquired", "failed"],
+    ["Minimum retry delay", "20 ms", "9007199254740993 ms"],
+    ["Effective dead-letter strategy", "disabled", "at-least-once"],
+    ["Configured dead-letter exchange", "Unnamed default exchange", "“retry-dlx”"],
+    ["Consumer acknowledgement timeout", "1000 ms", "2000 ms"],
+  ]) {
+    const row = within(screen.getByText(label, { exact: true }).closest("li")!);
+    expect(row.getByText(before, { exact: true })).toBeVisible();
+    expect(row.getByText(after, { exact: true })).toBeVisible();
+  }
+  const timeout = within(screen.getByText("Disconnected consumer timeout", { exact: true }).closest("li")!);
+  expect(timeout.getByText("Inapplicable")).toBeVisible();
+  expect(timeout.getByText("Unknown")).toBeVisible();
+  expect(timeout.getByText("Broker default missing from the capture")).toBeVisible();
+});
 
 it("shows a publication loss alongside the surviving structural route and pages the SDK issues", async () => {
   const before: PublicationSummary = {

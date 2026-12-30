@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compare quorum delivery limits, counting basis, delayed retry, consumer
+  timeouts, and effective dead-letter strategy in Effective queue settings.
 - Inspect stream segment size at creation in Queue limits and stream
   retention, with applied size status and captured argument or policy evidence.
 - Inspect captured shovel acknowledgement timing and per-leg TLS configuration
@@ -50,14 +52,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Rename the RabbitMQ 4.3 compatibility tab to Declaration compatibility.
-- Use the published `rabbitmq-management-sdk` 0.10.0 release in existing reports.
+- Use the published `rabbitmq-management-sdk` 0.11.0 release in existing reports.
   Offline publish permission checks cover RabbitMQ 4.3.9 and 4.4.0 through 4.4.2.
-  Snapshot revisions advance to v4 because identical captures can produce
-  different SDK verdicts.
+  Snapshot revisions advance to v5 because the SDK can remove false stream
+  dead-letter edges from identical captures.
+- Show declared and observed stream segment size arguments when both are captured.
 - Refresh the backend dependency lock, including Authlib 1.10.0 and HTTPX2 2.18.2.
 
 ### Fixed
 
+- Keep capture comparisons readable when quorum consumer timeout defaults are
+  unavailable, including comparisons submitted without a quorum scenario.
+- Withhold sensitive queue setting evidence before retaining comparisons.
 - Recover quorum runs when reload reaches the lookup before admission, and
   restore the validated inputs of failed or cancelled runs without storing
   observation text in the browser's recovery record.

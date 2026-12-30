@@ -1045,6 +1045,51 @@ test("pages effective queue settings with Before and After evidence", async ({ p
   await expect(row.getByRole("list", { name: "After evidence" })).toHaveText("Queue argument · 60000");
 });
 
+test("compares quorum delivery changes and unavailable timeouts without a scenario", async ({ page }) => {
+  const fixture = (role: string) => resolve(import.meta.dirname, `fixtures/static/quorum-resilience.${role}.json`);
+  const definitionText = await readFile(fixture("definitions"), "utf8");
+  const observationText = await readFile(fixture("queues"), "utf8");
+  const jsonFile = (name: string, value: unknown) =>
+    ({ name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(value)) });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Compare captures", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  for (const [side, version, limit] of [["Before", "4.2.9", 5], ["After", "4.4.2", -1]] as const) {
+    const definitions = JSON.parse(definitionText);
+    const observations = JSON.parse(observationText).slice(0, 1);
+    definitions.rabbitmq_version = version;
+    definitions.queues = definitions.queues.slice(0, 1);
+    definitions.queues[0].arguments["x-delivery-limit"] = limit;
+    observations[0].arguments["x-delivery-limit"] = limit;
+    await dialog.getByLabel(`${side} definitions export`).setInputFiles(jsonFile("definitions.json", definitions));
+    await dialog.getByRole("group", { name: side, exact: true }).getByText("Optional observations and hosts").press("Enter");
+    await dialog.getByLabel(`${side} queue observations`).setInputFiles(jsonFile("queues.json", observations));
+    await dialog.getByLabel(`${side} exchange observations`).setInputFiles(fixture("exchanges"));
+  }
+  await expect(dialog.getByRole("checkbox", { name: "Compare quorum resilience" })).not.toBeChecked();
+  const submitted = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/capture-comparisons"));
+  await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
+  expect((await submitted).status()).toBe(201);
+  const results = dialog.getByRole("region", { name: "Comparison results" });
+  await results.getByLabel("Result category").selectOption("effective_queue_settings");
+  await expect(results.getByRole("status")).toHaveText("Rows 1–5 of 5");
+  await expect(results.getByText("Incomplete evidence", { exact: true })).toBeVisible();
+  const rows = results.locator(".comparison-changes > li");
+  const limit = rows.filter({ hasText: "Delivery limit · Confirmed change" });
+  await expect(limit.getByText("5", { exact: true })).toBeVisible();
+  await expect(limit.getByText("Unlimited (-1)", { exact: true })).toBeVisible();
+  const basis = rows.filter({ hasText: "Delivery count basis · Confirmed change" });
+  await expect(basis.getByText("acquired", { exact: true })).toBeVisible();
+  await expect(basis.getByText("failed", { exact: true })).toBeVisible();
+  for (const label of ["Consumer acknowledgement timeout", "Disconnected consumer timeout"]) {
+    const row = rows.filter({ hasText: `${label} · Evidence unavailable` });
+    await expect(row.getByText("Inapplicable", { exact: true })).toBeVisible();
+    await expect(row.getByText("Unknown", { exact: true })).toBeVisible();
+    await expect(row.getByText("Broker default missing from the capture")).toBeVisible();
+  }
+});
+
 test("guides an analyst through missing capture inputs and cluster confirmation", async ({ page }) => {
   const before = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"));
   const after = JSON.parse(before.toString());
@@ -1864,6 +1909,7 @@ test("reads stream segment size evidence separately from retention through FastA
   await expect(archive.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
   const segment = archive.getByText("Stream segment size at creation", { exact: true }).locator("..");
   await expect(segment.locator("dd > strong")).toHaveText("Applied size unknown");
+  await expect(segment.getByText("Observed queue argument · 1048576 bytes", { exact: true })).toBeVisible();
   await expect(segment.getByText("Queue argument · 1048576 bytes", { exact: true })).toBeVisible();
   await expect(segment.getByText(/configuration RabbitMQ used when it created this stream is missing/)).toBeVisible();
 

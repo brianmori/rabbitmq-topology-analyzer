@@ -22,6 +22,7 @@ const UNCERTAINTY_LABELS: Record<QueueLimitUncertainty, string> = {
   invalid_value: "Capture contains an invalid value",
   conflicting_evidence: "Captured inputs conflict",
   arguments_not_captured: "Queue arguments missing from the capture",
+  observations_not_captured: "Queue observations missing from the capture",
   policy_definitions_not_captured: "Policy definitions missing from the capture",
   operator_policy_definitions_not_captured: "Operator policy definitions missing from the capture",
   unsupported_queue_type: "Queue type unsupported by the SDK for this setting",
