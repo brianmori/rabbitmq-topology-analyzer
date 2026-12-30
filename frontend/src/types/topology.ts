@@ -334,6 +334,8 @@ export interface QuorumDeliverySettings {
   delayedRetryType: QueueLimitSetting<"disabled" | "all" | "failed" | "returned">;
   delayedRetryMin: QueueLimitSetting<`${bigint}`>;
   delayedRetryMax: QueueLimitSetting<`${bigint}`>;
+  consumerTimeout: QueueLimitSetting<`${bigint}`>;
+  consumerDisconnectedTimeout: QueueLimitSetting<`${bigint}`>;
   deadLetterStrategy: QueueLimitSetting<"at-most-once" | "at-least-once">;
   effectiveDeadLetterStrategy: QueueLimitSetting<"disabled" | "at-most-once" | "at-least-once">;
   overflow: QueueLimitSetting<"drop-head" | "reject-publish">;

@@ -35,16 +35,16 @@ const QUORUM_ISSUE_LABELS: Record<QuorumDeliveryIssue, string> = {
 };
 
 function QueueSetting({
-  label, setting, unit = "", valueLabel, showUncertaintyCodes = false,
+  label, setting, unit = "", evidenceUnit, valueLabel, showUncertaintyCodes = false,
 }: {
-  label: string; setting: QueueLimitSetting; unit?: string;
+  label: string; setting: QueueLimitSetting; unit?: string; evidenceUnit?: string;
   valueLabel?: string; showUncertaintyCodes?: boolean;
 }) {
   return <div>
     <dt>{label}</dt>
     <dd>
       <strong>{valueLabel ?? (setting.value === null ? STATUS_LABELS[setting.status] : `${setting.value}${unit}`)}</strong>
-      <QueueSettingEvidence label={label} setting={setting} showUncertaintyCodes={showUncertaintyCodes} />
+      <QueueSettingEvidence label={label} setting={setting} unit={evidenceUnit} showUncertaintyCodes={showUncertaintyCodes} />
     </dd>
   </div>;
 }
@@ -61,6 +61,8 @@ function QuorumDelivery({ settings, queueLabel }: {
     { label: "Effective retry type", setting: settings.delayedRetryType },
     { label: "Minimum retry delay", setting: settings.delayedRetryMin, unit: " ms" },
     { label: "Maximum retry delay", setting: settings.delayedRetryMax, unit: " ms" },
+    { label: "Consumer acknowledgement timeout", setting: settings.consumerTimeout, unit: " ms" },
+    { label: "Disconnected consumer timeout", setting: settings.consumerDisconnectedTimeout, unit: " ms" },
     { label: "Requested dead-letter strategy", setting: settings.deadLetterStrategy },
     { label: "Effective dead-letter strategy", setting: settings.effectiveDeadLetterStrategy },
     { label: "Overflow used for dead-letter strategy", setting: settings.overflow },
@@ -70,6 +72,10 @@ function QuorumDelivery({ settings, queueLabel }: {
     <p className="field-hint">
       Captured configuration. The fate of a particular message and whether a cycle terminates depend on runtime behavior.
     </p>
+    <p className="field-hint">
+      The acknowledgement timeout sets the queue-level limit for acknowledging a delivery.
+      The disconnected consumer timeout controls when deliveries held by consumers on an unreachable node are returned to the queue.
+    </p>
     <dl className="details-list queue-limits-settings">
       {settings.brokerVersion !== null && <div><dt>Captured RabbitMQ version</dt><dd>{settings.brokerVersion}</dd></div>}
       {rows.map(({ label, setting, unit, unlimited }) => {
@@ -78,7 +84,7 @@ function QuorumDelivery({ settings, queueLabel }: {
         else if (setting.value === "disabled") valueLabel = "Disabled";
         else if (setting.status === "known" && setting.value === null) valueLabel = "Value withheld";
         return <QueueSetting key={label} label={label} setting={setting} unit={unit}
-          valueLabel={valueLabel} showUncertaintyCodes />;
+          evidenceUnit={unit} valueLabel={valueLabel} showUncertaintyCodes />;
       })}
     </dl>
     {settings.issues.length > 0 && <ul aria-label="Quorum delivery issues" className="queue-limit-evidence">

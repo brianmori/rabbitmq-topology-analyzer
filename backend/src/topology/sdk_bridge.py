@@ -931,6 +931,10 @@ def _quorum_delivery(
         delayed_retry_type=text_setting(settings.delayed_retry_type),
         delayed_retry_min=_numeric_queue_setting(settings.delayed_retry_min, display),
         delayed_retry_max=_numeric_queue_setting(settings.delayed_retry_max, display),
+        consumer_timeout=_numeric_queue_setting(settings.consumer_timeout, display),
+        consumer_disconnected_timeout=_numeric_queue_setting(
+            settings.consumer_disconnected_timeout, display
+        ),
         dead_letter_strategy=text_setting(settings.dead_letter_strategy),
         effective_dead_letter_strategy=text_setting(settings.effective_dead_letter_strategy),
         overflow=text_setting(settings.overflow),

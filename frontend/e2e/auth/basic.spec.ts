@@ -189,6 +189,28 @@ test("a Basic viewer inspects policy shadowing and catch-all coverage on a share
   }
 });
 
+test("a Basic viewer reads quorum consumer timeouts on a shared static capture", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    await page.getByRole("combobox", { name: "Capture", exact: true }).selectOption("static:quorum-resilience");
+    await openResultsTab(page, "Queue limits and stream retention");
+    const panel = page.getByRole("tabpanel", { name: "Queue limits and stream retention" });
+    const disclosure = panel.getByLabel("Quorum delivery for orders · vhost /payments", { exact: true });
+    await disclosure.press("Enter");
+    await expect(disclosure).toBeFocused();
+    const delivery = disclosure.locator("..");
+    await expect(delivery.getByRole("list", { name: "Consumer acknowledgement timeout evidence" }))
+      .toHaveText("Queue argument · 120000 ms");
+    await expect(delivery.getByRole("list", { name: "Disconnected consumer timeout evidence" }))
+      .toHaveText("Queue argument · 60000 ms");
+  } finally {
+    await context.close();
+  }
+});
+
 test("a Basic viewer checks publication reachability and reveals an exact hidden destination", async ({ browser }) => {
   const context = await browserContext(browser, basicOrigin, "viewer");
   try {

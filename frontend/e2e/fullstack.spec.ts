@@ -1060,8 +1060,11 @@ test("compares quorum delivery changes and unavailable timeouts without a scenar
     const observations = JSON.parse(observationText).slice(0, 1);
     definitions.rabbitmq_version = version;
     definitions.queues = definitions.queues.slice(0, 1);
-    definitions.queues[0].arguments["x-delivery-limit"] = limit;
-    observations[0].arguments["x-delivery-limit"] = limit;
+    for (const queue of [definitions.queues[0], observations[0]]) {
+      queue.arguments["x-delivery-limit"] = limit;
+      delete queue.arguments["x-consumer-timeout"];
+      delete queue.arguments["x-consumer-disconnected-timeout"];
+    }
     await dialog.getByLabel(`${side} definitions export`).setInputFiles(jsonFile("definitions.json", definitions));
     await dialog.getByRole("group", { name: side, exact: true }).getByText("Optional observations and hosts").press("Enter");
     await dialog.getByLabel(`${side} queue observations`).setInputFiles(jsonFile("queues.json", observations));
@@ -2074,7 +2077,7 @@ test("reads stream initial offset conflicts and exact log positions through Fast
   await expect(payments).toBeChecked();
 });
 
-test("reads quorum delivery evidence by keyboard and reveals the exact captured queue", async ({ page }) => {
+test("reads quorum delivery and consumer timeout evidence by keyboard and reveals the exact queue", async ({ page }) => {
   const fixture = (role: string) => resolve(import.meta.dirname, `fixtures/static/quorum-resilience.${role}.json`);
   const definitions = JSON.parse(await readFile(fixture("definitions"), "utf8"));
   const observations = JSON.parse(await readFile(fixture("queues"), "utf8"));
@@ -2119,9 +2122,18 @@ test("reads quorum delivery evidence by keyboard and reveals the exact captured 
   await expect(value(payments, "Configured retry type")).toHaveText("all");
   await expect(value(payments, "Effective retry type")).toHaveText("Disabled");
   await expect(payments.getByText("retry_disabled_without_minimum", { exact: true })).toBeVisible();
+  for (const [label, duration] of [["Consumer acknowledgement timeout", "120000 ms"],
+    ["Disconnected consumer timeout", "60000 ms"]]) {
+    await expect(value(payments, label)).toHaveText(duration);
+    await expect(payments.getByRole("list", { name: `${label} evidence` })).toHaveText(`Queue argument · ${duration}`);
+  }
   await opsDelivery.press("Enter");
   await expect(value(ops, "Configured retry type")).toHaveText("Disabled");
   await expect(ops.getByText("retry_disabled_without_minimum", { exact: true })).toHaveCount(0);
+  await expect(value(ops, "Consumer acknowledgement timeout")).toHaveText("Unknown");
+  await expect(value(ops, "Disconnected consumer timeout")).toHaveText("Unknown");
+  await expect(ops.getByText("broker_default_not_captured", { exact: true })).toHaveCount(2);
+  await expect(opsDelivery).toBeFocused();
   await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
 
   await payments.getByRole("button", { name: "Reveal orders · vhost /payments", exact: true }).press("Enter");
