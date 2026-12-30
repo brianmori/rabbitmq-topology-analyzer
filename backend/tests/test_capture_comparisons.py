@@ -572,6 +572,9 @@ def test_identical_quorum_comparison_pages_unavailable_timeouts_without_a_scenar
 ) -> None:
     capture = _definitions("quorum-resilience")
     observations = _quorum_observations()
+    for queue in (*capture["queues"], *observations):
+        queue["arguments"].pop("x-consumer-timeout", None)
+        queue["arguments"].pop("x-consumer-disconnected-timeout", None)
     files = _quorum_files(capture, capture, observations, observations)
     owner = _headers()
     response = test_app.post(_API, headers=owner, files=files)
@@ -635,6 +638,8 @@ def test_quorum_comparison_retains_delivery_changes_alongside_missing_defaults(
         capture["queues"] = capture["queues"][:1]
         for queue in (capture["queues"][0], observations[0]):
             queue["arguments"]["x-delivery-limit"] = limit
+            queue["arguments"].pop("x-consumer-timeout", None)
+            queue["arguments"].pop("x-consumer-disconnected-timeout", None)
     owner = _headers()
     response = test_app.post(
         _API, headers=owner, files=_quorum_files(before, after, before_queues, after_queues)

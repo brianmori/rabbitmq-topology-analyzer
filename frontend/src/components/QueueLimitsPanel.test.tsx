@@ -24,6 +24,17 @@ const quorumDelivery: QuorumDeliverySettings = {
   delayedRetryType: { ...unset, status: "known", value: "disabled" },
   delayedRetryMin: inapplicable,
   delayedRetryMax: inapplicable,
+  consumerTimeout: {
+    ...unset, status: "known", value: "120000",
+    evidence: [
+      { source: "queue_argument", value: "120000", policyName: null, valueOmitted: false },
+      { source: "regular_policy", value: "9007199254740993", policyName: "ack-orders", valueOmitted: false },
+    ],
+  },
+  consumerDisconnectedTimeout: {
+    ...unset, status: "known", value: "60000",
+    evidence: [{ source: "queue_argument", value: "60000", policyName: null, valueOmitted: false }],
+  },
   deadLetterStrategy: unset,
   effectiveDeadLetterStrategy: unknown,
   overflow: { ...unset, status: "known", value: "drop-head" },
@@ -80,6 +91,11 @@ it("expands delivery evidence for the exact quorum queue and reveals it by wire 
           delayedRetryType: { ...unset, status: "known", value: "all" },
           delayedRetryMin: { ...unset, status: "known", value: "25" },
           delayedRetryMax: { ...unset, status: "known", value: "9007199254740993" },
+          consumerTimeout: { ...unset, status: "known", value: "0" },
+          consumerDisconnectedTimeout: {
+            ...unset, status: "unknown", uncertainties: ["captured_null"],
+            evidence: [{ source: "queue_argument", value: null, policyName: null, valueOmitted: false }],
+          },
           issues: [],
         },
       },
@@ -107,10 +123,25 @@ it("expands delivery evidence for the exact quorum queue and reveals it by wire 
   expect(details.getByText("policy_selection_not_captured", { exact: true })).toBeVisible();
   expect(details.getByText("retry_disabled_without_minimum", { exact: true })).toBeVisible();
   expect(details.getByText(/whether a cycle terminates depend on runtime behavior/)).toBeVisible();
+  expect(details.getByText(/queue-level limit for acknowledging a delivery/)).toBeVisible();
+  expect(details.getByText(/deliveries held by consumers on an unreachable node are returned to the queue/)).toBeVisible();
+  expect(details.getByText("120000 ms", { exact: true })).toBeVisible();
+  expect(details.getByText("60000 ms", { exact: true })).toBeVisible();
+  expect(within(details.getByRole("list", { name: "Consumer acknowledgement timeout evidence" }))
+    .getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual([
+    "Queue argument · 120000 ms",
+    "Regular policy (ack-orders) · 9007199254740993 ms",
+  ]);
+  expect(details.getByRole("list", { name: "Disconnected consumer timeout evidence" }))
+    .toHaveTextContent("Queue argument · 60000 ms");
   await user.click(opsToggle);
   const ops = within(opsToggle.closest("details")!);
   expect(ops.getByText("25 ms", { exact: true })).toBeVisible();
   expect(ops.getByText("9007199254740993 ms", { exact: true })).toBeVisible();
+  expect(ops.getByText("0 ms", { exact: true })).toBeVisible();
+  expect(ops.getByRole("list", { name: "Disconnected consumer timeout evidence" }))
+    .toHaveTextContent("Queue argument · Captured null");
+  expect(ops.getByText("captured_null", { exact: true })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Reveal orders · vhost /payments" }));
   expect(onNavigateResource).toHaveBeenCalledExactlyOnceWith("payments-orders");
 });

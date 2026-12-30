@@ -1593,6 +1593,89 @@ def test_queue_limits_calls_quorum_delivery_once_on_the_full_topology() -> None:
         assert all(row.quorum_delivery is not None for row in quorum_page.items)
 
 
+@pytest.mark.parametrize("version", ["4.4.2", "4.2.9"])
+@pytest.mark.parametrize("source", ["queue_argument", "observed_queue_argument"])
+def test_quorum_timeouts_follow_captured_broker_version_after_worker_transfer(
+    quorum_delivery_files: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    source: str,
+) -> None:
+    path = quorum_delivery_files["definitions"]
+    definitions = json.loads(path.read_text())
+    definitions["rabbitmq_version"] = version
+    if source == "observed_queue_argument":
+        definitions["vhosts"][0]["metadata"] = {"default_queue_type": "quorum"}
+        del definitions["queues"][0]["arguments"]
+    path.write_text(json.dumps(definitions))
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("delivery-viewer", frozenset({AppRole.VIEWER}), AuthMode.NONE),
+    )
+
+    with TestClient(app) as client:
+        rows = _static_quorum_delivery(client)
+
+    applicable = version == "4.4.2"
+    for field, value in (("consumerTimeout", "120000"), ("consumerDisconnectedTimeout", "60000")):
+        assert rows["/payments"][field] == {
+            "status": "known" if applicable else "not_applicable",
+            "value": value if applicable else None,
+            "evidence": [
+                {
+                    "source": source,
+                    "policyName": None,
+                    "value": value,
+                    "valueOmitted": False,
+                }
+            ],
+            "uncertainties": [],
+        }
+        assert rows["/ops"][field] == {
+            "status": "unknown" if applicable else "not_applicable",
+            "value": None,
+            "evidence": [],
+            "uncertainties": ["broker_default_not_captured"] if applicable else [],
+        }
+
+
+def test_quorum_timeouts_distinguish_zero_and_captured_null(
+    quorum_delivery_files: dict[str, Path],
+) -> None:
+    for role in ("definitions", "queues"):
+        path = quorum_delivery_files[role]
+        capture = json.loads(path.read_text())
+        queues = capture["queues"] if role == "definitions" else capture
+        queues[0]["arguments"].update(
+            {
+                "x-consumer-timeout": 0,
+                "x-consumer-disconnected-timeout": None,
+            }
+        )
+        path.write_text(json.dumps(capture))
+
+    with TestClient(app) as client:
+        delivery = _static_quorum_delivery(client)["/payments"]
+
+    assert delivery["consumerTimeout"] == {
+        "status": "known",
+        "value": "0",
+        "evidence": [
+            {"source": "queue_argument", "policyName": None, "value": "0", "valueOmitted": False}
+        ],
+        "uncertainties": [],
+    }
+    assert delivery["consumerDisconnectedTimeout"] == {
+        "status": "unknown",
+        "value": None,
+        "evidence": [
+            {"source": "queue_argument", "policyName": None, "value": None, "valueOmitted": False}
+        ],
+        "uncertainties": ["captured_null"],
+    }
+
+
 @pytest.mark.parametrize(
     ("version", "basis", "retry_status"),
     [
@@ -1661,12 +1744,17 @@ def test_quorum_delivery_displays_only_release_shaped_broker_versions(
         assert row["deliveryLimit"]["uncertainties"] == ["unsupported_broker_version"]
 
 
-@pytest.mark.parametrize("withheld", [False, True])
+@pytest.mark.parametrize("policy_name_kind", ["displayable", "captured_hash", "uri"])
 def test_quorum_delivery_preserves_policy_selection_gaps_and_safe_evidence(
-    quorum_delivery_files: dict[str, Path], withheld: bool
+    quorum_delivery_files: dict[str, Path], policy_name_kind: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     opaque_hash = "synthetic-opaque-delivery-hash"
-    name = f"delivery-{opaque_hash}" if withheld else "delivery-policy"
+    name = {
+        "displayable": "delivery-policy",
+        "captured_hash": f"delivery-{opaque_hash}",
+        "uri": "amqp://fixture:private@invalid.example",
+    }[policy_name_kind]
+    display_name = name if policy_name_kind == "displayable" else None
     definitions = json.loads(quorum_delivery_files["definitions"].read_text())
     observations = json.loads(quorum_delivery_files["queues"].read_text())
     definitions["users"] = [
@@ -1684,7 +1772,11 @@ def test_quorum_delivery_preserves_policy_selection_gaps_and_safe_evidence(
             "pattern": "^orders$",
             "apply-to": "quorum_queues",
             "priority": 1,
-            "definition": {"delivery-limit": 7},
+            "definition": {
+                "delivery-limit": 7,
+                "consumer-timeout": 9007199254740993,
+                "consumer-disconnected-timeout": 90000,
+            },
         }
         for vhost in ("/payments", "/ops")
     ]
@@ -1692,18 +1784,42 @@ def test_quorum_delivery_preserves_policy_selection_gaps_and_safe_evidence(
     del observations[1]["policy"]
     quorum_delivery_files["definitions"].write_text(json.dumps(definitions))
     quorum_delivery_files["queues"].write_text(json.dumps(observations))
-    with TestClient(app) as client:
+    with caplog.at_level("INFO"), TestClient(app) as client:
         rows = _static_quorum_delivery(client)
-    assert opaque_hash not in json.dumps(rows)
+    if display_name is None:
+        assert name not in json.dumps(rows)
+        assert name not in caplog.text
+    assert opaque_hash not in json.dumps(rows) + caplog.text
     assert rows["/payments"]["deliveryLimit"]["value"] == "7"
     assert rows["/payments"]["deliveryLimit"]["evidence"] == [
         {
             "source": "regular_policy",
-            "policyName": None if withheld else name,
+            "policyName": display_name,
             "value": "7",
             "valueOmitted": False,
         }
     ]
+    for field, argument, policy in (
+        ("consumerTimeout", "120000", "9007199254740993"),
+        ("consumerDisconnectedTimeout", "60000", "90000"),
+    ):
+        setting = rows["/payments"][field]
+        assert setting["status"] == "known"
+        assert setting["value"] == argument
+        assert setting["evidence"] == [
+            {
+                "source": "queue_argument",
+                "policyName": None,
+                "value": argument,
+                "valueOmitted": False,
+            },
+            {
+                "source": "regular_policy",
+                "policyName": display_name,
+                "value": policy,
+                "valueOmitted": False,
+            },
+        ]
     assert rows["/ops"]["deliveryLimit"]["status"] == "unknown"
     assert rows["/ops"]["deliveryLimit"]["uncertainties"] == ["policy_selection_not_captured"]
     assert rows["/ops"]["deliveryCountBasis"]["value"] == "failed"

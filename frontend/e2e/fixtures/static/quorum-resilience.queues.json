@@ -1,6 +1,7 @@
 [
   {"name": "orders", "vhost": "/payments", "durable": true, "auto_delete": false, "type": "quorum",
-    "node": "rabbit@broker-c", "state": "running", "arguments": {"x-queue-type": "quorum"},
+    "node": "rabbit@broker-c", "state": "running",
+    "arguments": {"x-queue-type": "quorum", "x-consumer-timeout": 120000, "x-consumer-disconnected-timeout": 60000},
     "members": ["rabbit@broker-c", "rabbit@broker-a", "rabbit@broker-b"], "leader": "rabbit@broker-a",
     "online": ["rabbit@broker-b", "rabbit@broker-c", "rabbit@broker-a"],
     "policy": null, "operator_policy": null},

@@ -555,6 +555,8 @@ class QuorumDeliverySettings(CamelModel):
     delayed_retry_type: QueueLimitSetting[str]
     delayed_retry_min: QueueLimitSetting[str]
     delayed_retry_max: QueueLimitSetting[str]
+    consumer_timeout: QueueLimitSetting[str]
+    consumer_disconnected_timeout: QueueLimitSetting[str]
     dead_letter_strategy: QueueLimitSetting[str]
     effective_dead_letter_strategy: QueueLimitSetting[str]
     overflow: QueueLimitSetting[str]

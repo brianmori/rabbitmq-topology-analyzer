@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Inspect captured consumer acknowledgement and disconnected consumer
+  timeouts in the Quorum delivery disclosure in Queue limits and stream retention.
 - Compare captured initial offset and maximum segment size evidence for shared
   streams, with separate pages for changed inputs, conflicts, and unavailable inputs.
 - Inspect stream initial log offsets in Queue limits and stream retention.
