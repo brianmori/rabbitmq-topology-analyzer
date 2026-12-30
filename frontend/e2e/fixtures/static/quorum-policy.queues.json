@@ -1,0 +1,7 @@
+[
+  {"name": "orders", "vhost": "/payments", "durable": true, "auto_delete": false, "type": "quorum",
+    "node": "rabbit@fixture", "state": "running", "policy": "budget", "operator_policy": null,
+    "arguments": {"x-queue-type": "quorum", "x-consumer-timeout": 120000,
+      "x-delayed-retry-type": "failed", "x-dead-letter-exchange": "", "x-dead-letter-strategy": "at-least-once",
+      "x-overflow": "drop-head"}}
+]

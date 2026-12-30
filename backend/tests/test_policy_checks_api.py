@@ -1,3 +1,4 @@
+import json
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,12 @@ _CAPTURES = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
 _RUNS = "/api/policy-check-runs"
 _MISSING_DLX = {"kind": "dead_letter_exchange_is", "exchangeName": "missing-dead"}
 _OPERATOR = {"kind": "selects_policy", "policyKind": "operator", "policyName": "shared"}
+_QUORUM_CONDITIONS = [
+    {"kind": "dead_letter_strategy_is", "strategy": "at-most-once"},
+    {"kind": "delivery_limit_at_most", "maxDeliveries": "5"},
+    {"kind": "consumer_timeout_at_most", "timeoutMs": "120000"},
+    {"kind": "delayed_retry_type_is", "retryType": "disabled"},
+]
 
 
 @pytest.fixture
@@ -163,3 +170,170 @@ def test_policy_check_rejects_invalid_queue_and_conditions_before_admission(
             == 422
         )
     assert _complete(client, body, headers)["result"]["verdict"] == "satisfied"
+
+
+def test_policy_check_uses_effective_quorum_values_in_submission_order(client: TestClient) -> None:
+    body = {
+        **_request(client, "quorum-policy", "orders", "/payments"),
+        "conditions": _QUORUM_CONDITIONS,
+    }
+    owner = _headers()
+    run = _complete(client, body, owner)
+    result = run["result"]
+    assert result["verdict"] == "satisfied"
+    rows = result["conditions"]
+    assert [row["condition"] for row in rows] == _QUORUM_CONDITIONS
+    assert [row["verdict"] for row in rows] == ["satisfied"] * 4
+    assert [row["setting"]["value"] for row in rows] == ["at-most-once", "5", "120000", "disabled"]
+    assert all(row["targetInGraph"] is None for row in rows)
+    assert [e["value"] for e in rows[0]["setting"]["evidence"]] == [
+        "at-most-once",
+        "at-least-once",
+        "drop-head",
+    ]
+    assert rows[1]["setting"]["evidence"][0]["policyName"] == "budget"
+    assert [e["value"] for e in rows[3]["setting"]["evidence"]] == ["disabled", "failed"]
+    assert client.post(_RUNS, json=body, headers=owner).json()["runId"] == run["runId"]
+    reordered = {**body, "conditions": list(reversed(_QUORUM_CONDITIONS))}
+    assert client.post(_RUNS, json=reordered, headers=owner).status_code == 409
+    assert (
+        client.get(
+            f"{_RUNS}/{run['runId']}",
+            params={"snapshot_revision": body["snapshotRevision"]},
+            headers=_headers(),
+        ).status_code
+        == 404
+    )
+
+
+@pytest.mark.parametrize(
+    ("analysis", "queue", "vhost"),
+    [
+        ("quorum-resilience", "classic-orders", "/ops"),
+        ("queue-limits", "events-archive", "/payments"),
+    ],
+)
+def test_quorum_policy_conditions_violate_on_classic_and_stream(
+    client: TestClient, analysis: str, queue: str, vhost: str
+) -> None:
+    body = {**_request(client, analysis, queue, vhost), "conditions": _QUORUM_CONDITIONS}
+    result = _complete(client, body, _headers())["result"]
+    assert result["verdict"] == "violated"
+    assert all(row["verdict"] == "violated" for row in result["conditions"])
+    assert all(row["setting"]["status"] == "not_applicable" for row in result["conditions"])
+
+
+def test_quorum_policy_preserves_missing_timeout_and_exact_ceilings(client: TestClient) -> None:
+    body = {
+        **_request(client, "quorum-resilience", "orders", "/ops"),
+        "conditions": [
+            {"kind": "consumer_timeout_at_most", "timeoutMs": "0"},
+            {"kind": "delivery_limit_at_most", "maxDeliveries": "9007199254740993"},
+        ],
+    }
+    result = _complete(client, body, _headers())["result"]
+    assert result["verdict"] == "undetermined"
+    timeout, limit = result["conditions"]
+    assert timeout["condition"]["timeoutMs"] == "0"
+    assert timeout["setting"]["uncertainties"] == ["broker_default_not_captured"]
+    assert limit["verdict"] == "satisfied"
+    assert limit["condition"]["maxDeliveries"] == "9007199254740993"
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        {"kind": "delivery_limit_at_most", "maxDeliveries": "-1"},
+        {"kind": "delivery_limit_at_most", "maxDeliveries": True},
+        {"kind": "consumer_timeout_at_most", "timeoutMs": 120000.0},
+        {"kind": "consumer_timeout_at_most", "timeoutMs": "01"},
+        {"kind": "dead_letter_strategy_is", "strategy": "unsafe-fixture-token"},
+        {"kind": "delayed_retry_type_is", "retryType": "unsafe-fixture-token"},
+        {**_QUORUM_CONDITIONS[0], "extra": "unsafe-fixture-token"},
+    ],
+)
+def test_quorum_policy_rejects_invalid_conditions(client: TestClient, condition: dict) -> None:
+    body = {**_request(client, "quorum-policy", "orders", "/payments"), "conditions": [condition]}
+    response = client.post(_RUNS, json=body, headers=_headers())
+    assert response.status_code == 422
+    assert "unsafe-fixture-token" not in response.text
+
+
+def test_quorum_policy_redacts_capture_text_before_retention(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    definitions = json.loads((_CAPTURES / "quorum-policy.definitions.json").read_text())
+    observations = json.loads((_CAPTURES / "quorum-policy.queues.json").read_text())
+    private = "opaque-fixture-hash"
+    definitions["users"] = [
+        {
+            "name": "fixture",
+            "password_hash": private,
+            "hashing_algorithm": "rabbit_password_hashing_sha256",
+            "tags": [],
+        }
+    ]
+    definitions["policies"][0]["name"] = observations[0]["policy"] = private
+    definitions["queues"][0]["arguments"]["x-consumer-timeout"] = observations[0]["arguments"][
+        "x-consumer-timeout"
+    ] = 0
+    owner = _headers()
+    roles = frozenset({AppRole.ANALYST})
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("policy-viewer", roles, AuthMode.NONE),
+    )
+    files = {
+        "definitions_file": ("definitions.json", json.dumps(definitions), "application/json"),
+        "queues_file": ("queues.json", json.dumps(observations), "application/json"),
+        "exchanges_file": ("exchanges.json", "[]", "application/json"),
+    }
+    upload = client.post(
+        "/api/definitions/upload",
+        data={"analysis_id": "quorum-private"},
+        files=files,
+        headers=owner,
+    )
+    assert upload.status_code == 201, upload.text
+    roles = frozenset({AppRole.VIEWER})
+    graph = client.get(
+        "/api/topology",
+        params={"source": "session", "analysis_id": "quorum-private"},
+        headers=owner,
+    ).json()
+    body = {
+        **{key: graph[key] for key in ("source", "analysisId", "snapshotRevision")},
+        "queueNodeId": next(node["id"] for node in graph["nodes"] if node["type"] == "queue"),
+        "conditions": [
+            _QUORUM_CONDITIONS[1],
+            {"kind": "consumer_timeout_at_most", "timeoutMs": "0"},
+        ],
+    }
+    run = _complete(client, body, owner)
+    assert run["result"]["verdict"] == "satisfied"
+    assert run["result"]["conditions"][0]["setting"]["evidence"][0]["policyName"] is None
+    assert run["result"]["conditions"][1]["setting"]["value"] == "0"
+    assert private not in json.dumps(run)
+    assert all(
+        private.encode() not in path.read_bytes()
+        for path in (tmp_path / "results").rglob("*")
+        if path.is_file()
+    )
+    response = client.post(
+        _RUNS,
+        json={
+            **body,
+            "conditions": [
+                {
+                    "kind": "selects_policy",
+                    "policyKind": "regular",
+                    "policyName": private,
+                }
+            ],
+        },
+        headers=owner,
+    )
+    assert response.status_code == 422 and private not in response.text
+    roles = frozenset()
+    assert client.post(_RUNS, json=body, headers=owner).status_code == 403

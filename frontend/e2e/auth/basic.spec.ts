@@ -392,6 +392,54 @@ test("a Basic viewer checks queue policy and reads the scope of each verdict", a
   }
 });
 
+test("a Basic viewer recovers an effective quorum policy check", async ({ browser }) => {
+  const context = await browserContext(browser, basicOrigin, "viewer");
+  try {
+    const page = await context.newPage();
+    await page.goto(basicOrigin);
+    await readyGraph(page);
+    await page.getByRole("combobox", { name: "Capture" }).selectOption("static:quorum-policy");
+    await page.getByRole("button", { name: "Inspect queue orders, vhost /payments", exact: true }).click();
+    await page.getByRole("region", { name: "Resource details" }).getByRole("button", { name: "Check policy" }).press("Enter");
+    const panel = page.getByRole("tabpanel", { name: "Policy check" });
+    await panel.getByRole("checkbox", { name: "Check effective delivery limit" }).check();
+    await panel.getByLabel("Maximum deliveries").fill("5");
+    await panel.getByRole("checkbox", { name: "Check effective delayed retry type" }).check();
+    await panel.getByLabel("Expected delayed retry type").selectOption("disabled");
+    await panel.getByRole("checkbox", { name: "Check consumer acknowledgement timeout" }).check();
+    const timeout = panel.getByLabel("Maximum acknowledgement timeout (ms)");
+    await timeout.fill("120000");
+    await panel.getByRole("checkbox", { name: "Check effective dead-letter strategy" }).check();
+    await panel.getByLabel("Expected dead-letter strategy").selectOption("at-most-once");
+    await expect(panel.getByText("4 of 4 conditions selected")).toBeVisible();
+    await expect(panel.getByRole("checkbox", { name: "Require regular policy" })).toBeDisabled();
+
+    let holdPolls = true;
+    let starts = 0;
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/policy-check-runs") starts++;
+    });
+    await page.route("**/api/policy-check-runs/*?*", (route) => holdPolls ? route.abort() : route.continue());
+    await panel.getByRole("button", { name: "Run policy check" }).press("Enter");
+    await expect.poll(() => page.evaluate(() => {
+      const recovery = sessionStorage.getItem("rabbitmq-topology-active-policy-check");
+      return recovery ? JSON.parse(recovery).runId : null;
+    })).toMatch(/^[0-9a-f-]{36}$/);
+    holdPolls = false;
+    await page.reload();
+    await expect(timeout).toHaveValue("120000");
+    await expect(panel.getByRole("heading", { name: "Overall verdict · satisfied" })).toBeVisible();
+    expect(starts).toBe(1);
+    const rows = panel.getByRole("list", { name: "Condition results" }).locator(":scope > li");
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(1)).toContainText("Effective delayed retry type · disabled");
+    await expect(rows.nth(2)).toContainText("Consumer acknowledgement timeout · 120000 ms");
+    await expect(rows.nth(3)).toContainText("Effective dead-letter strategy · at-most-once");
+  } finally {
+    await context.close();
+  }
+});
+
 async function chooseRoutingVhost(panel: Locator, vhost: string) {
   await panel.getByRole("combobox", { name: "Origin virtual host" }).fill(vhost);
   await panel.getByRole("option", { name: vhost, exact: true }).click();

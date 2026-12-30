@@ -1,6 +1,6 @@
 """Evaluate one public SDK policy contract and project its safe evidence."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, assert_never
 
 from rabbitmq_management_sdk import ClusterAuditor
 from rabbitmq_management_sdk.topology import (
@@ -14,9 +14,15 @@ from rabbitmq_management_sdk.topology import (
     PolicySelection,
 )
 
+from core.capture_text import capture_display_policy
 from jobs.models import encode_result_envelope
 from policy_checks.schemas import (
     ByteLimitAtMost,
+    ConsumerTimeoutAtMost,
+    DeadLetterExchangeIs,
+    DeadLetterStrategyIs,
+    DelayedRetryTypeIs,
+    DeliveryLimitAtMost,
     PolicyCheckParameters,
     PolicyCheckResult,
     PolicyConditionEvidence,
@@ -24,7 +30,11 @@ from policy_checks.schemas import (
     PolicySelectorEvidence,
     SelectsPolicy,
 )
-from topology.queue_settings import display_exchange_name, serialize_queue_setting
+from topology.queue_settings import (
+    display_exchange_name,
+    display_queue_setting_token,
+    serialize_queue_setting,
+)
 from topology.wire_ids import captured_node_id
 
 if TYPE_CHECKING:
@@ -45,13 +55,26 @@ def _exchange(queue: NodeId, name: str) -> NodeId:
 
 
 def _sdk_condition(queue: NodeId, condition: PolicyCheckCondition) -> PolicyCondition:
-    if isinstance(condition, SelectsPolicy):
-        return PolicyCondition.selects_policy(
-            PolicyId(queue.vhost, condition.policy_name, condition.policy_kind, queue.cluster_id)
-        )
-    if isinstance(condition, ByteLimitAtMost):
-        return PolicyCondition.byte_limit_at_most(int(condition.max_bytes))
-    return PolicyCondition.dead_letter_exchange_is(_exchange(queue, condition.exchange_name))
+    match condition:
+        case SelectsPolicy(policy_name=name, policy_kind=kind):
+            sdk_condition = PolicyCondition.selects_policy(
+                PolicyId(queue.vhost, name, kind, queue.cluster_id)
+            )
+        case ByteLimitAtMost(max_bytes=limit):
+            sdk_condition = PolicyCondition.byte_limit_at_most(int(limit))
+        case DeadLetterExchangeIs(exchange_name=name):
+            sdk_condition = PolicyCondition.dead_letter_exchange_is(_exchange(queue, name))
+        case DeliveryLimitAtMost(max_deliveries=limit):
+            sdk_condition = PolicyCondition.delivery_limit_at_most(int(limit))
+        case DelayedRetryTypeIs(retry_type=retry_type):
+            sdk_condition = PolicyCondition.delayed_retry_type_is(retry_type)
+        case ConsumerTimeoutAtMost(timeout_ms=limit):
+            sdk_condition = PolicyCondition.consumer_timeout_at_most(int(limit))
+        case DeadLetterStrategyIs(strategy=strategy):
+            sdk_condition = PolicyCondition.dead_letter_strategy_is(strategy)
+        case _:
+            assert_never(condition)
+    return sdk_condition
 
 
 def build_policy_contract(
@@ -63,26 +86,41 @@ def build_policy_contract(
     )
 
 
+_QUORUM_SETTING_TOKENS = {
+    PolicyConditionKind.DELAYED_RETRY_TYPE_IS: "delayed_retry_type",
+    PolicyConditionKind.DEAD_LETTER_STRATEGY_IS: "effective_dead_letter_strategy",
+}
+
+
 def serialize_policy_condition(
-    result: PolicyConditionResult, *, display_text: CaptureDisplay | None = None
+    result: PolicyConditionResult, *, display_text: CaptureDisplay
 ) -> PolicyConditionEvidence:
     """Project SDK evidence without a dependency on the workbench graph."""
     evidence = result.evidence
     outcome = PolicyConditionEvidence(verdict=result.verdict)
     if isinstance(evidence, PolicySelection):
-        name = evidence.policy_name if display_text is None else display_text(evidence.policy_name)
-        outcome.selection = PolicySelectorEvidence(status=evidence.status, policy_name=name)
+        outcome.selection = PolicySelectorEvidence(
+            status=evidence.status, policy_name=display_text(evidence.policy_name)
+        )
     elif isinstance(evidence, ConfigurationValue):
         value = evidence.value
-        exchange_name = result.condition.kind is PolicyConditionKind.DEAD_LETTER_EXCHANGE_IS
-        if exchange_name and isinstance(value, str):
-            label = display_exchange_name(value)
-        else:
-            label = str(value) if value is not None else None
-        if display_text is not None and isinstance(value, str):
-            label = display_text(label)
+        kind = result.condition.kind
+        exchange_name = kind is PolicyConditionKind.DEAD_LETTER_EXCHANGE_IS
+        token = _QUORUM_SETTING_TOKENS.get(kind)
+        label = None
+        if isinstance(value, int):
+            label = str(value)
+        elif isinstance(value, str):
+            if exchange_name:
+                label = display_text(display_exchange_name(value))
+            elif token is not None:
+                label = display_text(display_queue_setting_token(token, value))
         outcome.setting = serialize_queue_setting(
-            evidence, label, exchange_name=exchange_name, display_text=display_text
+            evidence,
+            label,
+            exchange_name=exchange_name,
+            quorum_delivery=token is not None,
+            display_text=display_text,
         )
     return outcome
 
@@ -92,16 +130,16 @@ def _outcome(
     queue: NodeId,
     condition: PolicyCheckCondition,
     result: PolicyConditionResult,
+    display: CaptureDisplay,
 ) -> PolicyConditionOutcome:
-    projected = serialize_policy_condition(result)
-    evidence = result.evidence
+    projected = serialize_policy_condition(result, display_text=display)
     target_in_graph = None
     if (
         result.condition.kind is PolicyConditionKind.DEAD_LETTER_EXCHANGE_IS
-        and isinstance(evidence, ConfigurationValue)
-        and isinstance(evidence.value, str)
+        and projected.setting is not None
+        and projected.setting.value is not None
     ):
-        target_in_graph = _exchange(queue, evidence.value) in topology.all_node_ids
+        target_in_graph = _exchange(queue, projected.setting.value) in topology.all_node_ids
     return PolicyConditionOutcome(
         condition=condition,
         verdict=projected.verdict,
@@ -117,11 +155,12 @@ def execute_policy_check(topology: ClusterTopology, context: ResultEnvelopeConte
     queue = require_policy_queue(topology, parameters.queue_node_id)
     contract = build_policy_contract(queue, parameters.conditions)
     (report,) = ClusterAuditor.from_topology(topology).evaluate_policy_contracts((contract,))
+    display = capture_display_policy(fingerprints=context.capture_hash_fingerprints)
     result = PolicyCheckResult(
         queue_node_id=parameters.queue_node_id,
         verdict=report.verdict,
         conditions=tuple(
-            _outcome(topology, queue, condition, evidence)
+            _outcome(topology, queue, condition, evidence, display)
             for condition, evidence in zip(parameters.conditions, report.conditions, strict=True)
         ),
     )

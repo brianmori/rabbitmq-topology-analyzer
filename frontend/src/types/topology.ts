@@ -326,18 +326,21 @@ export type QuorumDeliveryIssue =
   | "at_least_once_fallback"
   | "finite_delivery_limit_without_dlx";
 
+export type DelayedRetryType = "disabled" | "all" | "failed" | "returned";
+export type EffectiveDeadLetterStrategy = "disabled" | "at-most-once" | "at-least-once";
+
 export interface QuorumDeliverySettings {
   brokerVersion: string | null;
   deliveryLimit: QueueLimitSetting<`${bigint}`>;
   deliveryCountBasis: QueueLimitSetting<"acquired" | "failed">;
-  configuredRetryType: QueueLimitSetting<"disabled" | "all" | "failed" | "returned">;
-  delayedRetryType: QueueLimitSetting<"disabled" | "all" | "failed" | "returned">;
+  configuredRetryType: QueueLimitSetting<DelayedRetryType>;
+  delayedRetryType: QueueLimitSetting<DelayedRetryType>;
   delayedRetryMin: QueueLimitSetting<`${bigint}`>;
   delayedRetryMax: QueueLimitSetting<`${bigint}`>;
   consumerTimeout: QueueLimitSetting<`${bigint}`>;
   consumerDisconnectedTimeout: QueueLimitSetting<`${bigint}`>;
   deadLetterStrategy: QueueLimitSetting<"at-most-once" | "at-least-once">;
-  effectiveDeadLetterStrategy: QueueLimitSetting<"disabled" | "at-most-once" | "at-least-once">;
+  effectiveDeadLetterStrategy: QueueLimitSetting<EffectiveDeadLetterStrategy>;
   overflow: QueueLimitSetting<"drop-head" | "reject-publish">;
   issues: ReadonlyArray<QuorumDeliveryIssue>;
 }
@@ -607,7 +610,11 @@ export interface SccRunResponse extends RunBase {
 export type PolicyCheckCondition =
   | { kind: "selects_policy"; policyKind: PolicyKind; policyName: string }
   | { kind: "byte_limit_at_most"; maxBytes: string }
-  | { kind: "dead_letter_exchange_is"; exchangeName: string };
+  | { kind: "dead_letter_exchange_is"; exchangeName: string }
+  | { kind: "delivery_limit_at_most"; maxDeliveries: string }
+  | { kind: "delayed_retry_type_is"; retryType: DelayedRetryType }
+  | { kind: "consumer_timeout_at_most"; timeoutMs: string }
+  | { kind: "dead_letter_strategy_is"; strategy: EffectiveDeadLetterStrategy };
 
 export interface PolicyCheckParameters {
   queueNodeId: string;

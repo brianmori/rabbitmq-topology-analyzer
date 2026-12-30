@@ -11,11 +11,24 @@ function conditionLabel(condition: PolicyCheckCondition): string {
     case "selects_policy": return `Selects ${condition.policyKind} policy “${condition.policyName}”`;
     case "byte_limit_at_most": return `Effective byte limit at most ${condition.maxBytes} bytes`;
     case "dead_letter_exchange_is": return `Configured dead-letter exchange is ${routingExchangeLabel(condition.exchangeName)}`;
+    case "delivery_limit_at_most": return `Effective delivery limit at most ${condition.maxDeliveries} deliveries`;
+    case "delayed_retry_type_is": return `Effective delayed retry type is ${condition.retryType}`;
+    case "consumer_timeout_at_most": return `Consumer acknowledgement timeout at most ${condition.timeoutMs} ms`;
+    case "dead_letter_strategy_is": return `Effective dead-letter strategy is ${condition.strategy}`;
   }
 }
 
-function ConditionEvidence({ label, exchange, outcome, targetInGraph }: {
-  label: string; exchange: boolean; outcome: PolicyConditionEvidence; targetInGraph?: boolean | null;
+const SETTING_LABELS = {
+  byte_limit_at_most: { label: "Effective byte limit", unit: " bytes" },
+  dead_letter_exchange_is: { label: "Configured exchange", unit: "" },
+  delivery_limit_at_most: { label: "Effective delivery limit", unit: " deliveries" },
+  delayed_retry_type_is: { label: "Effective delayed retry type", unit: "" },
+  consumer_timeout_at_most: { label: "Consumer acknowledgement timeout", unit: " ms" },
+  dead_letter_strategy_is: { label: "Effective dead-letter strategy", unit: "" },
+};
+
+function ConditionEvidence({ label, kind, outcome, targetInGraph }: {
+  label: string; kind: PolicyCheckCondition["kind"]; outcome: PolicyConditionEvidence; targetInGraph?: boolean | null;
 }) {
   const { selection, setting } = outcome;
   if (selection) {
@@ -24,13 +37,17 @@ function ConditionEvidence({ label, exchange, outcome, targetInGraph }: {
     }
     return <p>{selection.status === "no_selection" ? "Broker reported no selection." : "Policy selection evidence unavailable in this capture."}</p>;
   }
-  if (!setting) return <p>Evidence unavailable.</p>;
-  const value = setting.value === null ? SETTING_STATES[setting.status]
-    : exchange ? routingExchangeLabel(setting.value) : `${setting.value} bytes`;
+  if (!setting || kind === "selects_policy") return <p>Evidence unavailable.</p>;
+  const { label: settingLabel, unit } = SETTING_LABELS[kind];
+  let value: string;
+  if (setting.value === null) value = SETTING_STATES[setting.status];
+  else if (kind === "dead_letter_exchange_is") value = routingExchangeLabel(setting.value);
+  else if (kind === "delivery_limit_at_most" && setting.value.startsWith("-")) value = `Unlimited (${setting.value})`;
+  else value = `${setting.value}${unit}`;
   return <>
-    <p>{exchange ? "Configured exchange" : "Effective byte limit"} · {value}</p>
-    {targetInGraph === false && <p>The configured exchange has no node in this capture’s topology.</p>}
-    <QueueSettingEvidence label={label} setting={setting} />
+    <p>{settingLabel} · {value}</p>
+    {kind === "dead_letter_exchange_is" && targetInGraph === false && <p>The configured exchange has no node in this capture’s topology.</p>}
+    <QueueSettingEvidence label={label} setting={setting} unit={kind === "consumer_timeout_at_most" ? unit : undefined} />
   </>;
 }
 
@@ -44,7 +61,8 @@ export function PolicyConditionResult({ condition, outcome, targetInGraph }: {
   const label = conditionLabel(condition);
   return <>
     <strong>{label}</strong>{" · "}<strong>{outcome.verdict}</strong>
-    <ConditionEvidence label={label} exchange={condition.kind === "dead_letter_exchange_is"}
+    <ConditionEvidence label={label} kind={condition.kind}
       outcome={outcome} targetInGraph={targetInGraph} />
+    {condition.kind === "dead_letter_strategy_is" && <p>Delivery guarantees require runtime evidence.</p>}
   </>;
 }

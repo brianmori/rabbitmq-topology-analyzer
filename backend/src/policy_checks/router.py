@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 
+from core.capture_text import capture_display_policy
 from core.concurrency import blocking_route
 from core.query import NoQuery, SnapshotRevisionQuery  # noqa: TC001 - FastAPI resolves at runtime.
 from core.security import require_viewer
@@ -11,7 +12,13 @@ from core.session import OwnerContext, require_owner_context
 from jobs.models import JobStart, OperationKind, RunStatus
 from jobs.routes import admit_run, owned_run, require_snapshot, validated_start_ids
 from jobs.runtime import get_job_scheduler
-from policy_checks.schemas import PolicyCheckRunResponse, PolicyCheckStartRequest, StoredPolicyCheck
+from policy_checks.schemas import (
+    DeadLetterExchangeIs,
+    PolicyCheckRunResponse,
+    PolicyCheckStartRequest,
+    SelectsPolicy,
+    StoredPolicyCheck,
+)
 from policy_checks.sdk_bridge import execute_policy_check, require_policy_queue
 
 if TYPE_CHECKING:
@@ -67,6 +74,12 @@ def start_policy_check(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, detail="policy_check_queue_invalid"
         ) from exc
+    display = capture_display_policy(fingerprints=snapshot.capture_hash_fingerprints)
+    for condition in request.conditions:
+        if (isinstance(condition, SelectsPolicy) and display(condition.policy_name) is None) or (
+            isinstance(condition, DeadLetterExchangeIs) and display(condition.exchange_name) is None
+        ):
+            raise HTTPException(422, detail="policy_check_name_invalid")
     admission = admit_run(
         JobStart(
             owner_context=owner_context,
@@ -82,6 +95,7 @@ def start_policy_check(
                 ),
             },
             worker=execute_policy_check,
+            capture_hash_fingerprints=snapshot.capture_hash_fingerprints,
         ),
         key,
     )
