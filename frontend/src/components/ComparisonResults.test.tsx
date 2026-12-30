@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import * as api from "../api/topology";
 import type {
   CaptureComparison, ComparisonPage, ComparisonRow, PrincipalComparisonPage, PrincipalComparisonRow,
-  QuorumPlacementRow, QuorumScenarioRow, VhostCapacityRow,
+  QuorumPlacementRow, QuorumScenarioRow, StreamEvidenceRow, VhostCapacityRow,
 } from "../types/comparisons";
 import { ComparisonResults } from "./ComparisonResults";
 import { ComparePermissionExplanation } from "./PermissionExplanation";
@@ -62,6 +62,122 @@ const ordinary: PrincipalComparisonPage = {
     }],
   }],
 };
+
+const zeroOffset = { status: "known", value: "0", evidence: [], uncertainties: [] } as const;
+const appliedOffset = {
+  status: "unknown", value: null, evidence: [], uncertainties: ["stream_creation_configuration_not_captured"],
+  declaredArgument: zeroOffset, observedArgument: zeroOffset, argumentsConflict: false,
+} as const;
+
+it("keeps independent stream pages, counts, evidence gaps and keyboard focus", async () => {
+  const user = userEvent.setup();
+  const offset: StreamEvidenceRow = {
+    type: "stream_evidence", setting: "stream_initial_offset", queue: { vhost: "/payments", name: "events-archive" },
+    before: appliedOffset,
+    after: {
+      ...appliedOffset, argumentsConflict: true, observedArgument: { ...zeroOffset, value: "4611686018427387903" },
+      uncertainties: ["conflicting_evidence", "stream_creation_configuration_not_captured"],
+    },
+  };
+  const gaps = { beforeGaps: [], afterGaps: ["queues_not_captured"], indeterminate: true } as const;
+  const readPage = vi.spyOn(api, "fetchComparisonPage").mockImplementation(async (_, category, start) => {
+    const empty = category === "stream_evidence_unavailable";
+    return {
+      comparisonId, expiresAt, category, offset: start, limit: 20, total: empty ? 0 : 21,
+      items: empty ? [] : start === 20 ? [offset] : Array.from({ length: 20 }, (_, index) => ({
+        ...offset, queue: { vhost: "/ops", name: `events-${index}` },
+      })),
+    };
+  });
+  render(<ComparisonResults expectation={null} result={{ ...result, categories: [
+    { ...gaps, category: "stream_evidence_changed", count: 21 },
+    { ...gaps, category: "stream_evidence_conflicts", count: 21 },
+    { ...gaps, category: "stream_evidence_unavailable", count: 0 },
+  ] }} />);
+
+  const select = screen.getByRole("combobox", { name: "Result category" });
+  expect(within(select).getByRole("group", { name: "Stream evidence" })).toBeVisible();
+  expect(await screen.findByText("Rows 1–20 of 21")).toBeVisible();
+  const next = screen.getByRole("button", { name: "Next" });
+  next.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText("Row 21 of 21")).toBeVisible();
+  expect(next).toHaveFocus();
+  expect(screen.getByText("4611686018427387903", { exact: true })).toBeVisible();
+  expect(screen.getByText("Declared and observed arguments conflict.")).toBeVisible();
+  expect(screen.getByText(/Matching inputs cannot establish the value used at creation/)).toBeVisible();
+  expect(screen.getByText(/Queue “events-archive” in vhost “\/payments”/)).toBeVisible();
+  expect(readPage).toHaveBeenLastCalledWith(comparisonId, "stream_evidence_changed", 20, expect.any(AbortSignal));
+
+  select.focus();
+  await user.selectOptions(select, "stream_evidence_conflicts");
+  expect(await screen.findByText("Rows 1–20 of 21")).toBeVisible();
+  expect(select).toHaveFocus();
+  expect(readPage).toHaveBeenLastCalledWith(comparisonId, "stream_evidence_conflicts", 0, expect.any(AbortSignal));
+  await user.selectOptions(select, "stream_evidence_unavailable");
+  expect(await screen.findByText("No unavailable stream inputs were reported.")).toBeVisible();
+  expect(screen.getByText("After:", { exact: true }).parentElement).toHaveTextContent(/The definitions export is missing the queues section/);
+  expect(screen.getByText("Incomplete evidence")).toBeVisible();
+  expect(readPage).toHaveBeenLastCalledWith(comparisonId, "stream_evidence_unavailable", 0, expect.any(AbortSignal));
+});
+
+it("keeps stream input states and segment policy evidence distinct on each side", async () => {
+  const emptyArgument = { status: "unset", value: null, evidence: [], uncertainties: [] } as const;
+  const segment: StreamEvidenceRow = {
+    type: "stream_evidence", queue: { vhost: "/payments", name: null }, setting: "stream_max_segment_size_bytes",
+    before: {
+      ...appliedOffset,
+      observedArgument: emptyArgument,
+      declaredArgument: { ...emptyArgument, status: "known" },
+      evidence: [{ source: "regular_policy", policyName: "segments", value: "8192", valueOmitted: false }],
+    },
+    after: {
+      ...appliedOffset,
+      status: "not_applicable", uncertainties: [],
+      declaredArgument: { ...emptyArgument, status: "known", value: "1048576" },
+      observedArgument: { ...emptyArgument, status: "unknown", uncertainties: ["captured_null"] },
+      evidence: [{ source: "effective_policy", policyName: null, value: null, valueOmitted: true }],
+    },
+  };
+  vi.spyOn(api, "fetchComparisonPage").mockResolvedValue({
+    comparisonId, expiresAt, category: "stream_evidence_changed", offset: 0, limit: 20, total: 1, items: [segment],
+  });
+  render(<ComparisonResults expectation={null} result={{ ...result, categories: [
+    { ...noGaps, category: "stream_evidence_changed", count: 1, indeterminate: false },
+  ] }} />);
+  await screen.findByText("Queue (name withheld) in vhost “/payments”");
+  const before = within(screen.getByText("Before", { exact: true }).closest("div")!);
+  expect(before.getByText("Value withheld")).toBeVisible();
+  expect(before.getByText("Unset")).toBeVisible();
+  expect(before.getByText("Regular policy (segments) · 8192 bytes")).toBeVisible();
+  const after = within(screen.getByText("After", { exact: true }).closest("div")!);
+  expect(after.getByText("Inapplicable")).toBeVisible();
+  expect(after.getByText("1048576 bytes")).toBeVisible();
+  expect(after.getByText("Unknown")).toBeVisible();
+  expect(after.getByText(/Capture contains an explicit null/)).toBeVisible();
+  expect(after.getByText("Effective policy · Value omitted")).toBeVisible();
+});
+
+it("keeps withheld declaration names distinct from virtual host rows", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(api, "fetchComparisonPage").mockImplementation(async (_, category) => ({
+    comparisonId, expiresAt, category, offset: 0, limit: 20, total: 1,
+    items: [{
+      type: "declaration", change: "attributes", vhost: "/payments", name: null,
+      changedFields: [category === "vhosts" ? "default_queue_type" : "definition"], indeterminateFields: [],
+    }],
+  }));
+  render(<ComparisonResults expectation={null} result={{ ...result, categories: [
+    { ...noGaps, category: "regular_policies", count: 1, indeterminate: false },
+    { ...noGaps, category: "vhosts", count: 1, indeterminate: false },
+  ] }} />);
+
+  expect(await screen.findByRole("listitem")).toHaveTextContent("(name withheld) in /payments");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Result category" }), "vhosts");
+  const vhost = await screen.findByRole("listitem");
+  expect(vhost).toHaveTextContent("/payments");
+  expect(vhost).not.toHaveTextContent("(name withheld)");
+});
 
 it("shows exact quorum setting changes alongside unavailable timeout evidence", async () => {
   const queue = { name: "orders", vhost: "/ops" };

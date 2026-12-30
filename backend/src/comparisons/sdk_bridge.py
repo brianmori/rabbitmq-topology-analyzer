@@ -40,6 +40,7 @@ from comparisons.schemas import (
     RoutingOutcome,
     SelectionObservation,
     StoredComparisonSummary,
+    StreamEvidenceRow,
     VhostCapacityRow,
     VhostCapacitySide,
 )
@@ -49,7 +50,11 @@ from jobs.worker import publish_worker_result
 from policy_checks.sdk_bridge import build_policy_contract, serialize_policy_condition
 from topology.permission_operation_schemas import PermissionExampleComparison
 from topology.permission_operations import build_permission_batch, project_permission_explanation
-from topology.queue_settings import display_queue_setting_token, serialize_queue_setting
+from topology.queue_settings import (
+    display_queue_setting_token,
+    serialize_queue_setting,
+    serialize_stream_creation_setting,
+)
 from topology.sdk_bridge import serialize_vhost_cap
 
 if TYPE_CHECKING:
@@ -69,6 +74,8 @@ if TYPE_CHECKING:
         PolicySelectionComparison,
         QueueSettingsComparison,
         QuorumResilienceComparison,
+        StreamConfigurationEvidenceChange,
+        StreamConfigurationEvidenceComparison,
         VhostCapacity,
         VhostCapacityComparison,
     )
@@ -178,8 +185,8 @@ def _contracts(selection: ExpectationInput | None) -> tuple[RoutingContract, ...
     )
 
 
-def _resource(node: NodeId) -> ResourceIdentity:
-    return ResourceIdentity(vhost=node.vhost, name=node.name, kind=node.kind)
+def _resource(node: NodeId, display: CaptureDisplay) -> ResourceIdentity:
+    return ResourceIdentity(vhost=display(node.vhost), name=display(node.name), kind=node.kind)
 
 
 def _quorum_request(
@@ -208,10 +215,14 @@ def _quorum_request(
 
 
 def _declaration_rows[T: (str, NodeId, PolicyId)](
-    change: DeclarationComparison[T],
+    change: DeclarationComparison[T], display: CaptureDisplay
 ) -> Iterator[DeclarationRow]:
-    def identity(key: T) -> tuple[str, str | None]:
-        return (key, None) if isinstance(key, str) else (key.vhost, key.name)
+    def identity(key: T) -> tuple[str | None, str | None]:
+        return (
+            (display(key), None)
+            if isinstance(key, str)
+            else (display(key.vhost), display(key.name))
+        )
 
     for key in change.added:
         vhost, name = identity(key)
@@ -234,32 +245,34 @@ def _declaration_rows[T: (str, NodeId, PolicyId)](
         )
 
 
-def _binding_rows(change: BindingComparison) -> Iterator[BindingRow]:
+def _binding_rows(change: BindingComparison, display: CaptureDisplay) -> Iterator[BindingRow]:
     for state in ("added", "removed"):
         edges = change.added if state == "added" else change.removed
         for edge in edges:
             yield BindingRow(
                 change=state,
-                source=_resource(edge.source),
-                target=_resource(edge.target),
-                routing_key=edge.routing_key,
+                source=_resource(edge.source, display),
+                target=_resource(edge.target, display),
+                routing_key=display(edge.routing_key),
             )
 
 
-def _observation(selection: PolicySelection) -> SelectionObservation:
-    return SelectionObservation(status=selection.status, policy_name=selection.policy_name)
+def _observation(selection: PolicySelection, display: CaptureDisplay) -> SelectionObservation:
+    return SelectionObservation(status=selection.status, policy_name=display(selection.policy_name))
 
 
-def _selection_rows(change: PolicySelectionComparison) -> Iterator[PolicySelectionRow]:
+def _selection_rows(
+    change: PolicySelectionComparison, display: CaptureDisplay
+) -> Iterator[PolicySelectionRow]:
     for state in ("changed", "unavailable"):
         rows = change.changed if state == "changed" else change.unavailable
         for row in rows:
             yield PolicySelectionRow(
                 change=state,
-                resource=_resource(row.before.resource),
+                resource=_resource(row.before.resource, display),
                 policy_kind=row.before.kind,
-                before=_observation(row.before),
-                after=_observation(row.after),
+                before=_observation(row.before, display),
+                after=_observation(row.after, display),
             )
 
 
@@ -375,13 +388,38 @@ def _category_summary(
 
 
 def _declaration_group[T: (str, NodeId, PolicyId)](
-    category: ComparisonCategory, change: DeclarationComparison[T]
+    category: ComparisonCategory, change: DeclarationComparison[T], display: CaptureDisplay
 ) -> tuple[CategorySummary, Iterator[DeclarationRow]]:
     count = len(change.added) + len(change.removed) + len(change.attributes)
     return (
         _category_summary(category, count, change.evidence, change.indeterminate),
-        _declaration_rows(change),
+        _declaration_rows(change, display),
     )
+
+
+def _stream_evidence_row(
+    row: StreamConfigurationEvidenceChange, display: CaptureDisplay
+) -> StreamEvidenceRow:
+    return StreamEvidenceRow(
+        queue=QueueSettingIdentity(vhost=display(row.queue.vhost), name=display(row.queue.name)),
+        setting=row.setting,
+        before=serialize_stream_creation_setting(row.before, display),
+        after=serialize_stream_creation_setting(row.after, display),
+    )
+
+
+def _stream_evidence_groups(
+    stream: StreamConfigurationEvidenceComparison, display: CaptureDisplay
+) -> Iterator[tuple[CategorySummary, Iterator[StreamEvidenceRow]]]:
+    for category, rows in (
+        (ComparisonCategory.STREAM_EVIDENCE_CHANGED, stream.changed),
+        (ComparisonCategory.STREAM_EVIDENCE_CONFLICTS, stream.conflicts),
+        (ComparisonCategory.STREAM_EVIDENCE_UNAVAILABLE, stream.unavailable),
+    ):
+        yield (
+            _category_summary(category, len(rows), stream.evidence, stream.indeterminate),
+            (_stream_evidence_row(row, display) for row in rows),
+        )
 
 
 def _quorum_groups(
@@ -431,12 +469,16 @@ def _encode(
     permissions = project_permission_rows(comparison, display=display)
     publication = project_publication_report(comparison.publication_reachability, display)
     groups = (
-        _declaration_group(ComparisonCategory.VHOSTS, comparison.vhosts),
-        _declaration_group(ComparisonCategory.QUEUES, comparison.queues),
-        _declaration_group(ComparisonCategory.EXCHANGES, comparison.exchanges),
-        _declaration_group(ComparisonCategory.SHOVELS, comparison.shovels),
-        _declaration_group(ComparisonCategory.REGULAR_POLICIES, comparison.regular_policies),
-        _declaration_group(ComparisonCategory.OPERATOR_POLICIES, comparison.operator_policies),
+        _declaration_group(ComparisonCategory.VHOSTS, comparison.vhosts, display),
+        _declaration_group(ComparisonCategory.QUEUES, comparison.queues, display),
+        _declaration_group(ComparisonCategory.EXCHANGES, comparison.exchanges, display),
+        _declaration_group(ComparisonCategory.SHOVELS, comparison.shovels, display),
+        _declaration_group(
+            ComparisonCategory.REGULAR_POLICIES, comparison.regular_policies, display
+        ),
+        _declaration_group(
+            ComparisonCategory.OPERATOR_POLICIES, comparison.operator_policies, display
+        ),
         (
             _category_summary(
                 ComparisonCategory.BINDINGS,
@@ -444,7 +486,7 @@ def _encode(
                 bindings.evidence,
                 bindings.indeterminate,
             ),
-            _binding_rows(bindings),
+            _binding_rows(bindings, display),
         ),
         (
             _category_summary(
@@ -453,7 +495,7 @@ def _encode(
                 selections.evidence,
                 selections.indeterminate,
             ),
-            _selection_rows(selections),
+            _selection_rows(selections, display),
         ),
         (
             _category_summary(
@@ -473,6 +515,7 @@ def _encode(
             ),
             _vhost_capacity_rows(capacity, display),
         ),
+        *_stream_evidence_groups(comparison.stream_configuration_evidence, display),
         *_quorum_groups(comparison.quorum_resilience, display),
         *(publication.groups if publication is not None else ()),
     )

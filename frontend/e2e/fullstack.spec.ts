@@ -1090,6 +1090,97 @@ test("compares quorum delivery changes and unavailable timeouts without a scenar
   }
 });
 
+test("pages overlapping stream evidence through FastAPI without a loaded graph", async ({ page }) => {
+  const queueNames = Array.from({ length: 19 }, (_, index) => `stream-${String(index).padStart(2, "0")}`);
+  const queues = [
+    ...[...queueNames, "events-archive"].map((name) => ({ vhost: "/ops", name })),
+    { vhost: "/payments", name: "events-archive" },
+  ].map((queue) => ({
+    ...queue, durable: true, auto_delete: false,
+    arguments: { "x-queue-type": "stream", "x-stream-initial-offset": 0, "x-max-age": "2h" },
+  }));
+  const jsonFile = (name: string, value: unknown) => ({
+    name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(value)),
+  });
+  const definitions = jsonFile("streams.definitions.json", {
+    rabbitmq_version: "4.4.2", vhosts: [{ name: "/ops" }, { name: "/payments" }],
+    global_parameters: [{ name: "internal_cluster_id", value: "comparison-stream-fixture" }],
+    queues, exchanges: [], bindings: [], parameters: [], policies: [],
+  });
+  const observations = (offset: (vhost: string) => number | null) => jsonFile("streams.queues.json", queues.map((queue) => ({
+    ...queue, type: "stream", node: "rabbit@fixture", state: "running",
+    arguments: { ...queue.arguments, "x-stream-initial-offset": offset(queue.vhost) },
+    policy: null, operator_policy: null, effective_policy_definition: {},
+  })));
+  const exchanges = resolve(import.meta.dirname, "fixtures/static/queue-limits.exchanges.json");
+
+  // Only the catalogue is stubbed. Submissions and result pages use the real FastAPI/SDK worker.
+  await page.route("**/api/analyses", (route) => route.fulfill({ json: { static: [], session: [] } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
+  const open = page.getByRole("button", { name: "Compare captures", exact: true });
+  await open.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Compare captures" });
+  for (const [side, offset] of [["Before", 0], ["After", 42]] as const) {
+    await dialog.getByLabel(`${side} definitions export`).setInputFiles(definitions);
+    await dialog.getByRole("group", { name: side, exact: true }).getByText("Optional observations and hosts").press("Enter");
+    await dialog.getByLabel(`${side} queue observations`).setInputFiles(observations(() => offset));
+    await dialog.getByLabel(`${side} exchange observations`).setInputFiles(exchanges);
+  }
+  const run = async () => {
+    const submitted = page.waitForResponse((response) => isApiResponse(response, "POST", "/api/capture-comparisons"));
+    await dialog.getByRole("button", { name: "Run comparison" }).press("Enter");
+    expect((await submitted).status()).toBe(201);
+  };
+  await run();
+
+  const results = dialog.getByRole("region", { name: "Comparison results" });
+  const category = results.getByLabel("Result category");
+  await category.focus();
+  await category.selectOption("stream_evidence_changed");
+  await expect(category).toBeFocused();
+  await expect(results.getByRole("status")).toHaveText("Rows 1–20 of 21");
+  const next = results.getByRole("button", { name: "Next", exact: true });
+  await next.press("Enter");
+  await expect(next).toBeFocused();
+  await expect(results.getByRole("status")).toHaveText("Row 21 of 21");
+  const rows = results.locator(".comparison-changes > li");
+  await expect(rows).toContainText("Queue “events-archive” in vhost “/payments”");
+  const before = rows.getByText("Before", { exact: true }).locator("xpath=following-sibling::dd[1]");
+  const after = rows.getByText("After", { exact: true }).locator("xpath=following-sibling::dd[1]");
+  await expect(before.getByText("0", { exact: true })).toHaveCount(2);
+  await expect(after.getByText("42", { exact: true })).toBeVisible();
+  await expect(after.getByText("Unknown", { exact: true })).toBeVisible();
+  await expect(after.getByText("Declared and observed arguments conflict.")).toBeVisible();
+  await expect(results.getByText(/A stream can be recreated under the same name/)).toBeVisible();
+
+  await category.selectOption("stream_evidence_conflicts");
+  await expect(results.getByRole("status")).toHaveText("Rows 1–20 of 21");
+  await category.selectOption("stream_evidence_unavailable");
+  await expect(results.getByRole("status")).toHaveText("No unavailable stream inputs were reported.");
+  await expect(results.getByText("Incomplete evidence")).toBeVisible();
+  await category.selectOption("effective_queue_settings");
+  await expect(results.getByRole("status")).toHaveText("No differences found.");
+
+  const edit = dialog.getByRole("button", { name: "Edit inputs" });
+  await edit.press("Enter");
+  await expect(dialog.getByRole("button", { name: "Hide inputs" })).toBeFocused();
+  await expect(dialog.getByLabel("Before definitions export")).toHaveValue(/streams\.definitions\.json/);
+  await dialog.getByLabel("After queue observations").setInputFiles(observations((vhost) => vhost === "/payments" ? null : 0));
+  await run();
+  await expect(results.getByRole("heading", { name: "Comparison results" })).toBeFocused();
+  for (const view of ["stream_evidence_changed", "stream_evidence_conflicts", "stream_evidence_unavailable"]) {
+    await category.selectOption(view);
+    await expect(results.getByRole("status")).toHaveText("Row 1 of 1");
+    await expect(rows).toContainText("Queue “events-archive” in vhost “/payments”");
+    const observed = after.getByText("Observed", { exact: true }).locator("xpath=following-sibling::dd[1]");
+    await expect(observed.getByText(/Capture contains an explicit null/)).toBeVisible();
+  }
+  await page.keyboard.press("Escape");
+  await expect(open).toBeFocused();
+  await expect(page.getByRole("heading", { name: "No captures available" })).toBeVisible();
+});
+
 test("guides an analyst through missing capture inputs and cluster confirmation", async ({ page }) => {
   const before = await readFile(resolve(import.meta.dirname, "fixtures/static/routing-fanout.definitions.json"));
   const after = JSON.parse(before.toString());

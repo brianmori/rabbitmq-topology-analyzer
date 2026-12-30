@@ -1,6 +1,7 @@
 import type {
   ConfiguredVhostCap, PolicyCheckCondition, PolicyConditionEvidence,
-  QueueLimitSetting, QuorumDomainAssignment, QuorumQueueRow, RoutingExpectation, RoutingResult, RoutingUncertainty, TopologyNodeKind,
+  QueueLimitSetting, QuorumDomainAssignment, QuorumQueueRow, RoutingExpectation, RoutingResult, RoutingUncertainty,
+  StreamCreationSetting, TopologyNodeKind,
 } from "./topology";
 import type { PermissionOperationComparison } from "./permissionOperations";
 import type { PublicationChangeRow, PublicationComparison, PublicationIssueRow } from "./publication";
@@ -29,7 +30,13 @@ export interface ComparisonQuorumRequest {
 export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
   | "regular_policies" | "operator_policies" | "bindings" | "policy_selections" | "effective_queue_settings"
   | "vhost_capacity" | "quorum_placement" | "quorum_domains" | "quorum_scenario" | "principals"
-  | "publication_queues" | "publication_before_issues" | "publication_after_issues";
+  | "publication_queues" | "publication_before_issues" | "publication_after_issues" | StreamEvidenceCategory;
+
+export const COMPARISON_PAGE_SIZE = 20;
+
+export type StreamEvidenceCategory = "stream_evidence_changed" | "stream_evidence_conflicts" | "stream_evidence_unavailable";
+
+export type StreamEvidenceSetting = "stream_initial_offset" | "stream_max_segment_size_bytes";
 
 export type EffectiveQueueSetting = "message_ttl_ms" | "queue_expiry_ms" | "max_length"
   | "max_length_bytes" | "overflow" | "stream_max_age_ms" | "stream_max_length_bytes" | "dead_letter_exchange"
@@ -79,9 +86,9 @@ export interface CaptureComparison {
   permissionEvidence: { ordinary: ComparisonSideGaps; topic: ComparisonSideGaps; users: ComparisonSideGaps };
 }
 
-interface ComparisonResource {
-  vhost: string;
-  name: string;
+export interface ComparisonResource {
+  vhost: string | null;
+  name: string | null;
   kind: TopologyNodeKind;
 }
 
@@ -248,7 +255,7 @@ export type ComparisonRow =
   | {
     type: "declaration";
     change: "added" | "removed" | "attributes";
-    vhost: string;
+    vhost: string | null;
     name: string | null;
     changedFields: ReadonlyArray<string>;
     indeterminateFields: ReadonlyArray<string>;
@@ -276,6 +283,7 @@ export type ComparisonRow =
     before: QueueLimitSetting;
     after: QueueLimitSetting;
   }
+  | StreamEvidenceRow
   | VhostCapacityRow
   | QuorumPlacementRow
   | QuorumDomainRow
@@ -283,6 +291,14 @@ export type ComparisonRow =
   | PublicationChangeRow
   | PublicationIssueRow
   | PrincipalComparisonRow;
+
+export interface StreamEvidenceRow {
+  type: "stream_evidence";
+  queue: { vhost: string | null; name: string | null };
+  setting: StreamEvidenceSetting;
+  before: StreamCreationSetting;
+  after: StreamCreationSetting;
+}
 
 export interface ComparisonPage {
   comparisonId: string;

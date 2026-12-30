@@ -80,7 +80,8 @@ export function StreamCreationEvidence({ label, setting, unit = "" }: {
           <strong>{setting.value === null ? STREAM_STATUS_LABELS[setting.status] : `${setting.value}${unit}`}</strong>
           <QueueSettingEvidence label={label} unit={unit} showUncertaintyCodes setting={{
             ...setting,
-            evidence: setting.value === null ? setting.evidence.filter(({ value }) => value !== null) : [],
+            evidence: setting.value === null
+              ? setting.evidence.filter(({ value, valueOmitted }) => value !== null || valueOmitted) : [],
           }} />
         </dd>
       </Fragment>
