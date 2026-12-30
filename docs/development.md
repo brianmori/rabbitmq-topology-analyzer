@@ -83,12 +83,18 @@ the [checks below](#checks) on the final committed candidate before publication.
 
 Install [just](https://just.systems/), Helm 4.3.3, and the pinned Chromium
 browser described below. Before committing or pushing changes to application
-code or tests, run the same suite as GitHub Actions' **Build and test** job
-from the repository root.
+code or tests, run the full CI suite from the repository root.
 
 ```bash
 just ci
 ```
+
+GitHub Actions runs static checks, frontend tests, and one group of backend
+tests in a job that runs alongside the topology and report backend tests.
+The two pytest groups use complementary filters. Two more jobs run the
+full-stack Playwright spec and all remaining browser tests with independent
+servers. The required **Build and test** check passes when all four jobs
+succeed. `just ci` runs the full suites locally without filters.
 
 While iterating, run the individual parts with `just check` for static checks,
 `just test` for the backend and frontend test suites, and `just e2e` for the

@@ -15,24 +15,33 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # These backend modules accounted for roughly half of pytest's runtime.
+  CI_BACKEND_REPORT_TESTS: >-
+    test_topology_api or test_quorum_api or test_principal_permissions_api or
+    test_publication_reachability_api or test_routing_api
+  CI_FULLSTACK_SPEC: 'fullstack\.spec\.ts'
+
 jobs:
-  build-and-test:
-    name: Build and test
+  quality-and-tests:
+    name: Quality checks and tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
+    env: &locked-dependencies
       # Install the committed registry lock without resolving newer packages.
       UV_LOCKED: "true"
-    defaults:
+    defaults: &bash-defaults
       run:
         shell: bash
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install uv
+      - &install-uv
+        name: Install uv
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "0.14.0"
@@ -42,17 +51,20 @@ jobs:
             backend/uv.lock
             backend/.python-version
 
-      - name: Install project Python
+      - &install-python
+        name: Install project Python
         working-directory: backend
         # Reads backend/.python-version; there is deliberately no version matrix.
         run: uv python install
 
-      - name: Install just
+      - &install-just
+        name: Install just
         uses: extractions/setup-just@v4
         with:
           just-version: "1.59.0"
 
-      - name: Install pnpm
+      - &install-pnpm
+        name: Install pnpm
         uses: pnpm/setup@v3
         with:
           version: "12.30.1"
@@ -67,28 +79,31 @@ jobs:
           version: v4.3.3
           checksum-policy: required
 
-      - name: Install backend dependencies from published packages
+      - &install-backend-dependencies
+        name: Install backend dependencies from published packages
         working-directory: backend
         run: uv sync --locked --group dev
 
-      - name: Verify Python and published SDK installation
+      - &verify-backend-dependencies
+        name: Verify Python and published SDK installation
         working-directory: backend
         run: |
           uv run --locked python --version
           uv run --locked python -c 'from importlib.metadata import version; import rabbitmq_management_sdk as sdk; assert "site-packages" in str(sdk.__file__), sdk.__file__; print("Published SDK:", version("rabbitmq-management-sdk"))'
 
-      - name: Install frontend dependencies
+      - &install-frontend-dependencies
+        name: Install frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile
 
-      - name: Install pinned Chromium and system dependencies
-        working-directory: frontend
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Run static checks and Helm validation
+        run: just check
 
-      - name: Run quality, production frontend build, and all tests
-        # Includes Helm lint/render checks, pytest, Vitest, and real-browser
-        # none/OIDC/Basic journeys using the deterministic local provider.
-        run: just ci
+      - name: Run backend tests outside the report group
+        run: just -- backend-test -k "not ($CI_BACKEND_REPORT_TESTS)"
+
+      - name: Run frontend tests
+        run: just frontend-test
 
       - name: Build backend wheel and source distribution
         working-directory: backend
@@ -109,17 +124,93 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  backend-report-tests:
+    name: Backend report tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: *locked-dependencies
+    defaults: *bash-defaults
+    steps:
+      - *checkout
+      - *install-uv
+      - *install-python
+      - *install-just
+      - *install-backend-dependencies
+      - *verify-backend-dependencies
+
+      - name: Run topology and report backend tests
+        run: just -- backend-test -k "$CI_BACKEND_REPORT_TESTS"
+
+  e2e-fullstack:
+    name: End-to-end tests (full stack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      UV_LOCKED: "true"
+      CI_E2E_FILTER: --grep
+    defaults: *bash-defaults
+    steps: &browser-test-steps
+      - *checkout
+      - *install-uv
+      - *install-python
+      - *install-just
+      - *install-pnpm
+      - *install-backend-dependencies
+      - *verify-backend-dependencies
+      - *install-frontend-dependencies
+
+      - name: Install pinned Chromium and system dependencies
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run browser acceptance tests
+        run: just -- e2e "$CI_E2E_FILTER" "$CI_FULLSTACK_SPEC"
+
       - name: Upload browser failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: browser-failure-diagnostics
+          name: browser-failure-diagnostics-${{ github.job }}
           # Do not upload the uv cache stored elsewhere in test-results.
           path: |
             frontend/test-results/**/trace.zip
             frontend/test-results/**/error-context.md
           if-no-files-found: ignore
           retention-days: 7
+
+  e2e-release-and-auth:
+    name: End-to-end tests (release and authentication)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      UV_LOCKED: "true"
+      CI_E2E_FILTER: --grep-invert
+    defaults: *bash-defaults
+    steps: *browser-test-steps
+
+  # The main branch ruleset requires this check by name.
+  build-and-test:
+    name: Build and test
+    needs: [quality-and-tests, backend-report-tests, e2e-fullstack, e2e-release-and-auth]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every test job to pass
+        shell: bash
+        env:
+          QUALITY_RESULT: ${{ needs.quality-and-tests.result }}
+          BACKEND_REPORT_RESULT: ${{ needs.backend-report-tests.result }}
+          E2E_FULLSTACK_RESULT: ${{ needs.e2e-fullstack.result }}
+          E2E_RELEASE_AND_AUTH_RESULT: ${{ needs.e2e-release-and-auth.result }}
+        run: |
+          printf '%s: %s\n' \
+            'Quality checks and tests' "$QUALITY_RESULT" \
+            'Backend report tests' "$BACKEND_REPORT_RESULT" \
+            'End-to-end tests (full stack)' "$E2E_FULLSTACK_RESULT" \
+            'End-to-end tests (release and authentication)' "$E2E_RELEASE_AND_AUTH_RESULT"
+          [[ "$QUALITY_RESULT" == success && "$BACKEND_REPORT_RESULT" == success &&
+             "$E2E_FULLSTACK_RESULT" == success && "$E2E_RELEASE_AND_AUTH_RESULT" == success ]]
 
   container:
     name: Container (${{ matrix.platform }})
