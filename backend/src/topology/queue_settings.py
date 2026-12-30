@@ -3,7 +3,14 @@
 import re
 from typing import TYPE_CHECKING
 
-from topology.schemas import QueueLimitEvidence, QueueLimitSetting, QueueOverflowMode
+from rabbitmq_management_sdk.topology import StreamInitialOffset, StreamSegmentSize
+
+from topology.schemas import (
+    QueueLimitEvidence,
+    QueueLimitSetting,
+    QueueOverflowMode,
+    StreamCreationSetting,
+)
 
 if TYPE_CHECKING:
     from rabbitmq_management_sdk.topology import ConfigurationEvidence, ConfigurationValue
@@ -122,4 +129,34 @@ def serialize_queue_setting[T: str](
             for item in setting.evidence
         ),
         uncertainties=setting.uncertainties,
+    )
+
+
+def serialize_stream_creation_setting(
+    setting: ConfigurationValue[int], display: CaptureDisplay
+) -> StreamCreationSetting:
+    """Project the SDK's applied state, captured inputs, and conflict decision."""
+    if not isinstance(setting, (StreamInitialOffset, StreamSegmentSize)):
+        # The SDK can return unsplit segment evidence for a topology without retained limits.
+        setting = StreamSegmentSize(
+            value=setting.value,
+            status=setting.status,
+            evidence=setting.evidence,
+            uncertainties=setting.uncertainties,
+        )
+
+    def numeric(value: ConfigurationValue[int]) -> QueueLimitSetting[str]:
+        return serialize_queue_setting(
+            value, None if value.value is None else str(value.value), display_text=display
+        )
+
+    applied = numeric(setting)
+    return StreamCreationSetting(
+        status=applied.status,
+        value=applied.value,
+        evidence=applied.evidence,
+        uncertainties=applied.uncertainties,
+        declared_argument=numeric(setting.declared_argument),
+        observed_argument=numeric(setting.observed_argument),
+        arguments_conflict=setting.arguments_conflict,
     )

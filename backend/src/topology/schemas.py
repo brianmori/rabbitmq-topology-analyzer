@@ -537,6 +537,14 @@ class QueueLimitSetting[T: str](CamelModel):
     uncertainties: tuple[ConfigurationUncertainty, ...]
 
 
+class StreamCreationSetting(QueueLimitSetting[str]):
+    """Applied state and independent captured arguments for a stream setting."""
+
+    declared_argument: QueueLimitSetting[str]
+    observed_argument: QueueLimitSetting[str]
+    arguments_conflict: bool
+
+
 class QuorumDeliverySettings(CamelModel):
     """Captured quorum delivery settings and SDK configuration issues."""
 
@@ -567,7 +575,8 @@ class QueueLimitsRow(CamelModel):
     overflow: QueueLimitSetting[QueueOverflowMode]
     stream_max_age_ms: QueueLimitSetting[str]
     stream_max_length_bytes: QueueLimitSetting[str]
-    stream_max_segment_size_bytes: QueueLimitSetting[str] | None
+    stream_max_segment_size_bytes: StreamCreationSetting | None
+    stream_initial_offset: StreamCreationSetting | None
     stream_retention_status: StreamRetentionStatus | None
     quorum_delivery: QuorumDeliverySettings | None
 

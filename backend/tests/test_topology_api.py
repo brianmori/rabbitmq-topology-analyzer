@@ -874,6 +874,15 @@ def queue_limits_capture_dir(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def _stream_argument_value(source: str, value: str) -> dict[str, object]:
+    return {
+        "status": "known",
+        "value": value,
+        "evidence": [{"source": source, "policyName": None, "value": value, "valueOmitted": False}],
+        "uncertainties": [],
+    }
+
+
 def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
     monkeypatch: pytest.MonkeyPatch, queue_limits_capture_dir: Path
 ) -> None:
@@ -925,6 +934,7 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
             "streamMaxAgeMs",
             "streamMaxLengthBytes",
             "streamMaxSegmentSizeBytes",
+            "streamInitialOffset",
             "streamRetentionStatus",
             "quorumDelivery",
         }
@@ -960,6 +970,7 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
         assert classic["overflow"]["evidence"][0]["source"] == "broker_default"
         assert classic["streamMaxAgeMs"]["status"] == "not_applicable"
         assert classic["streamMaxSegmentSizeBytes"] is None
+        assert classic["streamInitialOffset"] is None
 
         quorum = rows["/ops", "events"]
         assert quorum["queueType"] == "quorum"
@@ -967,6 +978,7 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
         assert quorum["maxLengthBytes"]["value"] == "8192"
         assert quorum["overflow"]["value"] == "reject-publish"
         assert quorum["streamMaxSegmentSizeBytes"] is None
+        assert quorum["streamInitialOffset"] is None
         stream = rows["/payments", "events-archive"]
         assert stream["queueType"] == "stream"
         assert stream["quorumDelivery"] is None
@@ -989,6 +1001,9 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
                 for source in ("observed_queue_argument", "queue_argument")
             ],
             "uncertainties": ["stream_creation_configuration_not_captured"],
+            "declaredArgument": _stream_argument_value("queue_argument", "1048576"),
+            "observedArgument": _stream_argument_value("observed_queue_argument", "1048576"),
+            "argumentsConflict": False,
         }
         unbounded = rows["/ops", "unbounded"]
         assert unbounded["streamRetentionStatus"] == "missing"
@@ -997,6 +1012,8 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
         assert unbounded["streamMaxSegmentSizeBytes"] == {
             **segment,
             "evidence": [{**item, "value": "4194304"} for item in segment["evidence"]],
+            "declaredArgument": _stream_argument_value("queue_argument", "4194304"),
+            "observedArgument": _stream_argument_value("observed_queue_argument", "4194304"),
         }
         opaque = rows["/ops", "opaque-retention"]
         assert opaque["streamRetentionStatus"] == "indeterminate"
@@ -1040,9 +1057,20 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
             "uncertainties": ["policy_selection_not_captured"],
         }
         assert definitions["/ops", "events"] == quorum
-        assert definitions["/payments", "events-archive"] == {
-            **stream,
-            "streamMaxSegmentSizeBytes": {**segment, "evidence": segment["evidence"][1:]},
+        definitions_stream = definitions["/payments", "events-archive"]
+        segment_without_observations = {
+            **segment,
+            "evidence": segment["evidence"][1:],
+            "observedArgument": {
+                "status": "unknown",
+                "value": None,
+                "evidence": [],
+                "uncertainties": ["observations_not_captured"],
+            },
+        }
+        assert {k: v for k, v in definitions_stream.items() if k != "streamInitialOffset"} == {
+            **{k: v for k, v in stream.items() if k != "streamInitialOffset"},
+            "streamMaxSegmentSizeBytes": segment_without_observations,
         }
 
 
@@ -1072,6 +1100,220 @@ def test_queue_limits_search_filters_before_paging(monkeypatch: pytest.MonkeyPat
 
 
 _QUEUE_LIMITS = "/api/topology/queue-limits"
+_STREAM_OFFSET_CAPTURE_DIR = Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/static"
+_STREAM_OFFSET_KEY = "x-stream-initial-offset"
+_UNSET_ARGUMENT = ("unset", None, [])
+_ZERO_ARGUMENT = ("known", "0", [])
+_OBSERVED_OFFSET = ("known", "42", [])
+
+
+@pytest.mark.parametrize(
+    ("scenario", "declared", "observed", "conflict"),
+    [
+        ("mismatch", _ZERO_ARGUMENT, _OBSERVED_OFFSET, True),
+        ("matching-zero", _ZERO_ARGUMENT, _ZERO_ARGUMENT, False),
+        (
+            "large",
+            ("known", "4611686018427387903", []),
+            ("known", "4611686018427387903", []),
+            False,
+        ),
+        ("null", ("unknown", None, ["captured_null"]), _OBSERVED_OFFSET, True),
+        ("omitted-key", _UNSET_ARGUMENT, _UNSET_ARGUMENT, False),
+        (
+            "missing-declared-map",
+            ("unknown", None, ["arguments_not_captured"]),
+            _OBSERVED_OFFSET,
+            False,
+        ),
+        (
+            "no-observations",
+            _ZERO_ARGUMENT,
+            ("unknown", None, ["observations_not_captured"]),
+            False,
+        ),
+        ("invalid-text", ("unknown", None, ["invalid_value"]), _OBSERVED_OFFSET, False),
+        ("invalid-integer", ("unknown", None, ["invalid_value"]), _OBSERVED_OFFSET, True),
+        ("older-broker", _ZERO_ARGUMENT, _OBSERVED_OFFSET, True),
+    ],
+)
+def test_stream_initial_offset_uses_exact_spawned_snapshot_evidence(
+    scenario: str,
+    declared: tuple[str, str | None, list[str]],
+    observed: tuple[str, str | None, list[str]],
+    conflict: bool,
+    tmp_path: Path,
+) -> None:
+    definitions = json.loads(
+        (_STREAM_OFFSET_CAPTURE_DIR / "stream-initial-offset.definitions.json").read_bytes()
+    )
+    observations = json.loads(
+        (_STREAM_OFFSET_CAPTURE_DIR / "stream-initial-offset.queues.json").read_bytes()
+    )
+    declarations = next(
+        row
+        for row in definitions["queues"]
+        if row["name"] == "events-archive" and row["vhost"] == "/payments"
+    )
+    observation = next(
+        row
+        for row in observations
+        if row["name"] == "events-archive" and row["vhost"] == "/payments"
+    )
+    private_value = "amqp://fixture:restricted-offset@invalid.example"
+    if scenario == "older-broker":
+        definitions["rabbitmq_version"] = "4.3.9"
+    if scenario == "matching-zero":
+        observation["arguments"][_STREAM_OFFSET_KEY] = 0
+    if scenario == "large":
+        declarations["arguments"][_STREAM_OFFSET_KEY] = 4611686018427387903
+        observation["arguments"][_STREAM_OFFSET_KEY] = 4611686018427387903
+    if scenario in {"null", "invalid-text", "invalid-integer"}:
+        declarations["arguments"][_STREAM_OFFSET_KEY] = {
+            "null": None,
+            "invalid-text": private_value,
+            "invalid-integer": 4611686018427387904,
+        }[scenario]
+    if scenario == "omitted-key":
+        del (
+            declarations["arguments"][_STREAM_OFFSET_KEY],
+            observation["arguments"][_STREAM_OFFSET_KEY],
+        )
+    if scenario == "missing-declared-map":
+        payments = next(vhost for vhost in definitions["vhosts"] if vhost["name"] == "/payments")
+        payments["metadata"] = {"default_queue_type": "stream"}
+        observation["arguments"].update({"x-max-age": "2h", "x-max-length-bytes": 9007199254740993})
+        del declarations["arguments"]
+
+    definitions_path = tmp_path / "definitions.json"
+    observations_path = tmp_path / "queues.json"
+    exchanges_path = _STREAM_OFFSET_CAPTURE_DIR / "queue-limits.exchanges.json"
+    definitions_path.write_text(json.dumps(definitions))
+    observations_path.write_text(json.dumps(observations))
+    complete = scenario != "no-observations"
+    auditor = ClusterAuditor.from_files(
+        definitions_path,
+        queues_path=observations_path if complete else None,
+        exchanges_path=exchanges_path if complete else None,
+    )
+    sdk_row = next(
+        row
+        for row in auditor.stream_retention()
+        if (row.queue.vhost, row.queue.name) == ("/payments", "events-archive")
+    )
+    files = {"definitions_file": (definitions_path.name, definitions_path.read_bytes())}
+    if complete:
+        files.update(
+            {
+                "queues_file": (observations_path.name, observations_path.read_bytes()),
+                "exchanges_file": (exchanges_path.name, exchanges_path.read_bytes()),
+            }
+        )
+    owner = {"X-Session-Token": str(uuid4())}
+    source = {"source": "session", "analysis_id": "initial-offset"}
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/definitions/upload",
+            data={"analysis_id": source["analysis_id"]},
+            files=files,
+            headers=owner,
+        )
+        assert created.status_code == 201, created.text
+        page = client.get(
+            _QUEUE_LIMITS,
+            params={
+                **source,
+                "snapshot_revision": created.json()["analysis"]["snapshotRevision"],
+                "name": "EVENTS-ARCHIVE",
+                "vhost": "PAY",
+                "limit": 1,
+            },
+            headers=owner,
+        )
+        assert page.status_code == 200, page.text
+        assert private_value not in page.text and "x-stream-initial-offset" not in page.text
+        (row,) = page.json()["items"]
+
+    assert row["nodeId"] == node_wire_id(sdk_row.queue)
+    assert row["streamRetentionStatus"] == sdk_row.status == "configured"
+    assert row["streamMaxAgeMs"]["value"] == "7200000"
+    assert row["streamMaxLengthBytes"]["value"] == "9007199254740993"
+    setting = row["streamInitialOffset"]
+    sdk_setting = sdk_row.stream_initial_offset
+    assert setting["value"] is sdk_setting.value is None
+    assert (
+        setting["status"]
+        == sdk_setting.status
+        == ("not_applicable" if scenario == "older-broker" else "unknown")
+    )
+    assert setting["argumentsConflict"] is sdk_setting.arguments_conflict is conflict
+    assert setting["uncertainties"] == [str(reason) for reason in sdk_setting.uncertainties]
+    if scenario != "older-broker":
+        assert "stream_creation_configuration_not_captured" in setting["uncertainties"]
+    for side, expected in (("declaredArgument", declared), ("observedArgument", observed)):
+        argument = setting[side]
+        assert (argument["status"], argument["value"], argument["uncertainties"]) == expected
+    assert [
+        (item["source"], item["value"], item["valueOmitted"]) for item in setting["evidence"]
+    ] == [
+        (str(item.source), None if item.value is None else str(item.value), False)
+        for item in sdk_setting.evidence
+    ]
+    assert setting["evidence"] == (
+        setting["observedArgument"]["evidence"] + setting["declaredArgument"]["evidence"]
+    )
+
+
+def test_stream_creation_evidence_uses_shared_viewer_worker_and_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RABBITMQ_FULL_EXPORT_DEFINITIONS_DIR", str(_STREAM_OFFSET_CAPTURE_DIR))
+    monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("stream-offset-viewer", frozenset({AppRole.VIEWER}), AuthMode.NONE),
+    )
+    with TestClient(app) as client:
+        source = {"source": "static", "analysis_id": "stream-initial-offset"}
+        graph = client.get("/api/topology", params=source).json()
+        query = {
+            **source,
+            "snapshot_revision": graph["snapshotRevision"],
+            "name": "events-archive",
+            "limit": 1,
+        }
+        scheduler = get_job_scheduler()
+        occupied = scheduler.try_acquire_immediate()
+        assert occupied is not None
+        try:
+            busy = client.get(_QUEUE_LIMITS, params=query)
+            assert busy.status_code == 503
+            assert busy.headers["Retry-After"] == "1"
+            assert busy.json()["error"]["code"] == "analysis_capacity_unavailable"
+        finally:
+            scheduler.release_immediate(occupied)
+
+        for index, (vhost, observed) in enumerate(
+            (("/ops", "4611686018427387903"), ("/payments", "42"))
+        ):
+            result = client.get(_QUEUE_LIMITS, params={**query, "offset": index})
+            assert result.status_code == 200, result.text
+            assert result.json()["total"] == 2
+            (row,) = result.json()["items"]
+            assert row["vhost"] == vhost
+            assert row["streamInitialOffset"]["observedArgument"]["value"] == observed
+            assert row["nodeId"] == next(
+                node["id"]
+                for node in graph["nodes"]
+                if node["data"]["vhost"] == vhost and node["data"]["name"] == "events-archive"
+            )
+        assert scheduler.compute_slots.leased == 0
+        assert scheduler.run_count() == 0
+        app.dependency_overrides[get_principal] = lambda: Principal(
+            "stream-offset-no-role", frozenset(), AuthMode.NONE
+        )
+        assert client.get(_QUEUE_LIMITS, params=query).status_code == 403
 
 
 def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guards(
@@ -1095,6 +1337,11 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
     for row in (*definitions["queues"], *observations):
         if row["name"] == "unbounded":
             row["name"] = "events-archive"
+    next(
+        row
+        for row in definitions["queues"]
+        if row["name"] == "events-archive" and row["vhost"] == "/payments"
+    )["arguments"]["x-stream-initial-offset"] = 0
     opaque_declaration = next(
         row for row in definitions["queues"] if row["name"] == "opaque-retention"
     )
@@ -1117,7 +1364,11 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
             row for row in observations if (row["vhost"], row["name"]) == (vhost, "events-archive")
         )
         observed["policy"] = policy
-        observed["effective_policy_definition"] = {key: value}
+        observed["effective_policy_definition"] = {key: value if vhost == "/payments" else 4194304}
+        if vhost == "/payments":
+            observed["arguments"]["x-stream-initial-offset"] = 42
+        else:
+            observed["arguments"][f"x-{key}"] = 2097152
 
     def upload(client: TestClient) -> Response:
         return client.post(
@@ -1153,12 +1404,15 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
         assert (ops["vhost"], ops["streamRetentionStatus"]) == ("/ops", "missing")
         assert (payments["vhost"], payments["streamRetentionStatus"]) == ("/payments", "configured")
         assert ops["nodeId"] != payments["nodeId"]
+        assert payments["streamInitialOffset"]["argumentsConflict"] is True
+        assert ops["streamInitialOffset"]["declaredArgument"]["status"] == "unset"
+        assert ops["streamInitialOffset"]["argumentsConflict"] is False
         for row, expected in (
             (
                 ops,
                 [
-                    ("effective_policy", None, "8388608"),
-                    ("observed_queue_argument", None, "4194304"),
+                    ("effective_policy", None, "4194304"),
+                    ("observed_queue_argument", None, "2097152"),
                     ("queue_argument", None, "4194304"),
                     ("regular_policy", None, "8388608"),
                 ],
@@ -1174,6 +1428,8 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
             ),
         ):
             setting = row["streamMaxSegmentSizeBytes"]
+            observed_value, declared_value = expected[1][2], expected[2][2]
+            conflict = row["vhost"] == "/ops"
             assert setting == {
                 "status": "unknown",
                 "value": None,
@@ -1181,7 +1437,15 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
                     {"source": origin, "policyName": name, "value": value, "valueOmitted": False}
                     for origin, name, value in expected
                 ],
-                "uncertainties": ["stream_creation_configuration_not_captured"],
+                "uncertainties": [
+                    *(["conflicting_evidence"] if conflict else []),
+                    "stream_creation_configuration_not_captured",
+                ],
+                "declaredArgument": _stream_argument_value("queue_argument", declared_value),
+                "observedArgument": _stream_argument_value(
+                    "observed_queue_argument", observed_value
+                ),
+                "argumentsConflict": conflict,
             }
         opaque = client.get(_QUEUE_LIMITS, params={**query, "name": "opaque"}, headers=owner)
         assert opaque.status_code == 200, opaque.text
@@ -1192,6 +1456,19 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
             "value": None,
             "evidence": [],
             "uncertainties": ["invalid_value", "stream_creation_configuration_not_captured"],
+            "declaredArgument": {
+                "status": "unknown",
+                "value": None,
+                "evidence": [],
+                "uncertainties": ["invalid_value"],
+            },
+            "observedArgument": {
+                "status": "unset",
+                "value": None,
+                "evidence": [],
+                "uncertainties": [],
+            },
+            "argumentsConflict": False,
         }
         assert opaque_hash not in first.text and opaque_argument not in opaque.text
         foreign = client.get(_QUEUE_LIMITS, params=query, headers={"X-Session-Token": str(uuid4())})
@@ -1203,6 +1480,7 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
             if row["name"] == "events-archive" and row["vhost"] == "/payments"
         )
         del observed["policy"], observed["effective_policy_definition"]
+        observed["arguments"]["x-stream-initial-offset"] = 0
         replaced = upload(client)
         assert replaced.status_code == 200, replaced.text
         stale = client.get(_QUEUE_LIMITS, params=query, headers=owner)
@@ -1220,9 +1498,10 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
         assert partial.status_code == 200, partial.text
         (row,) = partial.json()["items"]
         assert row["streamRetentionStatus"] == "configured"
+        assert row["streamInitialOffset"]["argumentsConflict"] is False
+        assert row["streamInitialOffset"]["observedArgument"]["value"] == "0"
         assert row["streamMaxSegmentSizeBytes"] == {
-            "status": "unknown",
-            "value": None,
+            **payments["streamMaxSegmentSizeBytes"],
             "evidence": payments["streamMaxSegmentSizeBytes"]["evidence"][1:3],
             "uncertainties": [
                 "policy_selection_not_captured",

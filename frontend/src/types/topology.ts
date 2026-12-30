@@ -315,6 +315,12 @@ export interface QueueLimitSetting<Value extends string = string> {
   uncertainties: ReadonlyArray<QueueLimitUncertainty>;
 }
 
+export interface StreamCreationSetting extends QueueLimitSetting<`${bigint}`> {
+  declaredArgument: QueueLimitSetting<`${bigint}`>;
+  observedArgument: QueueLimitSetting<`${bigint}`>;
+  argumentsConflict: boolean;
+}
+
 export type QuorumDeliveryIssue =
   | "retry_disabled_without_minimum"
   | "at_least_once_fallback"
@@ -346,7 +352,8 @@ export interface QueueLimitsRow {
   overflow: QueueLimitSetting<QueueOverflowMode>;
   streamMaxAgeMs: QueueLimitSetting<`${bigint}`>;
   streamMaxLengthBytes: QueueLimitSetting<`${bigint}`>;
-  streamMaxSegmentSizeBytes: QueueLimitSetting<`${bigint}`> | null;
+  streamMaxSegmentSizeBytes: StreamCreationSetting | null;
+  streamInitialOffset: StreamCreationSetting | null;
   streamRetentionStatus: StreamRetentionStatus | null;
   quorumDelivery: QuorumDeliverySettings | null;
 }

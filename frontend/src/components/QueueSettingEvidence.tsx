@@ -1,4 +1,7 @@
-import type { QueueLimitSetting, QueueLimitSource, QueueLimitUncertainty } from "../types/topology";
+import { Fragment } from "react";
+import type {
+  QueueLimitSetting, QueueLimitSource, QueueLimitStatus, QueueLimitUncertainty, StreamCreationSetting,
+} from "../types/topology";
 
 const SOURCE_LABELS: Record<QueueLimitSource, string> = {
   queue_argument: "Queue argument",
@@ -44,4 +47,51 @@ export function QueueSettingEvidence({ label, setting, showUncertaintyCodes = fa
       {UNCERTAINTY_LABELS[reason]}{showUncertaintyCodes && <> (<code>{reason}</code>)</>}
     </p>)}
   </>;
+}
+
+const STREAM_STATUS_LABELS: Record<QueueLimitStatus, string> = {
+  known: "Value withheld",
+  unset: "Unset",
+  unknown: "Unknown",
+  not_applicable: "Inapplicable",
+};
+
+export function StreamCreationEvidence({ label, setting, unit = "" }: {
+  label: string; setting: StreamCreationSetting; unit?: string;
+}) {
+  const { declaredArgument, observedArgument, argumentsConflict } = setting;
+  const policyEvidence = setting.evidence.filter(({ source }) =>
+    source !== "queue_argument" && source !== "observed_queue_argument");
+  const applied = { ...setting, evidence: [] };
+  const inputs = [
+    { label: "Declared", setting: declaredArgument },
+    { label: "Observed", setting: observedArgument },
+  ];
+  return <dl className="stream-creation-evidence">
+    <dt>Applied at creation</dt>
+    <dd>
+      <strong>{applied.value === null ? STREAM_STATUS_LABELS[applied.status] : `${applied.value}${unit}`}</strong>
+      <QueueSettingEvidence label={label} setting={applied} unit={unit} showUncertaintyCodes />
+    </dd>
+    {inputs.map(({ label, setting }) => (
+      <Fragment key={label}>
+        <dt>{label}</dt>
+        <dd>
+          <strong>{setting.value === null ? STREAM_STATUS_LABELS[setting.status] : `${setting.value}${unit}`}</strong>
+          <QueueSettingEvidence label={label} unit={unit} showUncertaintyCodes setting={{
+            ...setting,
+            evidence: setting.value === null ? setting.evidence.filter(({ value }) => value !== null) : [],
+          }} />
+        </dd>
+      </Fragment>
+    ))}
+    {argumentsConflict && <>
+      <dt>Argument comparison</dt>
+      <dd className="result-warning">Declared and observed arguments conflict.</dd>
+    </>}
+    {policyEvidence.length > 0 && <>
+      <dt>Current policy evidence</dt>
+      <dd><QueueSettingEvidence label={label} setting={{ ...applied, evidence: policyEvidence, uncertainties: [] }} unit={unit} /></dd>
+    </>}
+  </dl>;
 }

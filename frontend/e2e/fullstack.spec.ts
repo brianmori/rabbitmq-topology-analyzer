@@ -1908,20 +1908,75 @@ test("reads stream segment size evidence separately from retention through FastA
   await expect(archive.getByText("7200000 ms", { exact: true })).toBeVisible();
   await expect(archive.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
   const segment = archive.getByText("Stream segment size at creation", { exact: true }).locator("..");
-  await expect(segment.locator("dd > strong")).toHaveText("Applied size unknown");
-  await expect(segment.getByText("Observed queue argument · 1048576 bytes", { exact: true })).toBeVisible();
-  await expect(segment.getByText("Queue argument · 1048576 bytes", { exact: true })).toBeVisible();
+  await expect(segment.getByText("Unknown", { exact: true })).toBeVisible();
+  await expect(segment.getByText("Declared", { exact: true })).toBeVisible();
+  await expect(segment.getByText("Observed", { exact: true })).toBeVisible();
+  await expect(segment.getByText("1048576 bytes", { exact: true })).toHaveCount(2);
   await expect(segment.getByText(/configuration RabbitMQ used when it created this stream is missing/)).toBeVisible();
 
   const unboundedToggle = page.getByText("Limits and evidence for unbounded · vhost /ops", { exact: true });
   const unbounded = rows.filter({ has: unboundedToggle });
   await unboundedToggle.press("Enter");
   await expect(unbounded.getByText(/Stream retention unset/)).toBeVisible();
-  await expect(unbounded.getByText("Applied size unknown", { exact: true })).toBeVisible();
-  await expect(unbounded.getByText("Queue argument · 4194304 bytes", { exact: true })).toBeVisible();
+  const unboundedSegment = unbounded.getByText("Stream segment size at creation", { exact: true }).locator("..");
+  await expect(unboundedSegment.getByText("Unknown", { exact: true })).toBeVisible();
+  await expect(unboundedSegment.getByText("4194304 bytes", { exact: true })).toHaveCount(2);
   await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
 
   await archive.getByRole("button", { name: "Reveal events-archive · vhost /payments", exact: true }).press("Enter");
+  const details = page.getByRole("region", { name: "Resource details" });
+  await expect(details.getByText("events-archive", { exact: true })).toBeVisible();
+  await expect(details.getByText("/payments", { exact: true })).toBeVisible();
+  await expect(payments).toBeChecked();
+});
+
+test("reads stream initial offset conflicts and exact log positions through FastAPI", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("combobox", { name: "Capture" }).selectOption("static:stream-initial-offset");
+  await layoutReady(page);
+  const payments = page.getByRole("group", { name: "Vhost scope" })
+    .getByRole("checkbox", { name: "/payments", exact: true });
+  await payments.uncheck();
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const transform = await viewport.evaluate((element) => element.style.transform);
+
+  await openResultsTab(page, "Queue limits and stream retention");
+  const panel = page.getByRole("tabpanel", { name: "Queue limits and stream retention" });
+  await expect(panel.getByRole("status")).toHaveText("Queues 1–5 of 5");
+  await panel.getByRole("searchbox", { name: "Queue name" }).fill("EVENTS-ARCHIVE");
+  await panel.getByRole("button", { name: "Search queues" }).press("Enter");
+  await expect(panel.getByRole("status")).toHaveText("Queues 1–2 of 2");
+
+  for (const vhost of ["/payments", "/ops"]) {
+    const disclosure = panel.getByText(`Limits and evidence for events-archive · vhost ${vhost}`, { exact: true });
+    const row = disclosure.locator("../..");
+    await disclosure.press("Enter");
+    await expect(disclosure).toBeFocused();
+    const offset = row.getByText("Stream initial offset (log position)", { exact: true }).locator("..");
+    for (const [term, value] of [
+      ["Applied at creation", "Unknown"],
+      ["Declared", vhost === "/payments" ? "0" : "4611686018427387903"],
+      ["Observed", vhost === "/payments" ? "42" : "4611686018427387903"],
+    ]) {
+      const reading = offset.getByText(term, { exact: true }).locator("xpath=following-sibling::dd[1]").locator("strong");
+      await expect(reading).toHaveText(value);
+    }
+    const conflict = offset.getByText("Declared and observed arguments conflict.");
+    if (vhost === "/payments") {
+      await expect(conflict).toBeVisible();
+      await expect(offset.getByText("conflicting_evidence", { exact: true })).toBeVisible();
+      await expect(row.getByText(/Stream retention configured/)).toBeVisible();
+      await expect(row.getByText("7200000 ms", { exact: true })).toBeVisible();
+      await expect(row.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
+    } else {
+      await expect(conflict).toHaveCount(0);
+      await expect(row.getByText(/Stream retention unset/)).toBeVisible();
+    }
+  }
+
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
+  await panel.getByRole("button", { name: "Reveal events-archive · vhost /payments", exact: true }).press("Enter");
   const details = page.getByRole("region", { name: "Resource details" });
   await expect(details.getByText("events-archive", { exact: true })).toBeVisible();
   await expect(details.getByText("/payments", { exact: true })).toBeVisible();

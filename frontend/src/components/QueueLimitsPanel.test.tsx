@@ -35,6 +35,7 @@ const payments: QueueLimitsRow = {
   messageTtlMs: unset, queueExpiryMs: unset, maxLength: unset, maxLengthBytes: unset, overflow: unset,
   streamMaxAgeMs: inapplicable, streamMaxLengthBytes: inapplicable, streamRetentionStatus: null,
   streamMaxSegmentSizeBytes: null,
+  streamInitialOffset: null,
   quorumDelivery,
 };
 
@@ -50,6 +51,16 @@ const archive: QueueLimitsRow = {
       { source: "regular_policy", value: "9007199254740995", policyName: "segment-size", valueOmitted: false },
     ],
     uncertainties: ["stream_creation_configuration_not_captured"],
+    declaredArgument: { ...unset, status: "known", value: "1048576" },
+    observedArgument: { ...unset, status: "known", value: "1048576" },
+    argumentsConflict: false,
+  },
+  streamInitialOffset: {
+    ...unset, status: "unknown",
+    uncertainties: ["conflicting_evidence", "stream_creation_configuration_not_captured"],
+    declaredArgument: { ...unset, status: "known", value: "0" },
+    observedArgument: { ...unset, status: "known", value: "42" },
+    argumentsConflict: true,
   },
 };
 
@@ -104,7 +115,7 @@ it("expands delivery evidence for the exact quorum queue and reveals it by wire 
   expect(onNavigateResource).toHaveBeenCalledExactlyOnceWith("payments-orders");
 });
 
-it("shows captured segment inputs separately from the applied size and retention classification", async () => {
+it("shows each stream creation input separately from its applied setting and retention", async () => {
   const user = userEvent.setup();
   vi.spyOn(api, "fetchQueueLimits").mockResolvedValue({
     snapshotRevision: topologyFixture.snapshotRevision, limit: 20, offset: 0, total: 4,
@@ -113,10 +124,33 @@ it("shows captured segment inputs separately from the applied size and retention
       {
         ...archive, nodeId: "ops-archive", vhost: "/ops", streamRetentionStatus: "missing",
         streamMaxAgeMs: unset, streamMaxLengthBytes: unset,
+        streamMaxSegmentSizeBytes: {
+          ...archive.streamMaxSegmentSizeBytes!,
+          evidence: [
+            { source: "effective_policy", value: "4194304", policyName: null, valueOmitted: false },
+            { source: "regular_policy", value: "8388608", policyName: "segment-size", valueOmitted: false },
+          ],
+          uncertainties: ["conflicting_evidence", "stream_creation_configuration_not_captured"],
+          observedArgument: { ...unset, status: "known", value: "2097152" },
+          argumentsConflict: true,
+        },
+        streamInitialOffset: {
+          ...inapplicable,
+          declaredArgument: { ...unset, status: "known", value: "4611686018427387903" },
+          observedArgument: { ...unset, status: "known", value: "4611686018427387903" },
+          argumentsConflict: false,
+        },
       },
       {
         ...archive, nodeId: "opaque", name: "opaque", streamRetentionStatus: "indeterminate",
         streamMaxAgeMs: unknown, streamMaxLengthBytes: unset,
+        streamInitialOffset: {
+          ...unset, status: "unknown",
+          uncertainties: ["captured_null", "observations_not_captured", "stream_creation_configuration_not_captured"],
+          declaredArgument: { ...unset, status: "unknown", uncertainties: ["captured_null"] },
+          observedArgument: { ...unset, status: "unknown", uncertainties: ["observations_not_captured"] },
+          argumentsConflict: false,
+        },
       },
       payments,
     ],
@@ -135,12 +169,20 @@ it("shows captured segment inputs separately from the applied size and retention
   expect(archiveRow.getByText("7200000 ms", { exact: true })).toBeVisible();
   expect(archiveRow.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
   const segment = within(archiveRow.getByText("Stream segment size at creation", { exact: true }).parentElement!);
-  expect(segment.getByText("Applied size unknown", { exact: true })).toBeVisible();
+  expect(segment.getByText("Applied at creation").nextElementSibling).toHaveTextContent(/^Unknown/);
+  expect(segment.getByText("Declared").nextElementSibling).toHaveTextContent(/^1048576 bytes$/);
+  expect(segment.getByText("Observed").nextElementSibling).toHaveTextContent(/^1048576 bytes$/);
+  expect(segment.queryByText("Declared and observed arguments conflict.")).toBeNull();
   const evidence = within(segment.getByRole("list", { name: "Stream segment size at creation evidence" }));
-  expect(evidence.getByText("Queue argument · 1048576 bytes", { exact: true })).toBeVisible();
+  expect(segment.getByText("Current policy evidence").nextElementSibling).toContainElement(evidence.getByText(/Regular policy/));
   expect(evidence.getByText("Regular policy (segment-size) · 9007199254740995 bytes", { exact: true })).toBeVisible();
   expect(segment.getByText(/configuration RabbitMQ used when it created this stream is missing/)).toBeVisible();
   expect(segment.getByText("stream_creation_configuration_not_captured")).toBeVisible();
+  const offset = within(archiveRow.getByText("Stream initial offset (log position)").parentElement!);
+  expect(offset.getByText("Applied at creation").nextElementSibling).toHaveTextContent(/^Unknown/);
+  expect(offset.getByText("Declared").nextElementSibling).toHaveTextContent(/^0$/);
+  expect(offset.getByText("Observed").nextElementSibling).toHaveTextContent(/^42$/);
+  expect(offset.getByText("Declared and observed arguments conflict.")).toBeVisible();
 
   for (const [label, status] of [
     ["events-archive · vhost /ops", "unset"],
@@ -150,14 +192,29 @@ it("shows captured segment inputs separately from the applied size and retention
     await user.click(streamToggle);
     const row = within(streamToggle.closest("li")!);
     expect(row.getByText(`stream · Stream retention ${status}`)).toBeVisible();
-    expect(row.getByText("Applied size unknown")).toBeVisible();
   }
+  const opsArchive = within(screen.getByText("Limits and evidence for events-archive · vhost /ops").closest("li")!);
+  const oldOffset = within(opsArchive.getByText("Stream initial offset (log position)").parentElement!);
+  expect(oldOffset.getByText("Inapplicable", { exact: true })).toBeVisible();
+  expect(oldOffset.getAllByText("4611686018427387903", { exact: true })).toHaveLength(2);
+  expect(oldOffset.queryByText("Declared and observed arguments conflict.")).toBeNull();
+  const conflictingSize = within(opsArchive.getByText("Stream segment size at creation").parentElement!);
+  expect(conflictingSize.getByText("Declared and observed arguments conflict.")).toBeVisible();
+  expect(conflictingSize.getByText("conflicting_evidence")).toBeVisible();
+  expect(conflictingSize.getByText("Effective policy · 4194304 bytes")).toBeVisible();
+  expect(conflictingSize.getByText("Regular policy (segment-size) · 8388608 bytes")).toBeVisible();
+  const opaqueArchive = within(screen.getByText("Limits and evidence for opaque · vhost /payments").closest("li")!);
+  const captureGaps = within(opaqueArchive.getByText("Stream initial offset (log position)").parentElement!);
+  expect(captureGaps.getByText("Declared").nextElementSibling).toHaveTextContent(/Capture contains an explicit null/);
+  expect(captureGaps.getByText("Observed").nextElementSibling).toHaveTextContent(/Queue observations missing from the capture/);
+
   const nonStream = screen.getByText("Limits and evidence for orders · vhost /payments");
   await user.click(nonStream);
   expect(within(nonStream.closest("li")!).queryByText("Stream segment size at creation")).toBeNull();
+  expect(within(nonStream.closest("li")!).queryByText("Stream initial offset (log position)")).toBeNull();
 });
 
-it("discards segment evidence when its request belongs to a previous workspace", async () => {
+it("discards stream creation evidence when its request belongs to a previous workspace", async () => {
   const fetch = vi.spyOn(api, "fetchQueueLimits");
   let resolvePrevious!: (page: QueueLimitsPage) => void;
   fetch.mockReturnValueOnce(new Promise((resolve) => { resolvePrevious = resolve; }));
@@ -185,5 +242,6 @@ it("discards segment evidence when its request belongs to a previous workspace",
     });
   });
   expect(screen.queryByText("Stream segment size at creation")).toBeNull();
+  expect(screen.queryByText("Stream initial offset (log position)")).toBeNull();
   expect(screen.getByText("Limits and evidence for orders · vhost /payments")).toBeVisible();
 });
