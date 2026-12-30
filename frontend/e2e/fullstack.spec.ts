@@ -1826,11 +1826,18 @@ test("searches queue limits and shows the evidence available in each capture", a
   await expect(stream.getByText("9007199254740993 bytes", { exact: true })).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const [narrowHost, narrowName] = await Promise.all([vhost.boundingBox(), name.boundingBox()]);
-  expect(narrowName!.y).toBeGreaterThanOrEqual(narrowHost!.y + narrowHost!.height);
-  for (const field of [narrowHost!, narrowName!]) {
-    expect(field.x).toBeGreaterThanOrEqual(0);
-    expect(field.x + field.width).toBeLessThanOrEqual(390);
+  const searchFields = vhost.or(name);
+  await expect(searchFields.first()).toHaveAccessibleName("Virtual Host");
+  // Compare both fields at the same scroll position after resizing.
+  const [narrowHost, narrowName] = await searchFields.evaluateAll((fields) =>
+    fields.map((field) => {
+      const { top, bottom, left, right } = field.getBoundingClientRect();
+      return { top, bottom, left, right };
+    }));
+  expect(narrowName.top).toBeGreaterThanOrEqual(narrowHost.bottom);
+  for (const field of [narrowHost, narrowName]) {
+    expect(field.left).toBeGreaterThanOrEqual(0);
+    expect(field.right).toBeLessThanOrEqual(390);
   }
 });
 
@@ -2374,6 +2381,77 @@ test("navigates topology findings to exact parallel edges and shows shovel evide
   await page.getByRole("tab", { name: "Topology findings" }).click();
   await list.getByRole("button", { name: new RegExp(`^binding ${parallel[0].id} `) }).click();
   await expect(details.getByText(parallel[0].id, { exact: true })).toBeVisible();
+});
+
+test("reads shovel acknowledgement and transport and reveals the exact hidden shovel", async ({ page }) => {
+  const fixture = resolve(import.meta.dirname, "fixtures/shovel-safety.definitions.json");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Manage captures", exact: true }).press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Manage captures" });
+  await dialog.getByLabel("Analysis ID").fill("shovel-safety");
+  await dialog.getByLabel("Definitions export").setInputFiles(fixture);
+  const loaded = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology") &&
+    new URL(response.url()).searchParams.get("analysis_id") === "shovel-safety");
+  await dialog.getByRole("button", { name: "Upload capture" }).press("Enter");
+  await expect(dialog.getByText("Uploaded shovel-safety.", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Close", exact: true }).press("Enter");
+  const graph: TopologyResponse = await (await loaded).json();
+  const shovel = graph.nodes.find((node) => node.data.name === "shovel3.bc")!;
+  await layoutReady(page);
+  const shovelScope = page.getByRole("checkbox", { name: /^Shovels/ });
+  await shovelScope.uncheck();
+  await layoutReady(page);
+  const viewport = page.locator(".react-flow__viewport");
+  const transform = await viewport.evaluate((element) => element.style.transform);
+
+  await openResultsTab(page, "Topology findings");
+  const panel = page.getByRole("tabpanel", { name: "Topology findings" });
+  const rows = panel.getByRole("list", { name: "Topology findings" }).getByRole("listitem");
+  await expect(rows.getByText("Cross-vhost shovel (informational)", { exact: true }).first()).toBeVisible();
+  await expect(panel.getByText("Source acknowledgement", { exact: true })).toHaveCount(0);
+
+  const category = panel.getByRole("combobox", { name: "Finding category" });
+  const safetyRead = page.waitForResponse((response) => isApiResponse(response, "GET", "/api/topology/findings") &&
+    new URL(response.url()).searchParams.get("kind") === "shovel_safety");
+  await category.focus();
+  await category.selectOption({ label: "Shovel acknowledgement and transport" });
+  const response = await safetyRead;
+  expect(response.status()).toBe(200);
+  expect(response.headers()["cache-control"]).toBe("no-store");
+  const safety: TopologyFindingsPage = await response.json();
+  expect(safety.snapshotRevision).toBe(graph.snapshotRevision);
+  await expect(category).toHaveValue("shovel_safety");
+  await expect(category).toBeFocused();
+  await expect(rows).toHaveCount(4);
+  const row = (name: string) => rows.filter({
+    has: page.getByRole("button", { name: `Reveal shovel ${name} in vhost topology-demo.control`, exact: true }),
+  });
+  await expect(row("shovel3.ab").getByText("Broker default", { exact: true })).toBeVisible();
+  await expect(row("shovel3.ab").getByText("on-confirm", { exact: true })).toBeVisible();
+  await expect(row("shovel3.bc").getByText("on-publish", { exact: true })).toBeVisible();
+  await expect(row("shovel3.bc").getByText("Network AMQP (plaintext)", { exact: true })).toBeVisible();
+  await expect(row("shovel3.bc").getByText("Network AMQPS (TLS)", { exact: true })).toBeVisible();
+  await expect(row("shovel3.ca").getByText("Mixed", { exact: true })).toBeVisible();
+  await expect(row("shovel3.ca").getByText("Invalid value", { exact: true })).toBeVisible();
+  await expect(row("shovel3.noack").getByText("Automatic", { exact: true })).toBeVisible();
+  await expect(panel).not.toContainText(/shovel-fixture-|shovel-(source|destination|failover)\.invalid/);
+  await expect(panel.getByText(/On-confirm cannot prove exactly-once delivery/)).toBeVisible();
+
+  const vhost = panel.getByRole("combobox", { name: "Finding vhost" });
+  await vhost.fill("region-c");
+  await vhost.press("ArrowDown");
+  await vhost.press("Enter");
+  await expect(rows).toHaveCount(2);
+  await expect(vhost).toBeFocused();
+  await expect.poll(() => viewport.evaluate((element) => element.style.transform)).toBe(transform);
+
+  await row("shovel3.bc").getByRole("button", { name: /^Reveal shovel shovel3\.bc / }).press("Enter");
+  const details = page.getByRole("region", { name: "Resource details" });
+  await expect(details.getByText(shovel.id, { exact: true })).toBeVisible();
+  await expect(shovelScope).toBeChecked();
+  await openResultsTab(page, "Topology findings");
+  await expect(category).toHaveValue("shovel_safety");
+  await expect(rows).toHaveCount(2);
 });
 
 test("reveals and inspects both redundant topic bindings from topology findings", async ({ page }) => {

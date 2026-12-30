@@ -477,7 +477,7 @@ export async function fetchTopologyDirectReferences(
   return result;
 }
 
-/** Fetches one bounded findings page for the exact displayed snapshot. */
+/** Fetches findings or the explicit shovel configuration page for the displayed snapshot. */
 export async function fetchTopologyFindings(
   snapshot: Pick<TopologyResponse, "source" | "analysisId" | "snapshotRevision">,
   filters: TopologyFindingFilters,

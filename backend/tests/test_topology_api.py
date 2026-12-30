@@ -614,6 +614,150 @@ def test_topology_findings_page_preserves_sdk_facts_and_exact_safe_graph_ids(
     assert archive.json()["items"] == result["items"][-2:]
 
 
+_SHOVEL_SAFETY_FIXTURE = (
+    Path(__file__).resolve().parents[2] / "frontend/e2e/fixtures/shovel-safety.definitions.json"
+)
+_FINDINGS_PATH = "/api/topology/findings"
+_SHOVEL_PRIVATE_MARKERS = (
+    "shovel-fixture-user",
+    "shovel-fixture-password",
+    "shovel-source.invalid",
+    "shovel-destination.invalid",
+    "shovel-failover.invalid",
+    "shovel-fixture-ca.pem",
+    "shovel-fixture-private-hash",
+    "amqp://",
+    "amqps://",
+)
+
+
+@pytest.mark.parametrize("version_captured", [True, False])
+def test_shovel_safety_preserves_sdk_acknowledgement_and_transport(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, version_captured: bool
+) -> None:
+    definitions = json.loads(_SHOVEL_SAFETY_FIXTURE.read_text())
+    if not version_captured:
+        del definitions["rabbitmq_version"]
+    snapshot = _sdk_loaded_snapshot(tmp_path, definitions)
+    with TestClient(app) as client:
+        replace_static_analyses({snapshot.analysis_id: snapshot})
+        source = {"source": "static", "analysis_id": snapshot.analysis_id}
+        query = {**source, "snapshot_revision": snapshot.snapshot_revision}
+        graph = client.get("/api/topology", params=source)
+        export = client.get("/api/topology/export", params=query)
+        all_findings = client.get(_FINDINGS_PATH, params=query)
+        response = client.get(_FINDINGS_PATH, params={**query, "kind": "shovel_safety"})
+
+    for output in (graph, export, all_findings, response):
+        assert output.status_code == 200
+        assert all(marker not in output.text for marker in _SHOVEL_PRIVATE_MARKERS)
+    assert all(marker not in caplog.text for marker in _SHOVEL_PRIVATE_MARKERS)
+    assert response.headers["Cache-Control"] == "no-store"
+    page = response.json()
+    assert page["snapshotRevision"] == snapshot.snapshot_revision
+    assert page["total"] == 4
+    assert all(row["kind"] != "shovel_safety" for row in all_findings.json()["items"])
+
+    graph_ids = {
+        node["data"]["name"]: node["id"]
+        for node in graph.json()["nodes"]
+        if node["type"] == "shovel"
+    }
+    sdk_rows = ClusterAuditor.from_topology(snapshot.topology).shovel_safety()
+    sdk_ids = [node_wire_id(row.shovel) for row in sdk_rows]
+    assert [row["nodeId"] for row in page["items"]] == sdk_ids
+    assert {
+        "kind": "shovel_unconfirmed_endpoint",
+        "nodeId": graph_ids["shovel3.bc"],
+    } in all_findings.json()["items"]
+
+    local = "local" if version_captured else "unknown"
+    default_ack = (
+        ("on-confirm", "broker_default", "after_destination_confirm")
+        if version_captured
+        else ("unknown", "unknown", "unknown")
+    )
+    expected = [
+        ("shovel3.ab", default_ack, local, local),
+        (
+            "shovel3.bc",
+            ("on-publish", "explicit", "after_destination_publish"),
+            "network_amqp",
+            "network_amqps",
+        ),
+        ("shovel3.ca", ("unknown", "invalid_value", "unknown"), "mixed", local),
+        ("shovel3.noack", ("no-ack", "explicit", "automatic"), local, local),
+    ]
+    assert page["items"] == [
+        {
+            "kind": "shovel_safety",
+            "nodeId": graph_ids[name],
+            "acknowledgement": {"mode": mode, "source": source, "timing": timing},
+            "sourceTransport": {"kind": source_transport},
+            "destinationTransport": {"kind": destination_transport},
+        }
+        for name, (mode, source, timing), source_transport, destination_transport in expected
+    ]
+
+
+def test_shovel_safety_filters_before_paging_and_honors_viewer_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("RABBITMQ_ANALYSIS_WORKERS", "1")
+    definitions = json.loads(_SHOVEL_SAFETY_FIXTURE.read_text())
+    shovels = definitions["parameters"]
+    shovels.extend({**shovels[0], "name": f"shovel3.page-{index:02}"} for index in range(18))
+    snapshot = replace(_sdk_loaded_snapshot(tmp_path, definitions), source=AnalysisSource.SESSION)
+    owner = OwnerContext(principal_id="shovel-viewer", session_id=str(uuid4()))
+    headers = {"X-Session-Token": owner.session_id}
+    app.dependency_overrides[get_principal] = lambda: Principal(
+        owner.principal_id, frozenset({AppRole.VIEWER}), AuthMode.NONE
+    )
+    query = {
+        "source": "session",
+        "analysis_id": snapshot.analysis_id,
+        "snapshot_revision": snapshot.snapshot_revision,
+        "kind": "shovel_safety",
+        "vhost": "topology-demo.region-a",
+    }
+    with TestClient(app) as client:
+        publish_session_analysis(owner, snapshot)
+        first = client.get(_FINDINGS_PATH, params=query, headers=headers)
+        second = client.get(_FINDINGS_PATH, params={**query, "offset": 20}, headers=headers)
+        other = client.get(_FINDINGS_PATH, params=query, headers={"X-Session-Token": str(uuid4())})
+        scheduler = get_job_scheduler()
+        occupied = scheduler.try_acquire_immediate()
+        assert occupied is not None
+        try:
+            busy = client.get(_FINDINGS_PATH, params=query, headers=headers)
+            stale = client.get(
+                _FINDINGS_PATH,
+                params={**query, "snapshot_revision": "sha256:" + "b" * 64},
+                headers=headers,
+            )
+        finally:
+            scheduler.release_immediate(occupied)
+        assert scheduler.compute_slots.leased == scheduler.run_count() == 0
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["total"] == second.json()["total"] == 21
+    assert len(first.json()["items"]) == 20
+    assert len(second.json()["items"]) == 1
+    expected_ids = [
+        node_wire_id(row.shovel)
+        for row in ClusterAuditor.from_topology(snapshot.topology).shovel_safety()
+        if row.shovel.name != "shovel3.bc"
+    ]
+    assert [row["nodeId"] for row in first.json()["items"] + second.json()["items"]] == expected_ids
+    assert other.status_code == 404
+    assert busy.status_code == 503 and busy.headers["Retry-After"] == "1"
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "snapshot_revision_mismatch"
+    for output in (first, second, other, busy, stale):
+        assert all(marker not in output.text for marker in _SHOVEL_PRIVATE_MARKERS)
+    assert all(marker not in caplog.text for marker in _SHOVEL_PRIVATE_MARKERS)
+
+
 @pytest.mark.parametrize("omitted_key", [None, "orders.created", "orders.#"])
 def test_redundant_topic_binding_findings_preserve_exact_pairs_and_argument_coverage(
     tmp_path: Path, omitted_key: str | None

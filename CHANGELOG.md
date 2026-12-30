@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Inspect captured shovel acknowledgement timing and per-leg TLS configuration
+  in an explicit Topology findings category.
 - Expand captured quorum delivery limits, configured and effective retry,
   and dead-letter strategy evidence by queue and virtual host in Queue limits
   and stream retention.
@@ -38,7 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the private Compare captures report. Page principal changes and their
   evidence, including literal wildcard transitions, conflicting declarations,
   and missing sections.
-
 - Filter principals by confirmed literal wildcards or conflicting grant
   declarations in Users and permissions. Open a principal's distinct grant
   counts to inspect virtual hosts, topic exchanges, wildcard fields, and

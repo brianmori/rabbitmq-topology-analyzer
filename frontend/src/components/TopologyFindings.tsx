@@ -4,6 +4,8 @@ import { routingKeyLabel } from "../operations/routing";
 import { REPORT_WAIT_MESSAGE, useReportOnOpen } from "../operations/useReportOnOpen";
 import type {
   SafeShovelEndpoint,
+  ShovelSafetyFinding,
+  ShovelTransportKind,
   TopologyEdge,
   TopologyFindingFilters,
   TopologyFindingKind,
@@ -24,7 +26,44 @@ const FINDING_LABELS: Record<TopologyFindingKind, string> = {
   shovel_unconfirmed_endpoint: "Shovel with unconfirmed endpoint locality",
   cross_vhost_shovel: "Cross-vhost shovel (informational)",
   redundant_topic_binding: "Redundant topic binding",
+  shovel_safety: "Shovel acknowledgement and transport",
 };
+
+const ACK_SOURCE_LABELS: Record<ShovelSafetyFinding["acknowledgement"]["source"], string> = {
+  explicit: "Explicit",
+  broker_default: "Broker default",
+  invalid_value: "Invalid value",
+  unknown: "Unknown",
+};
+
+const ACK_TIMING_LABELS: Record<ShovelSafetyFinding["acknowledgement"]["timing"], string> = {
+  after_destination_confirm: "After destination confirmation",
+  after_destination_publish: "After publishing to the destination",
+  automatic: "Automatic",
+  unknown: "Unknown",
+};
+
+const TRANSPORT_LABELS: Record<ShovelTransportKind, string> = {
+  local: "Local",
+  network_amqp: "Network AMQP (plaintext)",
+  network_amqps: "Network AMQPS (TLS)",
+  mixed: "Mixed",
+  unknown: "Unknown",
+};
+
+function ShovelSafetyEvidence({ finding }: { finding: ShovelSafetyFinding }) {
+  const { acknowledgement, sourceTransport, destinationTransport } = finding;
+  return <dl className="details-list">
+    <div>
+      <dt>Source acknowledgement</dt>
+      <dd>{acknowledgement.mode === "unknown" ? "Unknown" : acknowledgement.mode}</dd>
+    </div>
+    <div><dt>Acknowledgement evidence</dt><dd>{ACK_SOURCE_LABELS[acknowledgement.source]}</dd></div>
+    <div><dt>Acknowledgement timing</dt><dd>{ACK_TIMING_LABELS[acknowledgement.timing]}</dd></div>
+    <div><dt>Source transport</dt><dd>{TRANSPORT_LABELS[sourceTransport.kind]}</dd></div>
+    <div><dt>Destination transport</dt><dd>{TRANSPORT_LABELS[destinationTransport.kind]}</dd></div>
+  </dl>;
+}
 
 interface TopologyFindingsProps {
   active: boolean;
@@ -59,6 +98,8 @@ export function TopologyFindings({
   const request = useRef<AbortController | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
   const opening = active && !page && !error && !loading;
+  const showShovelNotice = filters.kind === "shovel_safety"
+    || (loading && page?.items.some((finding) => finding.kind === "shovel_safety"));
 
   useLayoutEffect(() => () => {
     if (request.current) {
@@ -99,16 +140,22 @@ export function TopologyFindings({
   useReportOnOpen(opening && !computeRunActive, () => void loadPage(filters));
 
   function changeFilters(next: TopologyFindingFilters) {
+    if (computeRunActive || request.current) return;
     if (page || error) void loadPage(next);
     else setFilters(next);
   }
 
   return (
     <section className="routing-evidence" aria-label="Captured topology findings">
+      {showShovelNotice && <p className="field-hint">
+        TLS describes captured configuration. Peer verification and successful negotiation require separate evidence.
+        On-confirm cannot prove exactly-once delivery.
+      </p>}
       <div className="report-filters">
         <label className="routing-field">
           Finding category
-          <select disabled={computeRunActive} value={filters.kind ?? ""} onChange={(event) =>
+          <select disabled={computeRunActive && !loading} aria-disabled={loading || undefined}
+            value={filters.kind ?? ""} onChange={(event) =>
             changeFilters({ ...filters, kind: event.target.value as TopologyFindingKind || null, offset: 0 })}>
             <option value="">All categories</option>
             {Object.entries(FINDING_LABELS).map(([kind, label]) => <option key={kind} value={kind}>{label}</option>)}
@@ -169,13 +216,14 @@ export function TopologyFindings({
             }
             const node = nodesById.get(finding.nodeId);
             return <li key={`${finding.kind}:${finding.nodeId}`}>
-              <strong>{FINDING_LABELS[finding.kind]}</strong>{" "}
+              {finding.kind !== "shovel_safety" && <><strong>{FINDING_LABELS[finding.kind]}</strong>{" "}</>}
               <ResourceNavigation label={relationshipEndpointDescription(node)} visibility={resourceVisibility(finding.nodeId)}
                 onNavigate={() => onNavigateResource(finding.nodeId)} />
               {finding.kind === "queue_without_declared_ingress" && (
                 <div className="muted">The default exchange can still route messages to this queue by name.</div>
               )}
-              {node?.data.kind === "shovel" && <div className="muted">
+              {finding.kind === "shovel_safety" && <ShovelSafetyEvidence finding={finding} />}
+              {finding.kind !== "shovel_safety" && node?.data.kind === "shovel" && <div className="muted">
                 Source {endpointEvidence(node.data.source)}. Destination {endpointEvidence(node.data.destination)}.
               </div>}
             </li>;

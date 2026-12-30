@@ -1,0 +1,49 @@
+{
+  "rabbitmq_version": "4.4.2",
+  "users": [
+    { "name": "fixture-user", "password_hash": "shovel-fixture-private-hash", "hashing_algorithm": "rabbit_password_hashing_sha256", "tags": [] }
+  ],
+  "vhosts": [
+    { "name": "topology-demo.control" },
+    { "name": "topology-demo.region-a" },
+    { "name": "topology-demo.region-b" },
+    { "name": "topology-demo.region-c" }
+  ],
+  "permissions": [],
+  "topic_permissions": [],
+  "global_parameters": [],
+  "policies": [],
+  "queues": [
+    { "name": "shovel3.q", "vhost": "topology-demo.region-a", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "classic" } },
+    { "name": "shovel3.q", "vhost": "topology-demo.region-b", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "classic" } },
+    { "name": "shovel3.q", "vhost": "topology-demo.region-c", "durable": true, "auto_delete": false, "arguments": { "x-queue-type": "classic" } }
+  ],
+  "exchanges": [
+    { "name": "shovel3.in", "vhost": "topology-demo.region-a", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "shovel3.in", "vhost": "topology-demo.region-b", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "shovel3.in", "vhost": "topology-demo.region-c", "type": "direct", "durable": true, "auto_delete": false, "internal": false, "arguments": {} }
+  ],
+  "bindings": [
+    { "source": "shovel3.in", "vhost": "topology-demo.region-a", "destination": "shovel3.q", "destination_type": "queue", "routing_key": "loop", "arguments": {} },
+    { "source": "shovel3.in", "vhost": "topology-demo.region-b", "destination": "shovel3.q", "destination_type": "queue", "routing_key": "loop", "arguments": {} },
+    { "source": "shovel3.in", "vhost": "topology-demo.region-c", "destination": "shovel3.q", "destination_type": "queue", "routing_key": "loop", "arguments": {} }
+  ],
+  "parameters": [
+    { "component": "shovel", "name": "shovel3.ab", "vhost": "topology-demo.control", "value": {
+      "src-protocol": "amqp091", "src-uri": "amqp:///topology-demo.region-a", "src-queue": "shovel3.q",
+      "dest-protocol": "amqp091", "dest-uri": "amqp:///topology-demo.region-b", "dest-exchange": "shovel3.in"
+    } },
+    { "component": "shovel", "name": "shovel3.bc", "vhost": "topology-demo.control", "value": {
+      "src-protocol": "amqp091", "src-uri": "amqp://shovel-fixture-user:shovel-fixture-password@shovel-source.invalid:5672/topology-demo.region-b", "src-queue": "shovel3.q",
+      "dest-protocol": "amqp091", "dest-uri": "amqps://shovel-destination.invalid:5671/topology-demo.region-c?cacertfile=shovel-fixture-ca.pem", "dest-exchange": "shovel3.in", "ack-mode": "on-publish"
+    } },
+    { "component": "shovel", "name": "shovel3.ca", "vhost": "topology-demo.control", "value": {
+      "src-protocol": "amqp091", "src-uri": ["amqp://shovel-failover.invalid/topology-demo.region-c", "amqps://shovel-failover.invalid/topology-demo.region-c"], "src-queue": "shovel3.q",
+      "dest-protocol": "amqp091", "dest-uri": "amqp:///topology-demo.region-a", "dest-exchange": "shovel3.in", "ack-mode": null
+    } },
+    { "component": "shovel", "name": "shovel3.noack", "vhost": "topology-demo.control", "value": {
+      "src-protocol": "amqp091", "src-uri": "amqp:///topology-demo.region-a", "src-queue": "shovel3.q",
+      "dest-protocol": "amqp091", "dest-uri": "amqp:///topology-demo.region-b", "dest-exchange": "shovel3.in", "ack-mode": "no-ack"
+    } }
+  ]
+}
