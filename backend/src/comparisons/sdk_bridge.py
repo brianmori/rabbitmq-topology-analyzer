@@ -31,7 +31,7 @@ from comparisons.schemas import (
     PolicyComparison,
     PolicyOutcome,
     PolicySelectionRow,
-    QueueIdentity,
+    QueueSettingIdentity,
     QueueSettingName,
     QueueSettingRow,
     ReportRow,
@@ -49,8 +49,7 @@ from jobs.worker import publish_worker_result
 from policy_checks.sdk_bridge import build_policy_contract, serialize_policy_condition
 from topology.permission_operation_schemas import PermissionExampleComparison
 from topology.permission_operations import build_permission_batch, project_permission_explanation
-from topology.queue_settings import display_exchange_name, serialize_queue_setting
-from topology.schemas import QueueOverflowMode
+from topology.queue_settings import display_queue_setting_token, serialize_queue_setting
 from topology.sdk_bridge import serialize_vhost_cap
 
 if TYPE_CHECKING:
@@ -265,7 +264,9 @@ def _selection_rows(change: PolicySelectionComparison) -> Iterator[PolicySelecti
 
 
 def _setting_side(
-    name: QueueSettingName, setting: ConfigurationValue[int] | ConfigurationValue[str]
+    name: QueueSettingName,
+    setting: ConfigurationValue[int] | ConfigurationValue[str],
+    display: CaptureDisplay,
 ) -> QueueLimitSetting[str]:
     value = setting.value
     exchange_name = name is QueueSettingName.DEAD_LETTER_EXCHANGE
@@ -273,24 +274,38 @@ def _setting_side(
     if isinstance(value, int):
         display_value = str(value)
     elif value is not None:
-        if exchange_name:
-            display_value = display_exchange_name(value)
-        elif name is QueueSettingName.OVERFLOW and value in QueueOverflowMode:
-            display_value = value
-    return serialize_queue_setting(setting, display_value, exchange_name=exchange_name)
+        display_value = display(
+            value if exchange_name else display_queue_setting_token(name, value)
+        )
+    return serialize_queue_setting(
+        setting,
+        display_value,
+        exchange_name=exchange_name,
+        quorum_delivery=name
+        in (
+            QueueSettingName.DELIVERY_COUNT_BASIS,
+            QueueSettingName.DELAYED_RETRY_TYPE,
+            QueueSettingName.EFFECTIVE_DEAD_LETTER_STRATEGY,
+        ),
+        display_text=display,
+    )
 
 
-def _queue_setting_rows(change: QueueSettingsComparison) -> Iterator[QueueSettingRow]:
+def _queue_setting_rows(
+    change: QueueSettingsComparison, display: CaptureDisplay
+) -> Iterator[QueueSettingRow]:
     for state in ("changed", "unavailable"):
         rows = change.changed if state == "changed" else change.unavailable
         for row in rows:
             name = QueueSettingName(row.setting)
             yield QueueSettingRow(
                 change=state,
-                queue=QueueIdentity(vhost=row.queue.vhost, name=row.queue.name),
+                queue=QueueSettingIdentity(
+                    vhost=display(row.queue.vhost), name=display(row.queue.name)
+                ),
                 setting=name,
-                before=_setting_side(name, row.before),
-                after=_setting_side(name, row.after),
+                before=_setting_side(name, row.before, display),
+                after=_setting_side(name, row.after, display),
             )
 
 
@@ -447,7 +462,7 @@ def _encode(
                 settings.evidence,
                 settings.indeterminate,
             ),
-            _queue_setting_rows(settings),
+            _queue_setting_rows(settings, display),
         ),
         (
             _category_summary(

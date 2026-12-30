@@ -47,6 +47,14 @@ const queueSettings: Record<EffectiveQueueSetting, { label: string; unit: string
   stream_max_age_ms: { label: "Stream age retention", unit: " ms" },
   stream_max_length_bytes: { label: "Stream byte retention", unit: " bytes" },
   dead_letter_exchange: { label: "Configured dead-letter exchange", unit: "" },
+  delivery_limit: { label: "Delivery limit", unit: "" },
+  delivery_count_basis: { label: "Delivery count basis", unit: "" },
+  delayed_retry_type: { label: "Effective retry type", unit: "" },
+  delayed_retry_min: { label: "Minimum retry delay", unit: " ms" },
+  delayed_retry_max: { label: "Maximum retry delay", unit: " ms" },
+  consumer_timeout: { label: "Consumer acknowledgement timeout", unit: " ms" },
+  consumer_disconnected_timeout: { label: "Disconnected consumer timeout", unit: " ms" },
+  effective_dead_letter_strategy: { label: "Effective dead-letter strategy", unit: "" },
 };
 const queueSettingStates: Record<QueueLimitStatus, string> = {
   known: "Value omitted",
@@ -76,7 +84,9 @@ function QueueSettingSide({ side, name, setting }: {
   const { value, status } = setting;
   let label = queueSettingStates[status];
   if (value !== null) {
-    label = name === "dead_letter_exchange" ? nameLabel(value) : `${value}${queueSettings[name].unit}`;
+    if (name === "dead_letter_exchange") label = nameLabel(value);
+    else if (name === "delivery_limit" && value.startsWith("-")) label = `Unlimited (${value})`;
+    else label = `${value}${queueSettings[name].unit}`;
   }
   return <div>
     <dt>{side}</dt>
@@ -123,7 +133,7 @@ function ChangeRow({ row, onOpenPrincipal }: {
       return <>
         <strong>{queueSettings[row.setting].label}</strong>{" · "}
         {row.change === "changed" ? "Confirmed change" : "Evidence unavailable"}
-        <span>Queue “{row.queue.name}” in vhost “{row.queue.vhost}”</span>
+        <span>Queue {row.queue.name === null ? "(name withheld)" : `“${row.queue.name}”`} in vhost {row.queue.vhost === null ? "(name withheld)" : `“${row.queue.vhost}”`}</span>
         <dl className="comparison-columns comparison-setting-values">
           <QueueSettingSide side="Before" name={row.setting} setting={row.before} />
           <QueueSettingSide side="After" name={row.setting} setting={row.after} />

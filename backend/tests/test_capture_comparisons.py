@@ -270,6 +270,196 @@ def test_quorum_comparison_optional_placement_and_mappings(
         assert row["broker"] == _A and row["before"] == "zone 1" and row["after"] == "Zone 1"
 
 
+def test_identical_quorum_comparison_pages_unavailable_timeouts_without_a_scenario(
+    test_app: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capture = _definitions("quorum-resilience")
+    observations = _quorum_observations()
+    files = _quorum_files(capture, capture, observations, observations)
+    owner = _headers()
+    response = test_app.post(_API, headers=owner, files=files)
+    assert response.status_code == 201, response.text
+    report = response.json()
+    category = "effective_queue_settings"
+    assert not any(row["category"].startswith("quorum_") for row in report["categories"])
+    assert next(row for row in report["categories"] if row["category"] == category) == {
+        "category": category,
+        "count": 4,
+        "indeterminate": True,
+        "beforeGaps": [],
+        "afterGaps": [],
+    }
+    path = f"{_API}/{report['comparisonId']}/changes"
+    query = {"category": category, "limit": 1}
+    unknown = {
+        "status": "unknown",
+        "value": None,
+        "evidence": [],
+        "uncertainties": ["broker_default_not_captured"],
+    }
+    for offset, (vhost, setting) in enumerate(
+        (vhost, setting)
+        for vhost in ("/ops", "/payments")
+        for setting in ("consumer_disconnected_timeout", "consumer_timeout")
+    ):
+        page = test_app.get(path, params={**query, "offset": offset}, headers=owner)
+        assert page.status_code == 200, page.text
+        assert page.json()["total"] == 4
+        assert page.json()["items"] == [
+            {
+                "type": "effective_queue_setting",
+                "change": "unavailable",
+                "queue": {"vhost": vhost, "name": "orders"},
+                "setting": setting,
+                "before": unknown,
+                "after": unknown,
+            }
+        ]
+    assert test_app.get(path, params=query, headers=_headers()).status_code == 404
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_principal,
+        lambda: Principal("anonymous", frozenset({AppRole.VIEWER}), AuthMode.NONE),
+    )
+    assert test_app.get(path, params=query, headers=owner).status_code == 403
+    assert test_app.post(_API, headers=owner, files=files).status_code == 403
+
+
+def test_quorum_comparison_retains_delivery_changes_alongside_missing_defaults(
+    test_app: TestClient,
+) -> None:
+    before, after = (_definitions("quorum-resilience") for _ in range(2))
+    before_queues, after_queues = (_quorum_observations()[:1] for _ in range(2))
+    for capture, observations, version, limit in (
+        (before, before_queues, "4.2.9", 5),
+        (after, after_queues, "4.4.2", -1),
+    ):
+        capture["rabbitmq_version"] = version
+        capture["queues"] = capture["queues"][:1]
+        for queue in (capture["queues"][0], observations[0]):
+            queue["arguments"]["x-delivery-limit"] = limit
+    owner = _headers()
+    response = test_app.post(
+        _API, headers=owner, files=_quorum_files(before, after, before_queues, after_queues)
+    )
+    assert response.status_code == 201, response.text
+    report = response.json()
+    category = "effective_queue_settings"
+    page = test_app.get(
+        f"{_API}/{report['comparisonId']}/changes", params={"category": category}, headers=owner
+    )
+    assert page.status_code == 200, page.text
+    rows = page.json()["items"]
+    assert [
+        (row["setting"], row["change"], row["before"]["value"], row["after"]["value"])
+        for row in rows
+    ] == [
+        ("delayed_retry_type", "changed", None, "disabled"),
+        ("delivery_count_basis", "changed", "acquired", "failed"),
+        ("delivery_limit", "changed", "5", "-1"),
+        ("consumer_disconnected_timeout", "unavailable", None, None),
+        ("consumer_timeout", "unavailable", None, None),
+    ]
+    for row in rows[3:]:
+        assert row["before"]["status"] == "not_applicable"
+        assert row["after"]["status"] == "unknown"
+        assert row["after"]["uncertainties"] == ["broker_default_not_captured"]
+    assert rows[0]["after"]["evidence"][0]["value"] == "disabled"
+    assert rows[1]["before"]["evidence"][0]["value"] == "acquired"
+    assert rows[1]["after"]["evidence"][0]["value"] == "failed"
+    assert rows[2]["after"]["evidence"][0]["value"] == "-1"
+    summary = next(row for row in report["categories"] if row["category"] == category)
+    assert summary["indeterminate"] and summary["count"] == len(rows)
+
+
+def test_quorum_comparison_projects_safe_retry_timeout_and_strategy_evidence(
+    test_app: TestClient, tmp_path: Path
+) -> None:
+    private_hash = "synthetic-queue-setting-hash"
+    private_uri = "amqp://fixture:private@invalid.example"
+    policy_name = f"timeout-{private_hash}"
+    before, after = (_definitions("quorum-resilience") for _ in range(2))
+    before_queues, after_queues = (_quorum_observations()[:1] for _ in range(2))
+    for capture, observations, newer in (
+        (before, before_queues, False),
+        (after, after_queues, True),
+    ):
+        capture["queues"] = capture["queues"][:1]
+        capture["policies"] = [
+            {
+                "name": policy_name,
+                "vhost": "/payments",
+                "pattern": "^orders$",
+                "priority": 1,
+                "apply-to": "quorum_queues",
+                "definition": {"consumer-timeout": 9007199254740993},
+            }
+        ]
+        observations[0]["policy"] = policy_name
+        arguments = {
+            "x-delayed-retry-type": "returned" if newer else "all",
+            "x-delayed-retry-min": 30 if newer else 20,
+            "x-delayed-retry-max": 9007199254740995 if newer else 9007199254740994,
+            "x-consumer-timeout": 1500 if newer else 1000,
+            "x-consumer-disconnected-timeout": 3000 if newer else 2000,
+            "x-dead-letter-exchange": private_uri if newer else f"dlx-{private_hash}",
+            "x-dead-letter-strategy": "at-least-once" if newer else "at-most-once",
+            "x-overflow": "reject-publish",
+        }
+        capture["queues"][0]["arguments"].update(arguments)
+        observations[0]["arguments"].update(arguments)
+    after["users"] = [
+        {
+            "name": "captured-user",
+            "password_hash": private_hash,
+            "hashing_algorithm": "rabbit_password_hashing_sha256",
+            "tags": [],
+        }
+    ]
+
+    owner = _headers()
+    response = test_app.post(
+        _API, headers=owner, files=_quorum_files(before, after, before_queues, after_queues)
+    )
+    assert response.status_code == 201, response.text
+    page = test_app.get(
+        f"{_API}/{response.json()['comparisonId']}/changes",
+        params={"category": "effective_queue_settings"},
+        headers=owner,
+    )
+    assert page.status_code == 200, page.text
+    rows = {row["setting"]: row for row in page.json()["items"]}
+    for setting, left, right in (
+        ("consumer_disconnected_timeout", "2000", "3000"),
+        ("consumer_timeout", "1000", "1500"),
+        ("delayed_retry_max", "9007199254740994", "9007199254740995"),
+        ("delayed_retry_min", "20", "30"),
+        ("delayed_retry_type", "all", "returned"),
+        ("effective_dead_letter_strategy", "at-most-once", "at-least-once"),
+    ):
+        row = rows[setting]
+        assert row["change"] == "changed"
+        assert (row["before"]["value"], row["after"]["value"]) == (left, right)
+        assert (row["before"]["evidence"][0]["value"], row["after"]["evidence"][0]["value"]) == (
+            left,
+            right,
+        )
+    assert rows["consumer_timeout"]["before"]["evidence"][1] == {
+        "source": "regular_policy",
+        "policyName": None,
+        "value": "9007199254740993",
+        "valueOmitted": False,
+    }
+    dlx = rows["dead_letter_exchange"]
+    assert dlx["before"]["status"] == "known" and dlx["before"]["value"] is None
+    assert dlx["before"]["evidence"][0]["valueOmitted"] is True
+    assert dlx["change"] == "unavailable" and dlx["after"]["status"] == "unknown"
+    (retained,) = (tmp_path / "results").glob("*.json")
+    for marker in (private_hash, private_uri):
+        assert marker not in page.text
+        assert marker.encode() not in retained.read_bytes()
+
+
 def test_quorum_comparison_keeps_majority_bounds_with_a_partial_domain_map(
     test_app: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

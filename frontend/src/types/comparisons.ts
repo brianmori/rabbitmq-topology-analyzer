@@ -32,7 +32,9 @@ export type ComparisonCategory = "vhosts" | "queues" | "exchanges" | "shovels"
   | "publication_queues" | "publication_before_issues" | "publication_after_issues";
 
 export type EffectiveQueueSetting = "message_ttl_ms" | "queue_expiry_ms" | "max_length"
-  | "max_length_bytes" | "overflow" | "stream_max_age_ms" | "stream_max_length_bytes" | "dead_letter_exchange";
+  | "max_length_bytes" | "overflow" | "stream_max_age_ms" | "stream_max_length_bytes" | "dead_letter_exchange"
+  | "delivery_limit" | "delivery_count_basis" | "delayed_retry_type" | "delayed_retry_min"
+  | "delayed_retry_max" | "consumer_timeout" | "consumer_disconnected_timeout" | "effective_dead_letter_strategy";
 
 export type ComparisonGap = "outside_shared_scope" | "definitions_not_captured" | "vhosts_not_captured"
   | "queues_not_captured" | "exchanges_not_captured" | "parameters_not_captured" | "policies_not_captured"
@@ -269,7 +271,7 @@ export type ComparisonRow =
   | {
     type: "effective_queue_setting";
     change: "changed" | "unavailable";
-    queue: { vhost: string; name: string };
+    queue: { vhost: string | null; name: string | null };
     setting: EffectiveQueueSetting;
     before: QueueLimitSetting;
     after: QueueLimitSetting;

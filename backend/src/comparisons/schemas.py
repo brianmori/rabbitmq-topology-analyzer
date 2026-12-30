@@ -59,6 +59,14 @@ class QueueSettingName(StrEnum):
     STREAM_MAX_AGE_MS = "stream_max_age_ms"
     STREAM_MAX_LENGTH_BYTES = "stream_max_length_bytes"
     DEAD_LETTER_EXCHANGE = "dead_letter_exchange"
+    DELIVERY_LIMIT = "delivery_limit"
+    DELIVERY_COUNT_BASIS = "delivery_count_basis"
+    DELAYED_RETRY_TYPE = "delayed_retry_type"
+    DELAYED_RETRY_MIN = "delayed_retry_min"
+    DELAYED_RETRY_MAX = "delayed_retry_max"
+    CONSUMER_TIMEOUT = "consumer_timeout"
+    CONSUMER_DISCONNECTED_TIMEOUT = "consumer_disconnected_timeout"
+    EFFECTIVE_DEAD_LETTER_STRATEGY = "effective_dead_letter_strategy"
 
 
 class QueueIdentity(CamelModel):
@@ -136,12 +144,19 @@ class PolicySelectionRow(CamelModel):
     after: SelectionObservation
 
 
+class QueueSettingIdentity(CamelModel):
+    """Queue identity with nullable fields for withheld capture text."""
+
+    vhost: str | None
+    name: str | None
+
+
 class QueueSettingRow(CamelModel):
     """One effective setting difference or unresolved comparison for a shared queue."""
 
     type: Literal["effective_queue_setting"] = "effective_queue_setting"
     change: Literal["changed", "unavailable"]
-    queue: QueueIdentity
+    queue: QueueSettingIdentity
     setting: QueueSettingName
     before: QueueLimitSetting[str]
     after: QueueLimitSetting[str]

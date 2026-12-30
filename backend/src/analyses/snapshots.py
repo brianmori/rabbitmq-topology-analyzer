@@ -17,8 +17,8 @@ if TYPE_CHECKING:
     from analyses.validation import QuorumPlacementDefaultInput
     from core.capture_text import CaptureHashFingerprints
 
-# SDK 0.10.0 can change permission and quorum verdicts for identical captures.
-_SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v4"
+# SDK 0.11.0 can remove a stream dead-letter edge for identical captures.
+_SNAPSHOT_CONTRACT_VERSION = "rabbitmq-topology-analyzer-snapshot-v5"
 _HASH_CHUNK_BYTES = 1024 * 1024
 
 

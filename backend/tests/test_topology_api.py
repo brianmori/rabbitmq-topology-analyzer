@@ -981,11 +981,12 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
             "value": None,
             "evidence": [
                 {
-                    "source": "queue_argument",
+                    "source": source,
                     "policyName": None,
                     "value": "1048576",
                     "valueOmitted": False,
                 }
+                for source in ("observed_queue_argument", "queue_argument")
             ],
             "uncertainties": ["stream_creation_configuration_not_captured"],
         }
@@ -995,7 +996,7 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
         assert unbounded["streamMaxLengthBytes"]["status"] == "unset"
         assert unbounded["streamMaxSegmentSizeBytes"] == {
             **segment,
-            "evidence": [{**segment["evidence"][0], "value": "4194304"}],
+            "evidence": [{**item, "value": "4194304"} for item in segment["evidence"]],
         }
         opaque = rows["/ops", "opaque-retention"]
         assert opaque["streamRetentionStatus"] == "indeterminate"
@@ -1039,7 +1040,10 @@ def test_queue_limits_inventory_preserves_capture_evidence_and_canonical_ids(
             "uncertainties": ["policy_selection_not_captured"],
         }
         assert definitions["/ops", "events"] == quorum
-        assert definitions["/payments", "events-archive"] == stream
+        assert definitions["/payments", "events-archive"] == {
+            **stream,
+            "streamMaxSegmentSizeBytes": {**segment, "evidence": segment["evidence"][1:]},
+        }
 
 
 def test_queue_limits_search_filters_before_paging(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1154,6 +1158,7 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
                 ops,
                 [
                     ("effective_policy", None, "8388608"),
+                    ("observed_queue_argument", None, "4194304"),
                     ("queue_argument", None, "4194304"),
                     ("regular_policy", None, "8388608"),
                 ],
@@ -1162,6 +1167,7 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
                 payments,
                 [
                     ("effective_policy", None, "9007199254740995"),
+                    ("observed_queue_argument", None, "1048576"),
                     ("queue_argument", None, "1048576"),
                     ("regular_policy", "segment-size", "9007199254740995"),
                 ],
@@ -1181,9 +1187,12 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
         assert opaque.status_code == 200, opaque.text
         (row,) = opaque.json()["items"]
         assert row["streamRetentionStatus"] == "indeterminate"
-        assert row["streamMaxSegmentSizeBytes"]["evidence"] == [
-            {"source": "queue_argument", "policyName": None, "value": None, "valueOmitted": True}
-        ]
+        assert row["streamMaxSegmentSizeBytes"] == {
+            "status": "unknown",
+            "value": None,
+            "evidence": [],
+            "uncertainties": ["invalid_value", "stream_creation_configuration_not_captured"],
+        }
         assert opaque_hash not in first.text and opaque_argument not in opaque.text
         foreign = client.get(_QUEUE_LIMITS, params=query, headers={"X-Session-Token": str(uuid4())})
         assert foreign.status_code == 404
@@ -1214,7 +1223,7 @@ def test_owned_stream_segment_evidence_preserves_policy_inputs_and_revision_guar
         assert row["streamMaxSegmentSizeBytes"] == {
             "status": "unknown",
             "value": None,
-            "evidence": [payments["streamMaxSegmentSizeBytes"]["evidence"][1]],
+            "evidence": payments["streamMaxSegmentSizeBytes"]["evidence"][1:3],
             "uncertainties": [
                 "policy_selection_not_captured",
                 "stream_creation_configuration_not_captured",

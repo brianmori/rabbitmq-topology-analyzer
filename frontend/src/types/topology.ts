@@ -302,7 +302,7 @@ export type QueueLimitUncertainty =
   | "configuration_not_captured" | "broker_version_not_captured" | "unsupported_broker_version"
   | "policy_selection_not_captured" | "operator_policy_selection_not_captured"
   | "broker_default_not_captured" | "stream_creation_configuration_not_captured" | "captured_null"
-  | "invalid_value" | "conflicting_evidence" | "arguments_not_captured"
+  | "invalid_value" | "conflicting_evidence" | "arguments_not_captured" | "observations_not_captured"
   | "policy_definitions_not_captured" | "operator_policy_definitions_not_captured"
   | "unsupported_queue_type";
 export type StreamRetentionStatus = "configured" | "missing" | "indeterminate";
